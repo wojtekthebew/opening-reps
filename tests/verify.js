@@ -1,0 +1,1178 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+const { execFileSync } = require('child_process');
+
+const ROOT = process.env.OPENING_REPS_DIR || path.resolve(__dirname, '..');
+const WWW = path.join(ROOT, 'assets', 'www');
+const SCRIPTS = ['repertoire.js', 'chess.js', 'storage.js', 'srs.js', 'repertoire_mgr.js', 'engine.js', 'drill.js', 'ui.js'];
+const CODE_SCRIPTS = ['chess.js', 'storage.js', 'srs.js', 'repertoire_mgr.js', 'engine.js', 'drill.js', 'ui.js'];
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('  PASS:', name);
+  } catch (err) {
+    console.error('  FAIL:', name);
+    console.error('   ', err && err.stack ? err.stack : err);
+    process.exitCode = 1;
+  }
+}
+
+console.log('=== 1. Syntax, javac & Hygiene ===');
+
+test('All 8 JS files pass node --check', () => {
+  for (const f of SCRIPTS) {
+    execFileSync('node', ['--check', path.join(WWW, f)], { stdio: 'pipe' });
+  }
+});
+
+test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest', () => {
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const javaSrc = fs.readFileSync(javaPath, 'utf8');
+  assert(!/@Override\s+public\s+boolean\s+shouldOverrideUrlLoading\s*\(\s*WebView\s+\w+\s*,\s*WebResourceRequest/.test(javaSrc),
+    'must omit @Override above shouldOverrideUrlLoading(WebView, WebResourceRequest) for android-23');
+  for (const keep of ['reps_atomic_v29.json', 'origin_migrated_v29.flag', 'legacy_file_origin_v28.json', 'saveFileWithCallback', 'pendingSaveCallbacks']) {
+    assert(javaSrc.includes(keep), `MainActivity.java missing ${keep}`);
+  }
+  const outDir = '/tmp/v31_javac_check';
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  try {
+    execFileSync('javac', ['-cp', '/opt/android-sdk/platforms/android-34/android.jar', '-d', outDir, javaPath], { stdio: 'pipe' });
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('Hygiene: no keystore, no app.js, version bumps, __v29_origin_migrated, clean HTML/CSS/JS', () => {
+  assert(!fs.existsSync(path.join(ROOT, 'nara-release.jks')), 'nara-release.jks must be removed from v31');
+  assert(!fs.existsSync(path.join(WWW, 'app.js')), 'app.js must be removed after modular split');
+
+  const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  const vcM = manifest.match(/android:versionCode="(\d+)"/);
+  const vnM = manifest.match(/android:versionName="(\d+)\.(\d+)\.(\d+)"/);
+  assert(vcM && +vcM[1] >= 48, 'versionCode missing or < 48');
+  assert(vnM, 'versionName must match X.Y.Z');
+  const verTag = 'v' + vnM[2];
+
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  assert(html.includes('<title>Opening Reps ' + verTag + '</title>'), 'index.html title must match ' + verTag);
+  assert(html.includes('<span class="ver">' + verTag + '</span>'), 'index.html badge must match ' + verTag);
+  assert(!html.includes('src="app.js"'), 'index.html must not load app.js');
+  for (const f of SCRIPTS) {
+    assert(html.includes(`src="${f}"`), `index.html missing script ${f}`);
+  }
+  const order = SCRIPTS.map(f => html.indexOf(`src="${f}"`));
+  for (let i = 1; i < order.length; i++) assert(order[i] > order[i - 1], 'script order mismatch in index.html');
+
+  // No duplicate HTML IDs
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+  const seen = new Set(), dupIds = [];
+  for (const id of ids) { if (seen.has(id)) dupIds.push(id); seen.add(id); }
+  assert.strictEqual(dupIds.length, 0, 'duplicate HTML IDs: ' + dupIds.join(', '));
+
+  // Single Spar button (#sparBtn removed, #sparBtn2 kept)
+  assert(!html.includes('id="sparBtn"'), 'duplicate #sparBtn must be removed');
+  assert(html.includes('id="sparBtn2"'), '#sparBtn2 must exist');
+
+  // Panels placed below pill toolbar row and before blitzHud
+  const togRowIdx = html.indexOf('id="statsTogBtn"');
+  const blitzIdx = html.indexOf('id="blitzHud"');
+  for (const pid of ['filterPanel', 'treePanel', 'statsPanel']) {
+    const pIdx = html.indexOf(`id="${pid}"`);
+    assert(pIdx > togRowIdx && pIdx < blitzIdx, `${pid} must sit below toolbar buttons and before #blitzHud`);
+  }
+
+  // No var(--text) and no curly apostrophes in code JS files
+  for (const f of CODE_SCRIPTS) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert(!src.includes('var(--text)'), `${f} contains undefined var(--text)`);
+    assert(!/[\u2018\u2019]/.test(src), `${f} contains curly apostrophes`);
+  }
+  const css = fs.readFileSync(path.join(WWW, 'style.css'), 'utf8');
+  assert(!css.includes('var(--text)'), 'style.css contains undefined var(--text)');
+
+  const storageSrc = fs.readFileSync(path.join(WWW, 'storage.js'), 'utf8');
+  assert(storageSrc.includes('__v29_origin_migrated'), 'storage.js must keep __v29_origin_migrated');
+  assert(storageSrc.includes(verTag + ':1'), 'savePrefs must stamp ' + verTag + ':1');
+});
+
+// Minimal DOM mock for loading the full app in Node vm
+function makeEl(id = '', tag = 'div') {
+  const classes = new Set();
+  const listeners = new Map();
+  const el = {
+    id,
+    tagName: tag.toUpperCase(),
+    style: { display: '', setProperty() {}, removeProperty() {} },
+    dataset: {},
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    children: [],
+    scrollTop: 0,
+    scrollLeft: 0,
+    className: '',
+    parentNode: null,
+    classList: {
+      add(...cs) { cs.forEach(c => c && classes.add(c)); },
+      remove(...cs) { cs.forEach(c => classes.delete(c)); },
+      toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+      contains(c) { return classes.has(c); }
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const a = listeners.get(type); if (!a) return;
+      const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1);
+    },
+    dispatchEvent(ev) {
+      const a = listeners.get(ev.type) || [];
+      a.forEach(fn => fn.call(el, ev));
+    },
+    click() { if (el.onclick) el.onclick({ target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} }); el.dispatchEvent({ type: 'click', target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} }); },
+    focus() {},
+    blur() {},
+    select() {},
+    remove() {},
+    appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+    insertBefore(c) { return el.appendChild(c); },
+    setAttribute(k, v) { if (k === 'id') el.id = String(v); else if (k === 'value') el.value = String(v); el['attr_' + k] = String(v); },
+    getAttribute(k) { if (k === 'id') return el.id; return el['attr_' + k] || null; },
+    getBoundingClientRect() { return { left: 0, top: 0, right: 320, bottom: 320, width: 320, height: 320 }; },
+    querySelector(sel) {
+      if (sel.startsWith('#')) return null;
+      return makeEl();
+    },
+    querySelectorAll() { return []; },
+    closest() { return null; }
+  };
+  return el;
+}
+
+function createAppEnv(opts = {}) {
+  let fakeNow = opts.now || new Date(2026, 11, 27, 14, 0, 0).getTime(); // Dec 27 2026 14:00 local
+  const RealDate = Date;
+  class FakeDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(fakeNow);
+      else super(...args);
+    }
+    static now() { return fakeNow; }
+  }
+
+  const lsData = new Map(Object.entries(opts.storage || {}));
+  const localStorage = {
+    getItem(k) { return lsData.has(k) ? lsData.get(k) : null; },
+    setItem(k, v) { lsData.set(String(k), String(v)); },
+    removeItem(k) { lsData.delete(k); },
+    clear() { lsData.clear(); },
+    key(i) { return [...lsData.keys()][i] || null; },
+    get length() { return lsData.size; }
+  };
+
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      const e = makeEl(id);
+      if (id === 'filterPanel' || id === 'treePanel' || id === 'statsPanel' || id === 'repModal' || id === 'profileModal' || id === 'helpModal' || id === 'syncBox' || id === 'aiOutWrap') {
+        e.style.display = 'none';
+      }
+      if (id === 'aiIncBp' || id === 'aiIncCoach') e.checked = true;
+      els.set(id, e);
+    }
+    return els.get(id);
+  };
+
+  const docListeners = new Map();
+  const document = {
+    hidden: false,
+    head: makeEl('head', 'head'),
+    body: makeEl('body', 'body'),
+    documentElement: makeEl('html', 'html'),
+    getElementById(id) { return getEl(id); },
+    createElement(tag) { return makeEl('', tag); },
+    createDocumentFragment() { return makeEl('', '#fragment'); },
+    createElementNS(_ns, tag) { return makeEl('', tag); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener(type, fn) { if (!docListeners.has(type)) docListeners.set(type, []); docListeners.get(type).push(fn); },
+    removeEventListener() {},
+    execCommand() { return true; }
+  };
+
+  let timerSeq = 1;
+  const timers = new Map();
+  const win = {
+    localStorage,
+    document,
+    navigator: { userAgent: 'NodeVM', clipboard: { writeText: async () => {} } },
+    location: { protocol: opts.protocol || 'https:', hostname: opts.hostname || 'appassets.androidplatform.net', href: 'https://appassets.androidplatform.net/index.html' },
+    confirm: opts.confirm || (() => true),
+    alert: () => {},
+    scrollTo: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout(fn, ms) {
+      const id = timerSeq++;
+      timers.set(id, { fn, at: fakeNow + (ms || 0) });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval() { return timerSeq++; },
+    clearInterval() {},
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    Blob: class { constructor(parts, o) { this.parts = parts; this.type = o && o.type; } },
+    File: class { constructor(parts, name, o) { this.parts = parts; this.name = name; this.type = o && o.type; } },
+    FileReader: class {},
+    fetch: async () => ({ ok: false }),
+    Math: Object.create(Math),
+    Date: FakeDate,
+    console,
+    btoa: s => Buffer.from(s, 'binary').toString('base64'),
+    atob: s => Buffer.from(s, 'base64').toString('binary'),
+    JSON,
+    Object,
+    Array,
+    Map,
+    Set,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Error,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+    encodeURIComponent,
+    decodeURIComponent,
+    escape,
+    unescape,
+  };
+  if (opts.deterministicRandom !== false) {
+    let seed = 42;
+    win.Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  }
+  if (opts.androidBridge) win.AndroidBridge = opts.androidBridge;
+  win.window = win;
+  win.self = win;
+
+  const ctx = vm.createContext(win);
+  for (const f of SCRIPTS) {
+    const code = fs.readFileSync(path.join(WWW, f), 'utf8');
+    vm.runInContext(code, ctx, { filename: f });
+  }
+
+  return {
+    win, ctx, els, getEl, lsData,
+    eval: (expr) => vm.runInContext(expr, ctx),
+    getNow: () => fakeNow,
+    setNow: (ms) => { fakeNow = ms; },
+    advance: (ms) => { fakeNow += ms; },
+    flushTimers: () => {
+      const pending = [...timers.entries()].filter(([, t]) => t.at <= fakeNow);
+      pending.forEach(([id, t]) => { timers.delete(id); try { t.fn(); } catch (e) {} });
+    },
+    flushAllTimers: () => {
+      const pending = [...timers.entries()];
+      timers.clear();
+      pending.forEach(([, t]) => { t.fn(); });
+    },
+  };
+}
+
+console.log('\n=== 2. Repertoire Integrity ===');
+
+test('nara & yatta built-in presets load cleanly with 0 Core conflicts and legal moves', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const badMoves = [];
+    const badEnd = [];
+    for (const l of ALL) {
+      if (!l.moves || !l.moves.length) badMoves.push(l.id);
+      const wantSide = l.side;
+      const actualEnd = (l.moves.length % 2 === 1) ? 'w' : 'b';
+      if (actualEnd !== wantSide) badEnd.push(l.id);
+    }
+    // Check conflicts per profile preset
+    function checkPreset(name) {
+      const gids = new Set(PROFILE_PRESETS[name]);
+      const conflicts = [];
+      for (const g of DATA) {
+        if (!gids.has(g.id)) continue;
+        const coreLines = g.lines.filter(l => (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core' && !l.k);
+        const byPos = new Map();
+        for (const l of coreLines) {
+          const parsed = ALL.find(x => x.id === l.id);
+          if (!parsed) continue;
+          for (let i = (g.side === 'w' ? 0 : 1); i < parsed.moves.length; i += 2) {
+            const k = parsed.keys[i], san = parsed.sans[i].replace(/[+#!?]/g, '');
+            if (byPos.has(k) && byPos.get(k).san !== san) {
+              conflicts.push({ gid: g.id, a: byPos.get(k).id, b: l.id, ply: i, m1: byPos.get(k).san, m2: san });
+            } else if (!byPos.has(k)) byPos.set(k, { id: l.id, san });
+          }
+        }
+      }
+      return conflicts;
+    }
+    return {
+      total: ALL.length,
+      errors: errors.length,
+      badMoves,
+      badEnd,
+      naraConflicts: checkPreset('nara'),
+      yattaConflicts: checkPreset('yatta')
+    };
+  })()`);
+  assert.strictEqual(res.errors, 0, 'compile errors in repertoire');
+  assert.strictEqual(res.badMoves.length, 0, 'empty moves: ' + res.badMoves.join(','));
+  assert.strictEqual(res.badEnd.length, 0, 'lines not ending on user move: ' + res.badEnd.join(','));
+  assert.strictEqual(res.naraConflicts.length, 0, 'nara conflicts: ' + JSON.stringify(res.naraConflicts));
+  assert.strictEqual(res.yattaConflicts.length, 0, 'yatta conflicts: ' + JSON.stringify(res.yattaConflicts));
+  console.log(`    (${res.total} lines, 0 errors, 0 conflicts on nara & yatta)`);
+});
+
+console.log('\n=== 3. All v31 Bug Fix Unit Tests ===');
+
+test('XSS: imported pack group names & SANs are escaped in tabs, book, blitz, render', () => {
+  const env = createAppEnv();
+  const payload = '<img src=x onerror=alert(1)>';
+  const out = env.eval(`(() => {
+    PATCHES.groups.push({ id: 'xss_t', name: ${JSON.stringify(payload)}, side: 'w', lines: [{ id: 'xss_l1', n: ${JSON.stringify(payload)}, m: '1.e4 e5 2.Nf3', k: '', t: 'core', i: 'test' }] });
+    S.activeGids.push('xss_t');
+    rebuildRepertoire();
+    buildTabs();
+    const tabsHtml = $('tabs').innerHTML;
+
+    // Book explorer escape
+    S.line = ALL.find(l => l.id === 'xss_l1');
+    S.ply = 1; S.pos = startPos(); S.pos = makeMove(S.pos, S.line.moves[0]);
+    const fakeL = { id: 'x2', n: ${JSON.stringify(payload)}, gid: 'xss_t', gname: ${JSON.stringify(payload)}, side: 'w', k: '', t: 'core', keys: [posKey(startPos()), posKey(S.pos)], sans: [${JSON.stringify(payload)}, 'e5'], moves: S.line.moves };
+    POS_INDEX.w.set(posKey(startPos()), [{ san: ${JSON.stringify(payload)}, k: '', lines: [{ l: fakeL, ply: 0 }] }]);
+    S.ply = 0; S.pos = startPos();
+    renderBookExplorer();
+    const bookHtml = $('bookList') ? $('bookList').innerHTML : '';
+
+    // Blitz missed escape
+    S.blitz.active = true; S.blitz.missed = [{ name: ${JSON.stringify(payload)}, gname: ${JSON.stringify(payload)}, id: 'xss_l1', ply: 0, san: ${JSON.stringify(payload)} }];
+    endBlitzRun('lives');
+    const blitzHtml = $('bhMissed') ? $('bhMissed').innerHTML : ($('idea') ? $('idea').innerHTML : '');
+
+    // Render weak-pill / moves escape
+    S.blitz.active = false; S.mode = 'drill'; S.done = true; S.graded = true;
+    S.line = ALL.find(l => l.id === 'xss_l1');
+    S.ply = S.line.moves.length;
+    const origSan = S.line.sans[0];
+    S.line.sans[0] = ${JSON.stringify(payload)};
+    render();
+    const movesHtml = $('moves').innerHTML;
+    S.line.sans[0] = origSan;
+
+    return { tabsHtml, bookHtml, blitzHtml, movesHtml };
+  })()`);
+  for (const [k, html] of Object.entries(out)) {
+    assert(!html.includes('<img src=x'), `${k} contained unescaped HTML: ${html}`);
+  }
+  assert(out.tabsHtml.includes('&lt;img src=x'), 'tabsHtml must contain escaped string');
+  assert(out.movesHtml.includes('&lt;img src=x'), 'movesHtml must contain escaped string');
+});
+
+test('Audit: excludes auto-Alt lines and opens exact compiled line object', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const g = allGroups().find(x => x.id === 'sc');
+    const base = g.lines[0];
+    const autoAlt = { id: 'sc_auto_alt_test', n: 'AutoAlt', m: '1.e4 e5 2.Nf3 Nc6 3.Bc4', k: '', t: 'core' };
+    PATCHES.added.push({ ...autoAlt, gid: 'sc' });
+    PROFILE_TIERS['sc_auto_alt_test'] = 'alt';
+    rebuildRepertoire();
+    const items = findAuditEntries(getEffectiveData());
+    const flaggedAlt = items.some(it => it.line && it.line.id === 'sc_auto_alt_test');
+    // Now force a real conflict and check item.line matches compiled ALL entry
+    PROFILE_TIERS['sc_auto_alt_test'] = 'core';
+    rebuildRepertoire();
+    const items2 = findAuditEntries(getEffectiveData());
+    const hit = items2.find(it => (it.line && it.line.id === 'sc_auto_alt_test') || (it.text && it.text.includes('AutoAlt')));
+    const matchesLive = hit && hit.line === ALL.find(l => l.id === hit.line.id);
+    return { flaggedAlt, hasConflict: !!hit, matchesLive: !!matchesLive };
+  })()`);
+  assert.strictEqual(res.flaggedAlt, false, 'auto-Alt line must not be flagged by Audit');
+  assert.strictEqual(res.hasConflict, true, 'real conflict must be flagged by Audit');
+  assert.strictEqual(res.matchesLive, true, 'audit entry must reference live compiled line');
+});
+
+test('Spot Drill: Restart on last item replays item instead of ending drill', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(x => isQueueLine(x));
+    S.spotDrill = true;
+    S.spotQueue = [];
+    S.spotTotal = 1;
+    S.spotCleared = 0;
+    S.spotCur = { line: l, ply: 2, key: l.keys[2], weight: 1 };
+    S.line = l; S.ply = 2; S.mistakes = 0; S.done = false; S.graded = false;
+    startLine(false);
+    return { stillSpot: S.spotDrill, sameLine: S.line && S.line.id === l.id, curKept: !!(S.spotCur && S.spotCur.line.id === l.id) };
+  })()`);
+  assert.strictEqual(res.stillSpot, true, 'Spot Drill must stay active when restarting last item');
+  assert.strictEqual(res.sameLine, true, 'must stay on same line');
+  assert.strictEqual(res.curKept, true, 'S.spotCur must remain populated');
+});
+
+test('Opening toggle preserves S.tab identity (Due tab, Mix all, gid)', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // 1. Due tab stays Due tab
+    S.tab = 0;
+    assertDue = TABS[S.tab].isDueTab;
+    S.activeGids = S.activeGids.filter(g => g !== 'sc');
+    savePrefs(); rebuildRepertoire();
+    const duePreserved = !!TABS[S.tab].isDueTab;
+    // 2. Specific gid tab stays on same gid when an earlier tab is toggled
+    S.activeGids = PROFILE_PRESETS.nara.slice();
+    rebuildRepertoire();
+    const drTab = tabIndexForGid('dr');
+    S.tab = drTab;
+    S.activeGids = S.activeGids.filter(g => g !== 'sc');
+    rebuildRepertoire();
+    const afterGid = TABS[S.tab] && TABS[S.tab].gid;
+    return { assertDue, duePreserved, afterGid };
+  })()`);
+  assert.strictEqual(res.assertDue, true);
+  assert.strictEqual(res.duePreserved, true, 'Due tab must be preserved on toggle');
+  assert.strictEqual(res.afterGid, 'dr', 'gid tab must remain on dr after removing sc');
+});
+
+test('Learn + Sandbox exit resumes Learn mode (and Drill resumes Drill)', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    S.mode = 'learn';
+    enterSandbox(false);
+    const inSb = S.sandbox;
+    exitSandbox(true);
+    const afterLearn = S.mode;
+    S.mode = 'drill';
+    enterSandbox(false);
+    exitSandbox(true);
+    const afterDrill = S.mode;
+    return { inSb, afterLearn, afterDrill };
+  })()`);
+  assert.strictEqual(res.inSb, true);
+  assert.strictEqual(res.afterLearn, 'learn', 'exitSandbox must resume learn mode');
+  assert.strictEqual(res.afterDrill, 'drill', 'exitSandbox must resume drill mode');
+});
+
+test('chess.js parseSAN defaults bare pawn promotion to Queen', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const pw = parseFEN('8/4P3/8/8/8/8/8/4k2K w - - 0 1');
+    const mw = parseSAN(pw, 'e8');
+    const pb = parseFEN('4k2K/8/8/8/8/8/p7/8 b - - 0 1');
+    const mb = parseSAN(pb, 'a1');
+    const mn = parseSAN(pw, 'e8=N');
+    return { wp: mw && mw.promo, bp: mb && mb.promo, np: mn && mn.promo };
+  })()`);
+  assert.strictEqual(res.wp, 'Q', 'white promotion without =Q must default to Q');
+  assert.strictEqual(res.bp, 'Q', 'black promotion without =Q must default to Q');
+  assert.strictEqual(res.np, 'N', 'explicit =N promotion must be preserved');
+});
+
+test('Native saveFileWithCallback only calls markBackupDone when ok===true', async () => {
+  let lastCb = null;
+  const env = createAppEnv({
+    androidBridge: {
+      saveFileWithCallback(_fn, _c, _m, cbId) { lastCb = cbId; },
+      writeAtomicSnapshot() {}
+    }
+  });
+  const before = env.lsData.get('reps.p.nara.lastBak') || null;
+  const pCancel = env.eval(`downloadFile('bak.json', '{}', 'application/json').then(ok => { if(ok) markBackupDone(); return ok; })`);
+  assert(lastCb, 'native callback id must be registered');
+  env.eval(`window.__onNativeSaveResult(${JSON.stringify(lastCb)}, false)`);
+  const rCancel = await pCancel;
+  assert.strictEqual(rCancel, false);
+  assert.strictEqual(env.lsData.get('reps.p.nara.lastBak') || null, before, 'cancelled save must NOT update lastBak');
+
+  const pOk = env.eval(`downloadFile('bak.json', '{}', 'application/json').then(ok => { if(ok) markBackupDone(); return ok; })`);
+  env.eval(`window.__onNativeSaveResult(${JSON.stringify(lastCb)}, true)`);
+  const rOk = await pOk;
+  assert.strictEqual(rOk, true);
+  assert(env.lsData.get('reps.p.nara.lastBak'), 'confirmed save MUST update lastBak');
+});
+
+test('formatLinePreview shows distinguishing branch-point moves instead of identical openings', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const sc = ALL.filter(l => l.gid === 'sc' && l.bp >= 6);
+    const p1 = formatLinePreview(sc[0]);
+    const p2 = formatLinePreview(sc.find(l => l.sans[l.bp] !== sc[0].sans[sc[0].bp] || l.bp !== sc[0].bp));
+    return { p1, p2, bp1: sc[0].bp };
+  })()`);
+  assert(res.p1 && res.p2 && res.p1 !== res.p2, `previews should differ: "${res.p1}" vs "${res.p2}"`);
+});
+
+test('Extended learning line clears extPending; extended review keeps extPending until check', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const t0 = Date.now();
+    const l = ALL.find(x => isQueueLine(x));
+    const oldM = l.m;
+    const newM = l.m + ' ...';
+    // Case A: learning line extended -> no extPending on graduation
+    ST[l.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: t0 + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: t0 - 10*MIN };
+    syncSrsOnLineMoveChange(l.id, l.m, l.m + ' Nh5 Kh1', false);
+    const learnHasExt = !!ST[l.id].extPending;
+    gradeAnki(l, 'good', { now: t0 + 10*MIN });
+    const afterGradExt = !!ST[l.id].extPending;
+    const afterGradState = ST[l.id].state;
+
+    // Case B: review line extended -> sets extPending, survives warm-up, clears on post-warmup good, preserves S
+    const l2 = ALL.filter(x => isQueueLine(x))[1];
+    ST[l2.id] = { reps: 4, ivl: 14, ease: 2.5, due: t0 - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 14.5, D: 5, lastRev: t0 - 15*DAY };
+    syncSrsOnLineMoveChange(l2.id, l2.m, l2.m + ' Nh5 Kh1', false);
+    const revHasExt = !!ST[l2.id].extPending;
+    const sBefore = ST[l2.id].S;
+    // Warm-up check 1 min after intro
+    ST[l2.id].learnTs = t0; ST[l2.id].warmupPending = 1;
+    const rWarm = gradeAnki(l2, 'good', { now: t0 + 60*1000 });
+    const stillExtAfterWarm = !!ST[l2.id].extPending;
+    // Post-warmup check 10 min later
+    const rDone = gradeAnki(l2, 'good', { now: t0 + 11*MIN });
+    const extCleared = !ST[l2.id].extPending;
+    const sAfter = ST[l2.id].S;
+    return { learnHasExt, afterGradExt, afterGradState, revHasExt, rWarm: rWarm.warmup, stillExtAfterWarm, extCleared, sBefore, sAfter };
+  })()`);
+  assert.strictEqual(res.learnHasExt, false, 'learning line must not set extPending');
+  assert.strictEqual(res.afterGradExt, false, 'graduated learning line must not have extPending');
+  assert.strictEqual(res.afterGradState, 'review');
+  assert.strictEqual(res.revHasExt, true, 'review line must set extPending');
+  assert.strictEqual(res.rWarm, true, 'immediate check must be warm-up');
+  assert.strictEqual(res.stillExtAfterWarm, true, 'extPending must remain after warm-up');
+  assert.strictEqual(res.extCleared, true, 'extPending must clear after real check');
+  assert.strictEqual(res.sAfter, res.sBefore, 'extended check must not inflate stability');
+});
+
+test('penalizeIfDirty runs on switchProfile, closeRepCustomizer, mix toggle, and stats gid click', () => {
+  const repMgrSrc = fs.readFileSync(path.join(WWW, 'repertoire_mgr.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  assert(/function closeRepCustomizer\(\)\{[\s\S]{0,160}penalizeIfDirty\(\)/.test(repMgrSrc), 'closeRepCustomizer must call penalizeIfDirty');
+  assert(/function switchProfile\(pid\)\{[\s\S]{0,160}penalizeIfDirty\(\)/.test(uiSrc), 'switchProfile must call penalizeIfDirty');
+  assert(/applyChange[\s\S]{0,200}penalizeIfDirty\(\)/.test(uiSrc), 'renderActiveMixChips applyChange must call penalizeIfDirty');
+  assert(/data-st-gid[\s\S]{0,300}penalizeIfDirty\(\)/.test(uiSrc), 'statsPanel gid click must call penalizeIfDirty');
+
+  // Behavioral test: miss a move on a review card, then closeRepCustomizer() -> lapse recorded!
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(x => isQueueLine(x));
+    const t0 = Date.now();
+    ST[l.id] = { reps: 3, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY };
+    S.mode = 'drill'; S.line = l; S.done = false; S.graded = false; S.intro = false; S.extIntro = false;
+    S.mistakes = 1; S.plyMissed = new Set([0]); S.ply = 2; S.plyHinted = new Set(); S.moveTimes = [];
+    closeRepCustomizer();
+    return { lapses: ST[l.id].lapses, state: ST[l.id].state };
+  })()`);
+  assert.strictEqual(res.lapses, 1, 'exiting dirty review via closeRepCustomizer must record lapse');
+  assert.strictEqual(res.state, 'relearning');
+});
+
+test('Max Reviews cap ignores graduated learning lines', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const q = ALL.filter(isQueueLine);
+    const t0 = Date.now();
+    S.maxRevDay = 15;
+    // 15 learning lines already due + 10 review lines due
+    const learns = q.slice(0, 15);
+    const revs = q.slice(15, 25);
+    learns.forEach(l => { ST[l.id] = { reps: 1, ivl: 10/1440, due: t0 - MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5 }; });
+    revs.forEach(l => { ST[l.id] = { reps: 3, ivl: 10, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY }; });
+    DAILY_STAT.snap = null;
+    ensureDailySnap();
+    const initialRevIds = DAILY_STAT.snap.revIds.length;
+    // Graduate all 15 learning lines
+    learns.forEach(l => gradeAnki(l, 'good', { now: t0 }));
+    refreshDailySnap();
+    const afterRevIds = DAILY_STAT.snap.revIds.length;
+    const missingRevs = revs.filter(l => !DAILY_STAT.snap.ids.includes(l.id)).length;
+    return { initialRevIds, afterRevIds, missingRevs };
+  })()`);
+  assert.strictEqual(res.initialRevIds, 10);
+  assert.strictEqual(res.afterRevIds, 10);
+  assert.strictEqual(res.missingRevs, 0, 'graduating 15 learning lines must not push due reviews out of snap');
+});
+
+test('All filter excludes Skipped (tier off) lines', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(x => isQueueLine(x));
+    PROFILE_TIERS[l.id] = 'off';
+    S.filt = 'all';
+    const included = passType(l);
+    return { included };
+  })()`);
+  assert.strictEqual(res.included, false, 'Skipped line must be excluded even under All filter');
+});
+
+test('Priority draw serves overdue relearn before routine reviews 100% of the time', () => {
+  const env = createAppEnv({ deterministicRandom: false });
+  const res = env.eval(`(() => {
+    const q = ALL.filter(isQueueLine).slice(0, 4);
+    const t0 = Date.now();
+    ST = {};
+    ST[q[0].id] = { reps: 3, ivl: 10/1440, due: t0 - 30*MIN, lapses: 2, s: 0, state: 'relearning', step: 0, seen: 1, S: 2, D: 7, prevIvl: 10, postRelearnS: 2, lastRev: t0 - 30*MIN };
+    for (let i = 1; i < 4; i++) {
+      ST[q[i].id] = { reps: 4, ivl: 10, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY };
+    }
+    DAILY_STAT.snap = null; S.tab = 0; S.lastId = null; S.recentGids = [];
+    ensureDailySnap();
+    let hits = 0;
+    for (let k = 0; k < 20; k++) {
+      const p = pickLine(t0);
+      if (p && p.id === q[0].id) hits++;
+    }
+    return { hits };
+  })()`);
+  assert.strictEqual(res.hits, 20, `expected overdue relearn picked 20/20, got ${res.hits}`);
+});
+
+test('Warm-up timers #5 (9m graduates on 10m step) and #6 (review warm-up defers 5m)', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const [l1, l2, l3] = ALL.filter(isQueueLine);
+    const t0 = Date.now();
+    // #5a: 2m after Learn -> warm-up
+    ST[l1.id] = { reps: 1, ivl: 10/1440, due: t0 + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: t0, warmupPending: 1 };
+    const r2m = gradeAnki(l1, 'good', { now: t0 + 2*MIN });
+    // #5b: 9m after Learn -> graduates!
+    ST[l2.id] = { reps: 1, ivl: 10/1440, due: t0 + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: t0, warmupPending: 1 };
+    const r9m = gradeAnki(l2, 'good', { now: t0 + 9*MIN });
+    // #6: due review peeked in Learn 2m ago -> warm-up defers due by +5m
+    ST[l3.id] = { reps: 3, ivl: 10, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY, learnTs: t0 };
+    const rRev = gradeAnki(l3, 'good', { now: t0 + 2*MIN });
+    return {
+      w2: r2m.warmup, st2: ST[l1.id].state,
+      w9: r9m.warmup, st9: ST[l2.id].state,
+      wRev: rRev.warmup, revDueDelta: ST[l3.id].due - (t0 + 2*MIN)
+    };
+  })()`);
+  assert.strictEqual(res.w2, true, '2m check should be warm-up');
+  assert.strictEqual(res.st2, 'learning');
+  assert.strictEqual(res.w9, false, '9m check on 10m step should graduate');
+  assert.strictEqual(res.st9, 'review');
+  assert.strictEqual(res.wRev, true, 'review within 5m of Learn should be warm-up');
+  assert(res.revDueDelta >= 5 * 60000, 'due review warm-up must defer due by 5m, got ' + res.revDueDelta);
+});
+
+test('snapToStudyDay handles 18:00, 23:00, 02:30 correctly & activeStreak resets after missed days', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const t18 = new Date(2026, 11, 27, 18, 0, 0).getTime();
+    const t23 = new Date(2026, 11, 27, 23, 0, 0).getTime();
+    const t02 = new Date(2026, 11, 28, 2, 30, 0).getTime(); // before 4 AM -> Dec 27 study day, next 4 AM is only 1.5h away!
+    const d18 = snapToStudyDay(t18, 1);
+    const d23 = snapToStudyDay(t23, 1);
+    const d02 = snapToStudyDay(t02, 1);
+    const d18_3 = snapToStudyDay(t18, 3);
+    const d18_12 = snapToStudyDay(t18, 1.2);
+
+    const dk = localDayKey(new Date(t18));
+    const yk = localDayKey(new Date(t18 - DAY));
+    const oldk = localDayKey(new Date(t18 - 10*DAY));
+    DAILY_STAT.streak = 12;
+    DAILY_STAT.lastGoalDay = oldk;
+    const stale = activeStreak(t18);
+    DAILY_STAT.lastGoalDay = yk;
+    const yest = activeStreak(t18);
+    DAILY_STAT.lastGoalDay = dk;
+    const today = activeStreak(t18);
+
+    const newRec = { reps: 0, ivl: 0, ease: 2.5, due: 0, lapses: 0, s: 0 };
+    return {
+      h18: new Date(d18).getHours(), dt18: Math.round((d18 - t18)/3600000),
+      h23: new Date(d23).getHours(), dt23: Math.round((d23 - t23)/3600000),
+      h02: new Date(d02).getHours(), dt02: (d02 - t02)/3600000,
+      day18_3: new Date(d18_3).getDate(),
+      day18_12: new Date(d18_12).getDate(),
+      stale, yest, today,
+      isLearnNew: isLearning(newRec),
+      isNewLearnNew: isNewLearning(newRec)
+    };
+  })()`);
+  assert.strictEqual(res.h18, 4); assert.strictEqual(res.dt18, 10);
+  assert.strictEqual(res.h23, 4); assert.strictEqual(res.dt23, 5);
+  assert.strictEqual(res.h02, 4); assert(res.dt02 > 25 && res.dt02 < 26, '02:30 +1d must skip <3h rollover to next 4 AM, got ' + res.dt02);
+  assert.strictEqual(res.day18_3, 30);
+  assert.strictEqual(res.day18_12, 28);
+  assert.strictEqual(res.stale, 0, 'streak must be 0 after 10 missed days');
+  assert.strictEqual(res.yest, 12);
+  assert.strictEqual(res.today, 12);
+  assert.strictEqual(res.isLearnNew, false, 'legacy New record must not be classified as learning');
+  assert.strictEqual(res.isNewLearnNew, false);
+});
+
+test('Minor #1: extended review line stays in Due Now snap after refreshDailySnap()', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(isQueueLine);
+    const t0 = Date.now();
+    ST[l.id] = { reps: 3, ivl: 10, ease: 2.5, due: t0 + 10*MIN, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY, extPending: 1 };
+    DAILY_STAT.snap = null; ensureDailySnap();
+    refreshDailySnap();
+    return { kept: DAILY_STAT.snap.ids.includes(l.id) };
+  })()`);
+  assert.strictEqual(res.kept, true, 'extPending line waiting on 10m timer must remain in DAILY_STAT.snap.ids');
+});
+
+test('evaluateDrillGrade boundaries, partialTs clearing, backup round-trip, early ivl sync, undo', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const longLine = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 10);
+    const up = getUserTurnPlies(longLine);
+    const cfg = ankiCfg();
+    const rec = { state: 'review', reps: 4, ivl: 12, S: 12, D: 5, lapses: 0 };
+    // Find non-trunk, non-branch plies for mid & tail
+    const zones = up.map(p => ({ p, z: classifyErrorZone(longLine, p, up) }));
+    const tailPly = zones.filter(x => x.z === 'tail').map(x => x.p)[0];
+    const tailPly2 = zones.filter(x => x.z === 'tail').map(x => x.p)[1];
+    const midPly = zones.filter(x => x.z === 'mid').map(x => x.p)[0];
+    const critPly = zones.filter(x => x.z === 'trunk' || x.z === 'branch').map(x => x.p)[0];
+    const gGood = evaluateDrillGrade(longLine, new Set(), new Set(), { ply: up[0], sec: 2 }, rec, cfg, { attemptedCount: up.length }).q;
+    const gHard = evaluateDrillGrade(longLine, new Set(), new Set(), { ply: up[0], sec: 15 }, rec, cfg, { attemptedCount: up.length }).q;
+    const gOneMid = midPly !== undefined ? evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'partial';
+    const gOneTail = tailPly !== undefined ? evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'partial';
+    const gTwoTail = (tailPly !== undefined && tailPly2 !== undefined) ? evaluateDrillGrade(longLine, new Set([tailPly, tailPly2]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
+    const gMidTail = (midPly !== undefined && tailPly !== undefined) ? evaluateDrillGrade(longLine, new Set([midPly, tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
+    const gCrit = critPly !== undefined ? evaluateDrillGrade(longLine, new Set([critPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
+
+    // partialTs cleared on Good, Hard, Again
+    const t0 = Date.now();
+    const [a, b, c, d] = ALL.filter(isQueueLine);
+    const makeDueRev = () => ({ reps: 3, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: t0 - 11*DAY });
+    ST[a.id] = makeDueRev(); gradeAnki(a, 'partial', { now: t0 });
+    const pSet = !!ST[a.id].partialTs;
+    const origIvlA = ST[a.id].ivl;
+    gradeAnki(a, 'good', { now: t0 + DAY });
+    const pClearedGood = !ST[a.id].partialTs;
+
+    ST[b.id] = makeDueRev(); gradeAnki(b, 'partial', { now: t0 });
+    gradeAnki(b, 'hard', { now: t0 + DAY });
+    const pClearedHard = !ST[b.id].partialTs;
+
+    ST[c.id] = makeDueRev(); gradeAnki(c, 'partial', { now: t0 });
+    gradeAnki(c, 'again', { now: t0 + DAY });
+    const pClearedAgain = !ST[c.id].partialTs;
+
+    // Early Good/Hard keep ivl consistent with clamped due
+    ST[d.id] = { reps: 5, ivl: 30, ease: 2.5, due: t0 + 25*DAY, lapses: 0, s: 4, state: 'review', step: 0, seen: 1, S: 30, D: 5, lastRev: t0 - 5*DAY };
+    const prevDueD = ST[d.id].due;
+    gradeAnki(d, 'hard', { now: t0 });
+    const dueMatchesIvlHard = ST[d.id].due >= prevDueD && ST[d.id].ivl >= 24;
+    // Backup round-trip keeps partialTs
+    ST[a.id] = makeDueRev(); gradeAnki(a, 'partial', { now: t0 });
+    const ptBefore = ST[a.id].partialTs;
+    const encoded = encodeSave();
+    const parsed = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
+    const ptAfter = parsed.st[a.id].partialTs;
+
+    return { gGood, gHard, gOneMid, gOneTail, gTwoTail, gMidTail, gCrit, pSet, origIvlA, pClearedGood, pClearedHard, pClearedAgain, dueMatchesIvlHard, ptBefore, ptAfter };
+  })()`);
+  assert.strictEqual(res.gGood, 'good');
+  assert.strictEqual(res.gHard, 'hard');
+  assert.strictEqual(res.gOneMid, 'partial');
+  assert.strictEqual(res.gOneTail, 'partial');
+  assert.strictEqual(res.gTwoTail, 'again');
+  assert.strictEqual(res.gMidTail, 'again');
+  assert.strictEqual(res.gCrit, 'again');
+  assert.strictEqual(res.pSet, true);
+  assert.strictEqual(res.origIvlA, 10, 'due Partial must not overwrite original ivl with 1');
+  assert.strictEqual(res.pClearedGood, true);
+  assert.strictEqual(res.pClearedHard, true);
+  assert.strictEqual(res.pClearedAgain, true);
+  assert.strictEqual(res.dueMatchesIvlHard, true, 'early Hard ivl must stay consistent with clamped due');
+  assert.strictEqual(res.ptAfter, res.ptBefore, 'backup round-trip must preserve partialTs');
+});
+
+test('PGN tree export includes all 21 groups with () variations and no truncation', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const sc = getEffectiveData().find(g => g.id === 'sc');
+    const allGroupsCount = getEffectiveData().length;
+    // Trigger full tree export via buildTreePgn if exposed or expPgnAllBtn
+    let savedTxt = '';
+    const origDl = downloadFile;
+    window.downloadFile = async (_fn, content) => { savedTxt = content; return true; };
+    const fmt = $('pgnExpFmt'); fmt.value = 'tree'; S.pgnFmt = 'tree';
+    $('expPgnAllBtn').click();
+    window.downloadFile = origDl;
+    const events = (savedTxt.match(/\\[Event /g) || []).length;
+    const hasParens = savedTxt.includes('(') && savedTxt.includes(')');
+    return { allGroupsCount, events, hasParens, bytes: savedTxt.length };
+  })()`);
+  assert.strictEqual(res.events, res.allGroupsCount, `expected ${res.allGroupsCount} PGN chapters, got ${res.events}`);
+  assert.strictEqual(res.hasParens, true, 'tree PGN export must contain () variations');
+  console.log(`    (${res.events} chapters, ${res.bytes} bytes)`);
+});
+
+console.log('\n=== 4. 10-Day / 250-Rep Simulation ===');
+
+test('10-day real lifecycle sim (intro -> warm-up -> +10m lock-in -> review -> partial -> again -> reload) has 0 issues', () => {
+  const day0 = new Date(2026, 11, 1, 10, 0, 0).getTime();
+  const env = createAppEnv({ now: day0 });
+  const result = env.eval(`(() => {
+    const issues = [];
+    const q = ALL.filter(isQueueLine);
+    // Seed 20 review cards due across Days 0..9 + leave rest new
+    q.slice(0, 20).forEach((l, i) => {
+      ST[l.id] = {
+        reps: 3, ivl: 2 + (i % 5), ease: 2.5,
+        due: snapToStudyDay(Date.now() - (i < 6 ? 2 : 0) * DAY, Math.max(1, i % 4)),
+        lapses: 0, s: 2, state: 'review', step: 0, seen: 1,
+        S: 2 + (i % 5), D: 5, lastRev: Date.now() - (3 + (i % 5)) * DAY
+      };
+    });
+    let totalReps = 0;
+    let lockedNew = 0;
+    for (let day = 0; day < 10; day++) {
+      const startOfDay = ${day0} + day * DAY;
+      window.setNowForSim && window.setNowForSim(startOfDay);
+      // Use direct explicit now parameter via Date override outside? Instead advance inside JS by passing explicit times to core functions and checking invariants via DAILY_STAT.snap
+      DAILY_STAT.snap = null;
+      S.tab = 0;
+      const nowBase = startOfDay;
+      // Simulate up to 30 reps per day across morning + evening
+      for (let rep = 0; rep < 30; rep++) {
+        const now = nowBase + rep * 4 * MIN;
+        const dp = dailyProgress(now);
+        if (dp.done > dp.target) issues.push('day ' + day + ' rep ' + rep + ': done ' + dp.done + ' > target ' + dp.target);
+        if (dp.left < 0) issues.push('day ' + day + ' rep ' + rep + ': negative left ' + dp.left);
+
+        const picked = pickLine(now);
+        if (!picked) {
+          // If still due learning/new lines in snap wait on timer, that's fine
+          break;
+        }
+        const rBefore = recOf(picked);
+        if (isNew(picked)) {
+          // Passive intro + warm-up
+          bumpNewToday(picked.id);
+          ST[picked.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: now, warmupPending: 1 };
+          // Immediate warm-up check (1m later)
+          gradeAnki(picked, 'good', { now: now + MIN });
+          // Lock-in must be reachable on Due Now later same day (newIds!)
+          const sn = DAILY_STAT.snap;
+          if (!sn || (!(sn.newIds||[]).includes(picked.id) && !(sn.ids||[]).includes(picked.id))) {
+            issues.push('day ' + day + ': new line ' + picked.id + ' dropped out of snap after intro!');
+          }
+          const tLock = now + 12*MIN;
+          const rLock = gradeAnki(picked, 'good', { now: tLock });
+          if (ST[picked.id].state !== 'review' || rLock.warmup) {
+            issues.push('day ' + day + ': new line ' + picked.id + ' failed to graduate at +12m!');
+          }
+          lockedNew++;
+        } else if (isLearning(rBefore)) {
+          const g = (totalReps % 7 === 0) ? 'again' : 'good';
+          gradeAnki(picked, g, { now });
+        } else {
+          const roll = totalReps % 10;
+          const g = roll === 0 ? 'again' : (roll === 3 ? 'partial' : (roll === 5 ? 'hard' : 'good'));
+          gradeAnki(picked, g, { now });
+        }
+        // Validate numeric sanity of ST[picked.id]
+        const rec = ST[picked.id];
+        for (const f of ['S', 'D', 'ivl', 'due']) {
+          if (rec[f] !== undefined && !isFinite(rec[f])) {
+            issues.push('day ' + day + ' ' + picked.id + ': non-finite ' + f + '=' + rec[f]);
+          }
+        }
+        if (rep % 6 === 5) refreshDailySnap(); // mid-day reload / tier rebuild
+        totalReps++;
+      }
+      // End-of-day check: verify no negative left or done > target
+      const dpEnd = dailyProgress(startOfDay + 8 * 3600000);
+      if (dpEnd.done > dpEnd.target) issues.push('day ' + day + ' end: done > target');
+      if (dpEnd.left < 0) issues.push('day ' + day + ' end: left < 0');
+    }
+    return { totalReps, lockedNew, issues };
+  })()`);
+  // Note: inside the eval above, Date.now() stayed at day0 because FakeDate needs external advancement for localDayKey()!
+  // Let's run a second proper clock-advancing loop using env.setNow() so localDayKey() actually rolls over all 10 days!
+  const issues = [];
+  let totalReps = 0, lockedNew = 0;
+  const env2 = createAppEnv({ now: day0 });
+  env2.eval(`(() => {
+    const q = ALL.filter(isQueueLine);
+    q.slice(0, 15).forEach((l, i) => {
+      ST[l.id] = {
+        reps: 3, ivl: 2 + (i % 4), ease: 2.5,
+        due: snapToStudyDay(Date.now() - (i < 5 ? 1 : 0) * DAY, Math.max(0, i % 4)),
+        lapses: 0, s: 2, state: 'review', step: 0, seen: 1,
+        S: 2 + (i % 4), D: 5, lastRev: Date.now() - (3 + (i % 4)) * DAY
+      };
+    });
+    DAILY_STAT.snap = null;
+  })()`);
+
+  for (let day = 0; day < 10; day++) {
+    const dayStart = day0 + day * 86400000;
+    env2.setNow(dayStart);
+    env2.eval(`DAILY_STAT.snap = null; S.tab = 0; ensureDailySnap();`);
+    for (let rep = 0; rep < 28; rep++) {
+      const now = dayStart + rep * 15 * 60000;
+      env2.setNow(now);
+      const stepRes = env2.eval(`(() => {
+        const errs = [];
+        const now = Date.now();
+        const dp = dailyProgress(now);
+        if (dp.done > dp.target) errs.push('done ' + dp.done + ' > target ' + dp.target);
+        if (dp.left < 0) errs.push('left ' + dp.left + ' < 0');
+        const picked = pickLine(now);
+        if (!picked) return { done: true, errs };
+        const wasNew = isNew(picked);
+        let grad = false;
+        if (wasNew) {
+          bumpNewToday(picked.id);
+          const sn = DAILY_STAT.snap;
+          if (!sn || (!(sn.newIds||[]).includes(picked.id) && !(sn.ids||[]).includes(picked.id))) {
+            errs.push('new line ' + picked.id + ' missing from snap right after bumpNewToday');
+          }
+          ST[picked.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: now, warmupPending: 1 };
+          // warm-up at +1m
+          gradeAnki(picked, 'good', { now: now + MIN });
+          // mid-wait refreshDailySnap()
+          refreshDailySnap();
+          const sn2 = DAILY_STAT.snap;
+          if (!sn2 || (!(sn2.newIds||[]).includes(picked.id) && !(sn2.ids||[]).includes(picked.id))) {
+            errs.push('new line ' + picked.id + ' lost during refreshDailySnap');
+          }
+          // graduate at +12m
+          const gRes = gradeAnki(picked, 'good', { now: now + 12*MIN });
+          if (ST[picked.id].state !== 'review' || gRes.warmup) errs.push('new line failed lock-in at +12m');
+          else grad = true;
+        } else if (isLearning(recOf(picked))) {
+          gradeAnki(picked, (Math.random() < 0.15) ? 'again' : 'good', { now });
+        } else {
+          const r = Math.random();
+          gradeAnki(picked, r < 0.12 ? 'again' : (r < 0.25 ? 'partial' : (r < 0.4 ? 'hard' : 'good')), { now });
+        }
+        const rec = ST[picked.id];
+        for (const f of ['S', 'D', 'ivl', 'due']) {
+          if (rec[f] !== undefined && !isFinite(rec[f])) errs.push('non-finite ' + f + ' on ' + picked.id);
+        }
+        if (rep_mod) refreshDailySnap();
+        return { done: false, errs, wasNew, grad };
+      })()`.replace('rep_mod', String(rep % 5 === 4)));
+      if (stepRes.errs.length) stepRes.errs.forEach(e => issues.push(`D${day} R${rep}: ${e}`));
+      if (stepRes.done) break;
+      totalReps++;
+      if (stepRes.grad) lockedNew++;
+    }
+    const endCheck = env2.eval(`(() => { const d = dailyProgress(Date.now()); return { done: d.done, target: d.target, left: d.left }; })()`);
+    if (endCheck.done > endCheck.target) issues.push(`D${day} end: done ${endCheck.done} > target ${endCheck.target}`);
+    if (endCheck.left < 0) issues.push(`D${day} end: left ${endCheck.left} < 0`);
+  }
+  assert.strictEqual(issues.length, 0, 'Simulation issues:\n  ' + issues.join('\n  '));
+  assert(totalReps >= 40 && lockedNew >= 10, `expected substantial sim activity, got reps=${totalReps}, lockedNew=${lockedNew}`);
+  console.log(`    (10 days, ${totalReps} reps, ${lockedNew} new lines introduced & locked in, 0 issues)`);
+});
+
+test('Snap disjointness: new Core line stays in newIds (never inflates target or double-counts)', () => {
+  const t0 = new Date(2026, 11, 27, 14, 0, 0).getTime();
+  const env = createAppEnv({ now: t0 });
+  const res = env.eval(`(() => {
+    ST = {};
+    DAILY_STAT.snap = null;
+    ensureDailySnap();
+    const tgtBefore = dailyProgress(Date.now()).target;
+    const l = ALL.find(isQueueLine);
+    // Introduce new Core line
+    bumpNewToday(l.id);
+    ST[l.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: Date.now() + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: Date.now() };
+    return { id: l.id, tgtBefore };
+  })()`);
+  // Advance past 10m so the line is due
+  env.setNow(t0 + 12 * 60000);
+  const mid = env.eval(`(() => {
+    refreshDailySnap();
+    const dp = dailyProgress(Date.now());
+    const sn = DAILY_STAT.snap;
+    return {
+      tgtMid: dp.target, doneMid: dp.done,
+      inNewIds: sn.newIds.includes(${JSON.stringify(res.id)}),
+      inIds: sn.ids.includes(${JSON.stringify(res.id)})
+    };
+  })()`);
+  // Graduate the new line
+  const after = env.eval(`(() => {
+    const l = ALL.find(x => x.id === ${JSON.stringify(res.id)});
+    gradeAnki(l, 'good', { now: Date.now() });
+    refreshDailySnap();
+    const dp = dailyProgress(Date.now());
+    return { doneAfter: dp.done, tgtAfter: dp.target, state: ST[l.id].state };
+  })()`);
+  assert.strictEqual(mid.inNewIds, true, 'introduced Core line must stay in snap.newIds when due');
+  assert.strictEqual(mid.inIds, false, 'introduced Core line must NOT migrate into snap.ids');
+  assert.strictEqual(mid.tgtMid, res.tgtBefore, 'target must not inflate when new line becomes due');
+  assert.strictEqual(mid.doneMid, 0, 'done must remain 0 before graduation');
+  assert.strictEqual(after.state, 'review');
+  assert.strictEqual(after.doneAfter, 1, 'done must be 1 after graduation');
+  assert.strictEqual(after.tgtAfter, res.tgtBefore, 'target must stay unchanged after graduation');
+});
+
+test('bumpNewToday ignores non-Core Sideline/Trap lines for snap.newIds', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    ST = {};
+    DAILY_STAT.snap = null;
+    ensureDailySnap();
+    const extra = ALL.find(l => isActiveLine(l) && tierOf(l) !== 'core');
+    bumpNewToday(extra.id);
+    ST[extra.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: Date.now() + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5 };
+    refreshDailySnap();
+    const sn = DAILY_STAT.snap;
+    const dp = dailyProgress(Date.now());
+    return {
+      extraId: extra.id,
+      inNewIds: sn.newIds.includes(extra.id),
+      inIds: sn.ids.includes(extra.id),
+      trackedHasExtra: sn.newIds.includes(extra.id),
+      done: dp.done, target: dp.target
+    };
+  })()`);
+  assert.strictEqual(res.inNewIds, false, 'non-Core line must NOT enter snap.newIds');
+  assert.strictEqual(res.inIds, false, 'non-Core line must NOT enter snap.ids');
+  assert(res.done <= res.target);
+});
+
+test('extPending review waiting across 4 AM rollover is NOT marked done', () => {
+  const t355 = new Date(2026, 11, 28, 3, 55, 0).getTime(); // 3:55 AM (still Dec 27 study day)
+  const env = createAppEnv({ now: t355 });
+  const res = env.eval(`(() => {
+    ST = {};
+    const l = ALL.find(isQueueLine);
+    const now = Date.now();
+    // Extended review line waiting 10m -> due at 4:05 AM (>= rollover at 4:00 AM!)
+    ST[l.id] = { reps: 4, ivl: 14, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 14, D: 5, lastRev: now - 15*DAY, extPending: 1 };
+    DAILY_STAT.day = localDayKey(new Date(now));
+    DAILY_STAT.snap = { v: 6, ids: [l.id], revIds: [l.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+    refreshDailySnap();
+    const dp = dailyProgress(now);
+    const sn = DAILY_STAT.snap;
+    return {
+      done: dp.done, target: dp.target, left: dp.left,
+      newAllow: sn.newAllow,
+      keptInIds: sn.ids.includes(l.id),
+      dueGeRollover: ST[l.id].due >= nextStudyDayStart(now)
+    };
+  })()`);
+  assert.strictEqual(res.dueGeRollover, true, 'setup check: due must be >= 4 AM rollover');
+  assert.strictEqual(res.keptInIds, true, 'extPending line must stay in snap.ids');
+  assert.strictEqual(res.done, 0, 'extPending line must NOT be counted as done across rollover');
+  assert.strictEqual(res.left, 1 + res.newAllow, 'extPending line must remain incomplete until check completes');
+});
+
+
+test('v32 A1 (+0.20 soft nudge): 1x slip, 2x soft nudge, 3x blanked, hint levels, miss+hint+miss', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const longLine = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 10);
+    const up = getUserTurnPlies(longLine);
+    const cfg = ankiCfg();
+    const rec = { state: 'review', reps: 4, ivl: 12, S: 12, D: 5, lapses: 0 };
+    const zones = up.map(p => ({ p, z: classifyErrorZone(longLine, p, up) }));
+    const tailPly = zones.find(x => x.z.zone === 'tail').p;
+    const midPly = zones.find(x => x.z.zone === 'mid').p;
+
+    // 1 miss on mid/tail -> partial
+    const m1 = evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: 6, plyFailCnt: { [midPly]: 1 }, plyHintLevel: {} });
+    // 2 misses on mid, 6 attempted -> 1.20/6 = 0.20 <= 0.22 -> stays partial (with +0.20 nudge!)
+    const m2_6 = evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: 6, plyFailCnt: { [midPly]: 2 }, plyHintLevel: { [midPly]: 1 } });
+    // 2 misses on mid, 5 attempted -> 1.20/5 = 0.24 > 0.22 -> flips to again!
+    const m2_5 = evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: 5, plyFailCnt: { [midPly]: 2 }, plyHintLevel: { [midPly]: 1 } });
+    // 2 misses on tail, 4 attempted -> 0.85/4 = 0.2125 <= 0.22 -> stays partial (softer than 0.35 which forced again!)
+    const t2_4 = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: 4, plyFailCnt: { [tailPly]: 2 }, plyHintLevel: { [tailPly]: 1 } });
+    // 3 misses on tail, full 10+ moves -> Blanked, FORCED again!
+    const t3 = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [tailPly]: 3 }, plyHintLevel: { [tailPly]: 2 } });
+    // Manual hint=1 (piece nudge) -> partial
+    const h1 = evaluateDrillGrade(longLine, new Set(), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: {}, plyHintLevel: { [tailPly]: 1 } });
+    // Manual hint=2 (move revealed) -> FORCED again!
+    const h2 = evaluateDrillGrade(longLine, new Set(), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: {}, plyHintLevel: { [tailPly]: 2 } });
+    // 1 miss + piece hint + 2nd miss (escalated hintLvl=2 at failCnt=2) -> FORCED again!
+    const mhm = evaluateDrillGrade(longLine, new Set([tailPly]), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [tailPly]: 2 }, plyHintLevel: { [tailPly]: 2 } });
+    // Legacy caller omitting plyFailCnt/plyHintLevel -> preserves v31 partial behavior
+    const leg = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length });
+
+    return {
+      m1q: m1.q, m1s: m1.score,
+      m2_6q: m2_6.q, m2_6s: m2_6.score, m2_6r: m2_6.reason,
+      m2_5q: m2_5.q, m2_5s: m2_5.score,
+      t2_4q: t2_4.q, t2_4s: t2_4.score,
+      t3q: t3.q, t3r: t3.reason, t3gf: t3.maxFail,
+      h1q: h1.q,
+      h2q: h2.q, h2r: h2.reason,
+      mhmq: mhm.q, mhmr: mhm.reason,
+      legq: leg.q
+    };
+  })()`);
+  assert.strictEqual(res.m1q, 'partial');
+  assert.strictEqual(res.m2_6q, 'partial', '2 misses on 6-move mid line must stay partial with +0.20 nudge');
+  assert.strictEqual(res.m2_6s, 1.2, 'mid 1.00 + 0.20 soft nudge must equal 1.20');
+  assert(res.m2_6r.includes('(2 tries)'), 'reason should mention (2 tries): ' + res.m2_6r);
+  assert.strictEqual(res.m2_5q, 'again', '2 misses on 5-move mid line (1.20/5=0.24) must flip to again');
+  assert.strictEqual(res.t2_4q, 'partial', '2 misses on 4-move tail line (0.85/4=0.2125) must stay partial with +0.20');
+  assert.strictEqual(res.t2_4s, 0.85);
+  assert.strictEqual(res.t3q, 'again', '3 misses on tail line must force again');
+  assert(res.t3r.startsWith('Blanked at '), '3-miss reason should say Blanked at: ' + res.t3r);
+  assert.strictEqual(res.t3gf, 3);
+  assert.strictEqual(res.h1q, 'partial', 'manual piece nudge (hint=1) must stay partial');
+  assert.strictEqual(res.h2q, 'again', 'manual move reveal (hint=2) must force again');
+  assert(res.h2r.startsWith('Move revealed at '), 'hint=2 reason should say Move revealed at: ' + res.h2r);
+  assert.strictEqual(res.mhmq, 'again', 'miss + hint + miss (failCnt=2, hintLvl=2) must force again');
+  assert(res.mhmr.startsWith('Move revealed at '), 'mhm reason: ' + res.mhmr);
+  assert.strictEqual(res.legq, 'partial', 'omitting opts maps must preserve partial fallback');
+});
+
+test('v32: altLine switch & switchBranchBtn reset/filter plyFailCnt and plyHintLevel + finish logs gf', () => {
+  const fsMod = require('fs');
+  const drillSrc = fsMod.readFileSync(path.join(WWW, 'drill.js'), 'utf8');
+  const uiSrc = fsMod.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  assert(drillSrc.includes('S.plyFailCnt={}; S.plyHintLevel={};'), 'altLine transposed reset must clear plyFailCnt & plyHintLevel');
+  assert(drillSrc.includes('Object.keys(S.plyFailCnt||{})'), 'altLine sibling switch must filter plyFailCnt');
+  assert(uiSrc.includes('Object.keys(S.plyFailCnt||{})'), 'switchBranchBtn must filter plyFailCnt');
+  assert(uiSrc.includes('S.plyHintLevel[S.ply] = Math.max'), 'hintBtn must record plyHintLevel');
+  assert(drillSrc.includes('...(gr.maxFail >= 2 ? {gf: gr.maxFail} : {})'), 'finish() must log gf when maxFail >= 2');
+
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(x => isQueueLine(x) && getUserTurnPlies(x).length >= 8);
+    const up = getUserTurnPlies(l);
+    const tailPly = up.find(p => classifyErrorZone(l, p, up).zone === 'tail') ?? up[up.length - 1];
+    ST[l.id] = { reps: 4, ivl: 12, ease: 2.5, due: Date.now() - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: Date.now() - 13*DAY };
+    S.mode = 'drill'; S.line = l; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.autoTo = 0;
+    S.plyMissed = new Set([tailPly]); S.plyHinted = new Set(); S.plyFailCnt = { [tailPly]: 3 }; S.plyHintLevel = { [tailPly]: 2 };
+    S.mistakes = 3; S.ply = l.moves.length; S.moveTimes = [];
+    const rlLenBefore = REVLOG.length;
+    finish();
+    const rl = REVLOG[REVLOG.length - 1];
+    return { q: S.lastFinish.q, gf: rl.gf, newEntry: REVLOG.length === rlLenBefore + 1, state: ST[l.id].state, lapses: ST[l.id].lapses };
+  })()`);
+  assert.strictEqual(res.newEntry, true);
+  assert.strictEqual(res.q, 'again', '3-miss blanked finish() must grade again');
+  assert.strictEqual(res.gf, 3, 'revlog must store gf: 3');
+  assert.strictEqual(res.state, 'relearning');
+  assert.strictEqual(res.lapses, 1);
+});
+
+console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
+

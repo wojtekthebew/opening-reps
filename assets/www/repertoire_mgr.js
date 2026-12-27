@@ -1,0 +1,1011 @@
+// ======================= OPENING REPS v32 — REPERTOIRE, AI SYNC, AUDIT & CUSTOMIZER =======================
+// ======================= REPERTOIRE BUILD, BOOK INDEX & BRANCH POINTS =======================
+const $=id=>document.getElementById(id);
+let errors=[], ALL=[], TABS=[];
+let ACTIVE_POS_INDEX={w:new Map(), b:new Map()}, ALL_POS_INDEX={w:new Map(), b:new Map()}, POS_INDEX=ACTIVE_POS_INDEX;
+
+function getEffectiveData(){
+  const remSet=new Set(PATCHES.removed||[]);
+  return allGroups().map(g=>{
+    const outLines=[];
+    g.lines.forEach(l=>{
+      if(remSet.has(l.id)) return;
+      const u=PATCHES.updated&&PATCHES.updated[l.id];
+      const merged=u ? {...l, ...u} : {...l};
+      delete merged.resetSrs;
+      outLines.push(merged);
+    });
+    (PATCHES.added||[]).forEach(a=>{
+      if(a.gid===g.id && !outLines.some(x=>x.id===a.id)){
+        const clean={id:a.id, n:a.n, m:a.m, i:a.i||''};
+        if(a.k) clean.k=a.k;
+        if(a.t) clean.t=a.t;
+        if(a.p) clean.p=a.p;
+        if(a.c) clean.c=a.c;
+        outLines.push(clean);
+      }
+    });
+    const outG={id:g.id, name:g.name, side:g.side, lines:outLines};
+    if(g.k) outG.k=g.k;
+    return outG;
+  });
+}
+
+function computeBranchPoint(l){
+  const peers=(l.peers||[]).filter(x=>x!==l);
+  if(!peers.length || l.moves.length<=2) return 0;
+  let maxC=0;
+  peers.forEach(p=>{
+    let k=0, lim=Math.min(l.moves.length, p.moves.length);
+    while(k<lim && l.moves[k].from===p.moves[k].from && l.moves[k].to===p.moves[k].to) k++;
+    if(k>maxC && k<l.moves.length) maxC=k;
+  });
+  if(maxC<2) return 0;
+  let bp=maxC;
+  const turnAt=ply=>(ply%2===0?'w':'b');
+  if(turnAt(bp)===l.side && bp>0) bp--;
+  let userLeft=0;
+  for(let k=bp;k<l.moves.length;k++) if(turnAt(k)===l.side) userLeft++;
+  if(userLeft<1 && bp>=2) bp-=2;
+  return Math.max(0, bp);
+}
+
+function indexLineInto(idxMap, l){
+  const map=idxMap[l.side];
+  for(let k=0;k<l.moves.length;k++){
+    const pk=l.keys[k], san=l.sans[k], mv=l.moves[k];
+    let arr=map.get(pk);
+    if(!arr){ arr=[]; map.set(pk,arr); }
+    let entry=arr.find(e=>e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||''));
+    if(!entry){ entry={san, move:mv, lines:[]}; arr.push(entry); }
+    entry.lines.push({l, nextPly:k+1});
+  }
+}
+
+function rebuildRepertoire(){
+  errors=[]; ALL=[];
+  ALL_POS_INDEX={w:new Map(), b:new Map()};
+  ACTIVE_POS_INDEX={w:new Map(), b:new Map()};
+  POS_INDEX=ACTIVE_POS_INDEX;
+  const eff=getEffectiveData();
+  const allG=allGroups();
+  const addedSet=new Set((PATCHES.added||[]).map(x=>x.id));
+
+  eff.forEach((eg, idx)=>{
+    const g=allG[idx];
+    g.ok=[];
+    eg.lines.forEach(l=>{
+      l.side=g.side; l.gid=g.id; l.group=g.name; l.peers=g.ok;
+      l.k=(l.k!==undefined)?l.k:(g.k||'');
+      l.custom=addedSet.has(l.id);
+      const c=compile(l);
+      if(c.err){ errors.push(c.err); return; }
+      l.sans=c.sans; l.moves=c.moves; l.keys=c.keys;
+      g.ok.push(l); ALL.push(l);
+    });
+  });
+
+  ALL.forEach(l=>{
+    l.bp = computeBranchPoint(l);
+    if(l.t){
+      indexLineInto(ALL_POS_INDEX, l);
+      if(isActiveLine(l)) indexLineInto(ACTIVE_POS_INDEX, l);
+    }
+  });
+  // Lines without explicit tier (imports/AI patches) auto-tier strictly against active profile (or own group if inactive)
+  ALL.forEach(l=>{
+    if(l.t) return;
+    if(l.k==='p'){ l.t='trap'; }
+    else {
+      const cf = isActiveLine(l)
+        ? findCoreConflictRaw(l.side, l.keys, l.moves, l.id)
+        : findCoreConflictRaw(l.side, l.keys, l.moves, l.id, {sameGidOnly: l.gid});
+      l.t = cf ? 'alt' : 'core';
+    }
+    indexLineInto(ALL_POS_INDEX, l);
+    if(isActiveLine(l)) indexLineInto(ACTIVE_POS_INDEX, l);
+  });
+
+  const prevTab = TABS[S.tab];
+  const prevWasDue = !!(prevTab && prevTab.isDueTab);
+  const prevWasMix = !!(prevTab && TABS.length > 0 && S.tab === TABS.length - 1 && !prevTab.gid && !prevTab.isDueTab);
+  const prevGid = (prevTab && prevTab.gid) ? prevTab.gid : null;
+  const activeG = allG.filter(g=>S.activeGids.includes(g.id));
+  const inactiveG = allG.filter(g=>!S.activeGids.includes(g.id));
+  TABS=[{name:'🔥 Due Now',isDueTab:true,lines:ALL.filter(isActiveLine)}]
+    .concat(activeG.map(g=>({name:(g.side==='w'?'♙ ':'♟ ')+g.name,lines:g.ok,gid:g.id})))
+    .concat(inactiveG.map(g=>({name:(g.side==='w'?'♙ ':'♟ ')+g.name,lines:g.ok,gid:g.id,inactive:true})))
+    .concat([{name:'🎲 Mix all',lines:ALL.filter(isActiveLine)}]);
+  if(prevWasDue) S.tab = 0;
+  else if(prevWasMix) S.tab = TABS.length - 1;
+  else if(prevGid){
+    const hitIdx = TABS.findIndex(t => t.gid === prevGid);
+    S.tab = hitIdx >= 0 ? hitIdx : 0;
+  } else if(S.tab >= TABS.length) S.tab = 0;
+
+  const actLines = ALL.filter(isActiveLine);
+  const st=$('status'), nT=actLines.filter(l=>l.k).length;
+  if(errors.length){ st.className='err'; st.innerHTML=errors.slice(0,3).map(escHtml).join('<br>'); }
+  else { st.className=''; st.textContent=actLines.length+' lines ✓'; st.title=currentProfile().name+': '+(actLines.length-nT)+' Sound · '+nT+' Tricks ('+ALL.length+' total)'; }
+
+  const pc=patchCount();
+  if($('patchBadge')){
+    $('patchBadge').style.display = (!DISK_MODE && pc>0) ? 'inline' : 'none';
+    $('patchBadge').textContent = pc>0 ? ('● '+pc+' local edit'+(pc>1?'s':'')) : '';
+  }
+  if(typeof migrateLineWmToPosErr==='function') migrateLineWmToPosErr();
+  if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
+}
+
+function tabIndexForGid(gid){
+  const i = TABS.findIndex(t => t.gid === gid);
+  return i >= 0 ? i : (TABS.length - 1);
+}
+
+// Checks conflict strictly against active profile's Core lines (or same gid if opts.sameGidOnly)
+function findCoreConflictRaw(side, keys, moves, selfId, opts){
+  const idx = (opts && opts.sameGidOnly) ? ALL_POS_INDEX[side] : ACTIVE_POS_INDEX[side];
+  const excl = opts && opts.excludeIds;
+  if(!idx) return null;
+  let first = null;
+  const hitMap = new Map();
+  for(let k=(side==='w'?0:1); k<moves.length; k+=2){
+    const arr=idx.get(keys[k]); if(!arr) continue;
+    const mv=moves[k];
+    for(const e of arr){
+      if(e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||'')) continue;
+      const hits=e.lines.filter(x=>x.l.id!==selfId && !(excl && excl.has(x.l.id)) && tierOf(x.l)==='core' &&
+        (opts && opts.sameGidOnly ? x.l.gid===opts.sameGidOnly : isActiveLine(x.l)));
+      if(hits.length){
+        if(!first) first = {ply:k, san:e.san, line:hits[0].l};
+        hits.forEach(h=>{ if(!hitMap.has(h.l.id)) hitMap.set(h.l.id, h.l); });
+      }
+    }
+  }
+  if(!first) return null;
+  const lines = [...hitMap.values()];
+  return { ply:first.ply, san:first.san, line:first.line, lines, lineIds:lines.map(l=>l.id) };
+}
+function findCoreConflict(l){ return l.keys ? findCoreConflictRaw(l.side, l.keys, l.moves, l.id) : null; }
+
+function findActiveConflicts(){
+  const conflicts=[], conflictGids=new Set();
+  for(const side of ['w','b']){
+    const seen=new Map();
+    ALL.filter(l=>isActiveLine(l) && l.side===side && tierOf(l)==='core' && !l.k).forEach(l=>{
+      for(let ply=(side==='w'?0:1); ply<l.moves.length; ply+=2){
+        const pk=l.keys[ply];
+        const mk=l.moves[ply].from+'-'+l.moves[ply].to+(l.moves[ply].promo||'');
+        if(seen.has(pk)){
+          const prev=seen.get(pk);
+          if(prev.mk!==mk){
+            const key=prev.l.gid+':'+prev.san+'|'+l.gid+':'+l.sans[ply]+'@'+ply;
+            if(!conflicts.some(c=>c.key===key)){
+              conflicts.push({key, side, ply, sanA:prev.san, sanB:l.sans[ply], a:prev.l, b:l});
+              conflictGids.add(prev.l.gid); conflictGids.add(l.gid);
+            }
+          }
+        } else {
+          seen.set(pk, {mk, san:l.sans[ply], l});
+        }
+      }
+    });
+  }
+  return {conflicts, conflictGids};
+}
+
+function setLineTier(l, t){
+  if(t==='core' && isActiveLine(l)){
+    const c=findCoreConflict(l);
+    if(c){
+      const mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
+      alert('Can\'t make this Core: at '+mv+' your active Core line "'+c.line.group+' · '+c.line.n+'" plays '+c.san+', this one plays '+l.sans[c.ply]+'.\n\nOne position = one answer. Switch that line or disable its opening first.');
+      return false;
+    }
+  }
+  const baseT = l.t || (l.k==='p'?'trap':'core');
+  if(t === baseT) delete PROFILE_TIERS[l.id];
+  else PROFILE_TIERS[l.id] = t;
+  const id=l.id;
+  saveProfileTiers();
+  rebuildRepertoire();
+  refreshDailySnap();
+  const fresh=ALL.find(x=>x.id===id); if(fresh && S.line && S.line.id===id) S.line=fresh;
+  buildTabs(); buildSel();
+  return true;
+}
+
+
+const passType=l=>{
+  const t=tierOf(l);
+  if(t==='off') return false;
+  if(S.filt==='all') return true;
+  if(S.filt==='hard') return isHard(l);
+  if(S.filt==='extra') return t==='extra'||t==='alt';
+  return t===S.filt;
+};
+const passStruct=l=>S.struct==='all'||(l.p&&l.p.st===S.struct);
+const passF=l=>passType(l)&&passStruct(l);
+
+function rawTabLines(t){
+  const tb=TABS[t];
+  if(!tb) return ALL.filter(isActiveLine);
+  if(tb.isDueTab){ const now=Date.now(); return ALL.filter(l=>isQueueLine(l)&&isDue(l,now)); }
+  if(t===TABS.length-1) return ALL.filter(isQueueLine);
+  return tb.lines;
+}
+function filtLines(t){ const g=TABS[t]&&(TABS[t].isDueTab||t===TABS.length-1); return rawTabLines(t).filter(g?passStruct:passF); }
+function tabLines(t){
+  const L=filtLines(t);
+  if(L.length) return L;
+  if(TABS[t]&&TABS[t].isDueTab){ const act=ALL.filter(isQueueLine); return act.length?act:(ALL.filter(isActiveLine).length?ALL.filter(isActiveLine):ALL); }
+  const byType=rawTabLines(t).filter(passType);
+  return byType.length?byType:(TABS[t]?TABS[t].lines:ALL);
+}
+
+
+// ======================= AI SYNC & REPERTOIRE PACK EXPORT/IMPORT =======================
+function activeGroupsForExport(full){
+  const eff = getEffectiveData();
+  if(full) return eff;
+  const tb = TABS[S.tab];
+  if(tb && tb.gid){ const hit = eff.find(g=>g.id===tb.gid); if(hit) return [hit]; }
+  const act = eff.filter(g=>S.activeGids.includes(g.id));
+  return act.length ? act : eff;
+}
+
+function buildAISpecText(){
+  const gidList = allGroups().map(g=>`${g.id} (${g.name}, side=${g.side})`).join(', ');
+  return [
+    '# === INSTRUCTIONS & JSON PATCH SPEC FOR AI ===',
+    '# You are auditing or expanding a chess opening repertoire for Opening Reps v32 ('+currentProfile().name+').',
+    '# Follow every rule strictly:',
+    '# 1. VALID GROUP IDs (gid) & PLAYER SIDE: ' + gidList,
+    '# 2. NO SELF-BRANCHING: Within the same gid, from any board position where `side` is to move, all core sound lines (`k:""`, `t:"core"` or omitted) MUST play the exact same move. Opponent moves SHOULD branch across lines. Exceptions are ONLY allowed if marked `k:"g"` (gambit/risky), `k:"p"` (trap/blunder), `t:"alt"`, or `t:"extra"`.',
+    '# 3. END ON USER MOVE: Every line `m` MUST end on `side`\'s move (odd ply count if side="w", even ply count if side="b").',
+    '# 4. MOVE FORMAT (`m`): Standard ASCII SAN from move 1 (e.g. "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3"). Use capital O for castling (`O-O`, `O-O-O`), `=Q` for promotions, and NO `{comments}`, `(variations)`, `$n` NAGs, or Unicode piece icons.',
+    '# 5. FIELD CODES:',
+    '#    - `k`: `""` (sound, default) | `"g"` (gambit/risky) | `"p"` (trap/blunder)',
+    '#    - `t`: `"core"` (daily SRS, default) | `"extra"` (optional depth) | `"trap"` (Blitz pool) | `"alt"` (conflicts with a core move)',
+    '#    - `p` (4-box middlegame blueprint, optional but recommended):',
+    '#      * `st`: structure tag (e.g. "Space Edge", "Opposite Castling", "Open Center", "French Chain", "Carlsbad", "IQP", "Symmetrical", "Dragon Structure", "Gambit Attack", "Punish Blunder")',
+    '#      * `g`: Structure & Goal | `b`: Key Pawn Breaks | `r`: Piece Routes & Targets | `w`: Watch Out For',
+    '#      * `a`: array of board overlays using ONLY these 3 formats:',
+    '#        - `"g:e2-e4"` = green arrow (pawn break)',
+    '#        - `"b:g1-f3"` = blue arrow (piece route)',
+    '#        - `"r:d5"`    = red target circle on ONE square (never put two squares after `r:`)',
+    '#    - `c`: optional per-move notes map `{"ply":"short note"}` (e.g. `{"10":"Break the pin immediately"}`).',
+    '#    - `resetSrs` (boolean on `update` items): set `true` ONLY if you changed earlier moves and want a full wipe; set `false` for text edits or extending the end of a line (v19 auto-queues a guided mini-intro for new tail moves while keeping FSRS S/D).',
+    '#',
+    '# ACCEPTED OUTPUT FORMATS (reply with ONLY valid JSON — no prose outside JSON):',
+    '# Option A — AI JSON Patch (paste into AI Sync -> Apply Patch):',
+    '# {',
+    '#   "add": [{"gid":"dr","id":"dr_new_line","n":"Yugoslav 9.Bc4","m":"1.e4 c5 ...","i":"Recap.","k":"","t":"core","p":{"st":"Opposite Castling","g":"Goal.","b":"Breaks.","r":"Routes.","w":"Watch.","a":["b:e5-c4","r:c2"]}}],',
+    '#   "update": [{"id":"existing_line_id","n":"...","k":"","t":"core","m":"...","i":"...","p":{...},"resetSrs":false}],',
+    '#   "remove": ["line_id_to_delete"]',
+    '# }',
+    '# Option B — Full Repertoire Pack (import via Share & Backup -> Import Pack):',
+    '# { "type": "nara-repertoire-pack", "v": 14, "groups": [{ "id": "dr", "name": "Sicilian Dragon", "side": "b", "lines": [...] }] }',
+  ].join('\n');
+}
+
+function buildAIBlurb(){
+  const active = allGroups().filter(g=>S.activeGids.includes(g.id)).map(g=>`${g.id} (${g.name})`).join(', ');
+  return [
+    'You are helping expand/audit my chess opening repertoire for Opening Reps v32 ('+currentProfile().name+', offline FSRS trainer).',
+    'Active openings: ' + active,
+    '',
+    buildAISpecText(),
+    '',
+    'I am attaching/pasting my current repertoire tab below (and possibly a game PGN where I got outplayed). Please audit gaps/weak spots and return ONLY a valid JSON Patch (Option A) or Repertoire Pack (Option B).',
+  ].join('\n');
+}
+
+function buildCoachContextText(groups){
+  const now = Date.now();
+  const gidSet = new Set(groups.map(g=>g.id));
+  const weak = [];
+  const seenPk = new Set();
+  const hardLines = [];
+  groups.forEach(g=>{
+    (g.lines||[]).forEach(l=>{
+      const r = ST[l.id];
+      if(r && ((r.D||5) >= 6.0 || (r.lapses||0) >= 2)){
+        hardLines.push({ id:l.id, n:l.n, st:r.state||'learning', D:+(r.D||5).toFixed(1), lapses:r.lapses||0 });
+      }
+      const c = compile({...l, side:g.side});
+      if(c.err) return;
+      const wt = g.side === 'w' ? 0 : 1;
+      for(let p=wt; p<c.moves.length; p+=2){
+        const pk = c.keys[p];
+        if(!pk || seenPk.has(pk)) continue;
+        const st = posErrStatus(POS_ERR[pk], now);
+        if(st && st.tier !== 'fixed'){
+          seenPk.add(pk);
+          const ent = POS_ERR[pk];
+          const topBad = ent && ent.moves ? Object.entries(ent.moves).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0))[0] : null;
+          const mv = (Math.floor(p/2)+1) + (p%2?'...':'.') + c.sans[p];
+          weak.push({ w:st.weight, txt:'- ['+g.id+'] '+mv+(topBad?(' vs played '+topBad[0]+' ('+topBad[1].cnt+'x)'):(' ('+st.cnt+'x)'))+' · "'+l.n+'"' });
+        }
+      }
+    });
+  });
+  weak.sort((a,b)=>b.w-a.w);
+  hardLines.sort((a,b)=>(b.D-a.D)||(b.lapses-a.lapses));
+  const gaps = [];
+  if(GAME_SCAN && GAME_SCAN.gaps){
+    [...GAME_SCAN.gaps.values()]
+      .filter(gp=>gp && gidSet.has(gp.gid) && !GAP_SKIP.has(gp.key))
+      .sort((a,b)=>(b.count-a.count)||(a.gapPly-b.gapPly))
+      .slice(0, 8)
+      .forEach(gp=>{
+        const last = gp.gapPly>0 ? plyLabel(gp.gapPly-1, gp.prefix[gp.gapPly-1]) : 'start';
+        const reps = Object.entries(gp.replies||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([m,c])=>m+'('+c+'x)').join(', ');
+        gaps.push('- '+gp.count+'x after '+last+(reps?' (opp: '+reps+')':'')+' · '+formatMovesStr(gp.prefix));
+      });
+  }
+  if(!weak.length && !hardLines.length && !gaps.length) return '';
+  const out = ['', '# === COACH CONTEXT (WEAK SPOTS & GAME GAPS) ==='];
+  if(weak.length){
+    out.push('# Top unresolved weak positions:');
+    weak.slice(0, 8).forEach(x=>out.push(x.txt));
+  }
+  if(hardLines.length){
+    out.push('# Hardest lines (high FSRS D / lapses):');
+    hardLines.slice(0, 5).forEach(h=>out.push('- '+h.id+' | "'+h.n+'" | '+h.st+', D='+h.D+', lapses='+h.lapses));
+  }
+  if(gaps.length){
+    out.push('# Recent From Games gaps:');
+    gaps.forEach(g=>out.push(g));
+  }
+  return out.join('\n');
+}
+function exportTextForAI(full, includeBp, includeCoach){
+  const groups = activeGroupsForExport(full);
+  let out = [
+    '# Opening Reps v32 ('+currentProfile().name+') — Repertoire Export (' + (full ? 'FULL' : (groups.length===1 ? groups[0].name : (currentProfile().name+' Active'))) + ')',
+    '#',
+    buildAISpecText(),
+    '#',
+    '# === CURRENT REPERTOIRE LINES (' + (includeBp ? 'id | kind | tier | name | moves + recap/blueprint' : 'id | kind | tier | name | moves') + ') ==='
+  ];
+  groups.forEach(g=>{
+    out.push(`\n## [${g.id}] ${g.name} (side: ${g.side})`);
+    g.lines.forEach(l=>{
+      const k = l.k==='g'?'gambit':(l.k==='p'?'trap':'sound');
+      const t = tierOf(l);
+      const note = NOTES[l.id] ? '  // user_note: '+NOTES[l.id].replace(/\s+/g,' ') : '';
+      out.push(`${l.id} | ${k} | ${t} | ${l.n} | ${l.m}${note}`);
+      if(includeBp){
+        if(l.i) out.push(`  i: ${l.i}`);
+        if(l.p) out.push(`  p: ${JSON.stringify(l.p)}`);
+      }
+    });
+  });
+  if(includeCoach){
+    const ctx = buildCoachContextText(groups);
+    if(ctx) out.push(ctx);
+  }
+  return out.join('\n');
+}
+
+function buildProfilePack(){
+  const eff = getEffectiveData();
+  const groups = eff.filter(g => S.activeGids.includes(g.id));
+  return {
+    type: 'nara-repertoire-pack',
+    v: 15,
+    scope: currentProfile().id,
+    exported: new Date().toISOString(),
+    groups: groups.map(g=>({
+      id: g.id, name: g.name, side: g.side, ...(g.k?{k:g.k}:{}),
+      lines: g.lines.map(l=>({
+        id: l.id, n: l.n, m: l.m, i: l.i||'', ...(l.k?{k:l.k}:{}), ...(l.t?{t:l.t}:{}), ...(l.p?{p:l.p}:{}), ...(l.c?{c:l.c}:{})
+      }))
+    }))
+  };
+}
+function buildRepertoirePack(full){
+  const groups = activeGroupsForExport(full);
+  return {
+    type: 'nara-repertoire-pack',
+    v: 15,
+    scope: full ? 'full' : (groups.length===1 ? groups[0].id : currentProfile().id),
+    exported: new Date().toISOString(),
+    groups: groups.map(g=>({
+      id: g.id, name: g.name, side: g.side, ...(g.k?{k:g.k}:{}),
+      lines: g.lines.map(l=>({
+        id: l.id, n: l.n, m: l.m, i: l.i||'', ...(l.k?{k:l.k}:{}), ...(l.t?{t:l.t}:{}), ...(l.p?{p:l.p}:{}), ...(l.c?{c:l.c}:{})
+      }))
+    }))
+  };
+}
+
+async function importRepertoirePack(raw){
+  const obj = JSON.parse(raw);
+  const groups = Array.isArray(obj) ? obj : (obj.type==='nara-repertoire-pack' && Array.isArray(obj.groups) ? obj.groups : null);
+  if(!groups) throw new Error('Not a valid Repertoire Pack (.json). For SRS backups use "Import Progress .json".');
+  let incomingLines = 0;
+  const validGids = new Set(allGroups().map(g=>g.id));
+  const newGroups = [];
+  groups.forEach(g=>{
+    if(!g.id) throw new Error('Missing group id');
+    if(!validGids.has(g.id)){
+      if(g.name && (g.side==='w'||g.side==='b')){
+        const ng = {id:g.id, name:g.name, side:g.side, ...(g.k?{k:g.k}:{}), lines:[]};
+        newGroups.push(ng);
+        validGids.add(g.id);
+      } else throw new Error('Unknown group id: '+g.id);
+    }
+    (g.lines||[]).forEach(l=>{
+      const c=compile(l);
+      if(c.err) throw new Error('Illegal move in pack: '+c.err);
+      incomingLines++;
+    });
+  });
+  const scopeLabel = groups.length===1 ? `${groups[0].name} (${incomingLines} lines)` : `${groups.length} groups (${incomingLines} lines)`;
+  const doMerge = confirm(`Import Repertoire Pack: ${scopeLabel}\n\nOK = MERGE (add new lines & update changed ones; keeps your SRS)\nCancel = REPLACE all lines in the imported group(s)?`);
+  if(!doMerge && !confirm(`Confirm REPLACE all existing lines in ${scopeLabel}?`)) return false;
+
+  if(newGroups.length){
+    PATCHES.groups = PATCHES.groups||[];
+    newGroups.forEach(ng=>{
+      if(!PATCHES.groups.some(x=>x.id===ng.id)) PATCHES.groups.push(ng);
+      if(!S.activeGids.includes(ng.id)) S.activeGids.push(ng.id);
+    });
+    savePrefs();
+  }
+  const eff = getEffectiveData();
+  const byId = new Map();
+  eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, l)));
+  let added=0, updated=0, removed=0, tierCh=false;
+
+  groups.forEach(ig=>{
+    const curG = eff.find(g=>g.id===ig.id);
+    const incIds = new Set((ig.lines||[]).map(l=>l.id));
+    if(!doMerge && curG){
+      curG.lines.forEach(cl=>{
+        if(!incIds.has(cl.id)){
+          PATCHES.added = PATCHES.added.filter(x=>x.id!==cl.id);
+          delete PATCHES.updated[cl.id];
+          if(PROFILE_TIERS[cl.id]){ delete PROFILE_TIERS[cl.id]; tierCh=true; }
+          if(!PATCHES.removed.includes(cl.id)) PATCHES.removed.push(cl.id);
+          removed++;
+        }
+      });
+    }
+    (ig.lines||[]).forEach(il=>{
+      const ex = byId.get(il.id);
+      if(!ex){
+        PATCHES.removed = PATCHES.removed.filter(id=>id!==il.id);
+        PATCHES.added = PATCHES.added.filter(x=>x.id!==il.id);
+        PATCHES.added.push({gid:ig.id, ...il});
+        added++;
+      } else if(ex.m!==il.m || ex.n!==il.n || (ex.i||'')!==(il.i||'') || (ex.k||'')!==(il.k||'') || (ex.t||'')!==(il.t||'') || JSON.stringify(ex.p||{})!==JSON.stringify(il.p||{}) || JSON.stringify(ex.c||{})!==JSON.stringify(il.c||{})){
+        if(il.m && ex.m !== il.m) syncSrsOnLineMoveChange(il.id, ex.m, il.m, false);
+        if(il.t && PROFILE_TIERS[il.id]){ delete PROFILE_TIERS[il.id]; tierCh=true; }
+        const inAdd = PATCHES.added.find(x=>x.id===il.id);
+        if(inAdd) Object.assign(inAdd, {gid:ig.id, ...il});
+        else PATCHES.updated[il.id] = Object.assign({}, PATCHES.updated[il.id]||{}, il);
+        updated++;
+      }
+    });
+  });
+
+  if(tierCh) saveProfileTiers();
+  reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); refreshDailySnap();
+  const savedDisk = await persistRepertoireToDisk();
+  if(typeof refreshPgnGrp==='function') refreshPgnGrp();
+  renderActiveMixChips();
+  buildTabs(); buildStructSel(); buildSel();
+  const packAudit = groups.reduce((acc,ig)=>{ const g=getEffectiveData().find(x=>x.id===ig.id); return g ? acc.concat(auditGroupLines(g.id,g.side,g.lines)) : acc; }, []);
+  setMsg(`✅ Pack imported (+${added} / ~${updated} / -${removed})`+(packAudit.length?` · ⚠️ ${packAudit.length} audit note(s) — check Share & Sync`:'')+(savedDisk?' · Saved to repertoire.js!':''), packAudit.length?'info':'ok');
+  startLine(true);
+  return true;
+}
+
+let PENDING_AI_PATCH = null;
+function validateAIPatch(raw){
+  let s=raw.trim();
+  s=s.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+  let obj=JSON.parse(s);
+  if(Array.isArray(obj)) obj={add:obj, update:[], remove:[]};
+  const add=Array.isArray(obj.add)?obj.add:[];
+  const update=Array.isArray(obj.update)?obj.update:[];
+  const remove=Array.isArray(obj.remove)?obj.remove:[];
+  const errs=[], warns=[];
+  const validGids=new Set(allGroups().map(g=>g.id));
+  const eff=getEffectiveData();
+  const byId=new Map();
+  eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g,l})));
+
+  const excludeIds = new Set([...remove, ...update.filter(u => (u.t && u.t !== 'core') || u.m).map(u => u.id), ...add.filter(a=>a.id).map(a=>a.id)]);
+  const batchIdx = {w:new Map(), b:new Map()};
+  const checkBatchConflict = (side, gid, selfId, c) => {
+    const map = batchIdx[side];
+    const inAct = S.activeGids.includes(gid);
+    for(let k=(side==='w'?0:1); k<c.moves.length; k+=2){
+      const arr = map.get(c.keys[k]); if(!arr) continue;
+      const mv = c.moves[k];
+      for(const e of arr){
+        if(e.id===selfId) continue;
+        if(inAct ? !S.activeGids.includes(e.gid) : e.gid!==gid) continue;
+        if(e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||'')) continue;
+        return { ply:k, san:e.san, line:{id:e.id, n:e.n}, lineIds:[e.id] };
+      }
+    }
+    return null;
+  };
+  const addToBatchIdx = (side, gid, id, n, c) => {
+    const map = batchIdx[side];
+    for(let k=(side==='w'?0:1); k<c.moves.length; k+=2){
+      let arr = map.get(c.keys[k]);
+      if(!arr){ arr=[]; map.set(c.keys[k], arr); }
+      arr.push({gid, id, n, move:c.moves[k], san:c.sans[k]});
+    }
+  };
+  add.forEach((a,idx)=>{
+    if(!a.gid || !validGids.has(a.gid)) errs.push(`Add #${idx+1}: invalid gid "${a.gid}" (valid: ${[...validGids].join(', ')})`);
+    if(!a.n || !a.m) errs.push(`Add #${idx+1}: missing name (n) or moves (m)`);
+    if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${a.k}" (use "", "g", or "p")`);
+    if(!a.id) a.id = (a.gid||'cust')+'_ai_'+Date.now()+'_'+idx;
+    if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
+    if(a.m){ const c=compile(a); if(c.err) errs.push('Illegal move: '+c.err);
+      else {
+        const g=allGroups().find(x=>x.id===a.gid);
+        delete a._conflict; delete a._res;
+        if(g && (a.t===undefined || a.t==='core') && a.k!=='p'){
+          const cf = (S.activeGids.includes(g.id)
+            ? findCoreConflictRaw(g.side, c.keys, c.moves, a.id, {excludeIds})
+            : findCoreConflictRaw(g.side, c.keys, c.moves, a.id, {sameGidOnly:g.id, excludeIds}))
+            || checkBatchConflict(g.side, g.id, a.id, c);
+          if(cf){
+            a._conflict = { ply: cf.ply, newSan: c.sans[cf.ply], oldSan: cf.san, lineId: cf.line.id, lineName: cf.line.n, lineIds: cf.lineIds, count: cf.lineIds.length };
+            a._res = 'alt';
+            const msg = cf.lineIds.length > 1
+              ? `Core conflict: "${a.n}" plays ${c.sans[cf.ply]} where ${cf.lineIds.length} Core lines (e.g. "${cf.line.n}") play ${cf.san} — pick resolution below.`
+              : `Core conflict: "${a.n}" plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san} — pick resolution below.`;
+            warns.push(msg);
+          } else {
+            addToBatchIdx(g.side, g.id, a.id, a.n, c);
+          }
+        }
+      }
+    }
+    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${a.t}" (use core, extra, trap)`);
+  });
+  update.forEach((u,idx)=>{
+    if(!u.id || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${u.id}"`);
+    else {
+      if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${u.k}" (use "", "g", or "p")`);
+      const entry = byId.get(u.id);
+      const merged = {...entry.l, ...u};
+      delete u._conflict; delete u._res;
+      if(u.m || u.t){
+        const c=compile(merged);
+        if(c.err){ if(u.m) errs.push('Illegal move: '+c.err); }
+        else {
+          const effT = merged.t || (merged.k==='p'?'trap':'core');
+          if(effT==='core' && merged.k!=='p'){
+            const g = entry.g;
+            const cf = (S.activeGids.includes(g.id)
+              ? findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {excludeIds})
+              : findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {sameGidOnly:g.id, excludeIds}))
+              || checkBatchConflict(g.side, g.id, u.id, c);
+            if(cf){
+              u._conflict = { ply: cf.ply, newSan: c.sans[cf.ply], oldSan: cf.san, lineId: cf.line.id, lineName: cf.line.n, lineIds: cf.lineIds, count: cf.lineIds.length };
+              u._res = 'alt';
+              warns.push(`Core conflict on update "${merged.n}": plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san}.`);
+            } else {
+              addToBatchIdx(g.side, g.id, u.id, merged.n, c);
+            }
+          }
+        }
+      }
+    }
+  });
+  remove.forEach(id=>{
+    if(!byId.has(id)) warns.push(`Remove "${id}": not found (ignored).`);
+  });
+
+  if(!errs.length){
+    const touchedGids=new Set();
+    const sim=eff.map(g=>({...g, lines:g.lines.map(l=>({...l}))}));
+    const remSet=new Set(remove);
+    sim.forEach(g=>{
+      const before=g.lines.length;
+      g.lines=g.lines.filter(l=>!remSet.has(l.id));
+      if(g.lines.length!==before) touchedGids.add(g.id);
+    });
+    update.forEach(u=>{
+      sim.forEach(g=>{
+        const hit=g.lines.find(l=>l.id===u.id);
+        if(hit){ Object.assign(hit,u); touchedGids.add(g.id); }
+      });
+    });
+    add.forEach(a=>{
+      const g=sim.find(x=>x.id===a.gid);
+      if(g){
+        g.lines=g.lines.filter(l=>l.id!==a.id);
+        g.lines.push(a);
+        touchedGids.add(g.id);
+      }
+    });
+    sim.forEach(g=>{
+      if(touchedGids.has(g.id)) warns.push(...auditGroupLines(g.id, g.side, g.lines));
+    });
+  }
+  return {patch:{add,update,remove}, errs, warns};
+}
+
+
+// ======================= REPERTOIRE AUDIT & BACKUP =======================
+function findAuditEntries(groups){
+  const items = [];
+  const liveByGid = new Map(allGroups().map(x => [x.id, x]));
+  groups.forEach(g=>{
+    const liveG = liveByGid.get(g.id) || g;
+    const lines = liveG.ok || liveG.lines || [];
+    const seenPos = new Map();
+    lines.forEach(l=>{
+      const hasCompiled = !!(l.moves && l.keys && l.sans);
+      const c = hasCompiled ? { moves:l.moves, keys:l.keys, sans:l.sans } : compile({...l, side:liveG.side});
+      if(c.err) return;
+      const endSide = (c.moves.length % 2 === 1) ? 'w' : 'b';
+      if(endSide !== liveG.side){
+        items.push({ gid:liveG.id, group:liveG.name, line:l, ply:c.moves.length, text:`[${liveG.name}] "${l.n}" ends on opponent's move (${c.moves.length} plies)` });
+      }
+      if(tierOf(l) !== 'core' || l.k) return;
+      for(let ply=0; ply<c.moves.length; ply++){
+        const turn = (ply % 2 === 0) ? 'w' : 'b';
+        if(turn !== liveG.side) continue;
+        const key = c.keys[ply];
+        const mvKey = c.moves[ply].from + '-' + c.moves[ply].to + (c.moves[ply].promo || '');
+        if(seenPos.has(key)){
+          const prev = seenPos.get(key);
+          if(prev.mvKey !== mvKey && !l.k && !prev.k){
+            items.push({ gid:liveG.id, group:liveG.name, line:l, ply:ply, text:`[${liveG.name}] Self-branch at move ${Math.floor(ply/2)+1}${ply%2===0?'.':'...'}: "${prev.n}" plays ${prev.san} vs "${l.n}" plays ${c.sans[ply]}` });
+          }
+        } else {
+          seenPos.set(key, {mvKey, san:c.sans[ply], n:l.n, k:l.k||''});
+        }
+      }
+    });
+  });
+  return items;
+}
+function runAuditUI(allTabs){
+  const groups = activeGroupsForExport(allTabs);
+  const items = findAuditEntries(groups);
+  const box = $('auditOut');
+  if(!box) return;
+  box.style.display = 'block';
+  if(!items.length){
+    box.innerHTML = `<div style="color:var(--ok);padding:4px 2px">✅ Zero self-branching conflicts in ${allTabs?'all tabs':'this tab'}! (Traps/gambits excluded)</div>`;
+    return;
+  }
+  box.innerHTML = `<div style="color:var(--acc);font-weight:600;margin-bottom:4px">⚠️ Found ${items.length} issue${items.length>1?'s':''} (tap to inspect):</div>` +
+    items.map((it, idx)=>`<div class="audit-item" data-ai="${idx}">${escHtml(it.text)}</div>`).join('');
+  box.querySelectorAll('.audit-item').forEach(el=>{
+    el.onclick = () => { const it = items[+el.dataset.ai]; openLineInLearn(it.line, it.ply); };
+  });
+}
+
+
+function resolveFen(fen, preferredGid){
+  const p=parseFEN(fen); if(!p) return null;
+  const key=posKey(p);
+  const prefG = preferredGid ? allGroups().find(x=>x.id===preferredGid) : null;
+  let best=null;
+  ALL.forEach(l=>{
+    const idx=l.keys ? l.keys.indexOf(key) : -1;
+    if(idx<0) return;
+    const score=(prefG && l.gid===prefG.id?10000:0)+(prefG && l.side===prefG.side?2000:0)+(tierOf(l)==='core'?1000:0)+(isActiveLine(l)?100:0)-idx;
+    if(!best || score>best.score) best={score, l, idx};
+  });
+  if(!best) return null;
+  return {sans:best.l.sans.slice(0,best.idx), gid:best.l.gid, side:best.l.side, groupName:best.l.group};
+}
+
+function coreEntriesAt(side, pk){
+  const arr=POS_INDEX[side].get(pk)||[];
+  return arr.filter(e=>e.lines.some(x=>tierOf(x.l)==='core' && isActiveLine(x.l)));
+}
+// Walk a game through your Core book for `side`; returns the first ply that isn't covered
+function bookWalk(side, keys, moves){
+  for(let k=0;k<moves.length;k++){
+    const ents=coreEntriesAt(side, keys[k]);
+    const turn=(k%2===0)?'w':'b';
+    if(!ents.length) return {dev:k, inPos:false, turn, ents};
+    const mv=moves[k];
+    if(!ents.some(e=>e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||''))) return {dev:k, inPos:true, turn, ents};
+  }
+  return {dev:moves.length, inPos:true, turn:null, ents:[]};
+}
+function guessGid(side, keys, ply){
+  const tally={};
+  for(let k=Math.min(ply, keys.length-1); k>=1; k--){
+    ALL.forEach(l=>{ if(l.side===side && tierOf(l)==='core' && isActiveLine(l) && l.keys[k]===keys[k]) tally[l.gid]=(tally[l.gid]||0)+1; });
+    const best=Object.keys(tally).sort((a,b)=>tally[b]-tally[a])[0];
+    if(best) return best;
+  }
+  const _ag=allGroups(); const g=_ag.find(x=>x.side===side && S.activeGids.includes(x.id)) || _ag.find(x=>x.side===side);
+  return g ? g.id : null;
+}
+const plyLabel=(ply, san)=>(Math.floor(ply/2)+1)+(ply%2===0?'. ':'... ')+san;
+
+function analyzeGames(raw, user){
+  const u=(user||'').trim().toLowerCase();
+  const res={games:0, skipped:0, fully:0, depthSum:0, gaps:new Map(), errs:new Map()};
+  splitPgnGames(raw).forEach(gm=>{
+    const {headers, body}=pgnHeaders(gm);
+    if(headers.Variant && !/^standard$/i.test(headers.Variant.trim())){ res.skipped++; return; }
+    if(headers.FEN && !headers.FEN.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')){ res.skipped++; return; }
+    const toks=tokenizePgnBody(body); if(!toks.length) return;
+    let node=parsePgnTree(toks); const raws=[];
+    while(node.children.length){ node=node.children[0]; raws.push(node.san); }   // main line only
+    let pos=startPos(); const moves=[], sans=[], keys=[posKey(pos)];
+    for(const s of raws){ const m=parseSAN(pos, s); if(!m) break; sans.push(moveToSAN(pos,m)); moves.push(m); pos=makeMove(pos,m); keys.push(posKey(pos)); }
+    if(moves.length<2){ res.skipped++; return; }
+    let side=null;
+    if(u){ if((headers.White||'').toLowerCase()===u) side='w'; else if((headers.Black||'').toLowerCase()===u) side='b'; }
+    let walk;
+    if(side) walk=bookWalk(side, keys, moves);
+    else {
+      const ww=bookWalk('w', keys, moves), wb=bookWalk('b', keys, moves);
+      if(Math.max(ww.dev, wb.dev)<2){ res.skipped++; return; }
+      if(ww.dev>=wb.dev){ side='w'; walk=ww; } else { side='b'; walk=wb; }
+    }
+    res.games++; res.depthSum+=Math.min(walk.dev, moves.length);
+    const result=headers.Result||'*';
+    const score=result==='1-0'?(side==='w'?1:0):result==='0-1'?(side==='b'?1:0):result==='1/2-1/2'?0.5:null;
+    const label=(headers.White&&headers.Black)?(headers.White+' vs '+headers.Black):('Game '+res.games);
+    if(walk.dev>=moves.length){ res.fully++; return; }
+    if(walk.inPos && walk.turn===side){
+      // You left your own book here
+      const k=walk.dev, key=side+'|'+keys[k];
+      const e=res.errs.get(key)||{side, k, prefix:sans.slice(0,k), book:[...new Set(walk.ents.map(x=>x.san))], played:{}, count:0,
+        line:(walk.ents[0].lines.find(x=>tierOf(x.l)==='core')||walk.ents[0].lines[0]).l};
+      e.count++; e.played[sans[k]]=(e.played[sans[k]]||0)+1;
+      res.errs.set(key, e);
+      return;
+    }
+    // Opponent left the book (or your book ended): you need an answer at gapPly
+    const gapPly = walk.turn===side ? walk.dev : walk.dev+1;
+    if(gapPly>moves.length) return;
+    const key=side+'|'+keys[gapPly];
+    const gid=guessGid(side, keys, gapPly);
+    if(!gid) return;
+    const g=res.gaps.get(key)||{key, side, gapPly, prefix:sans.slice(0,gapPly), gid, replies:{}, count:0, scored:0, scoreN:0, games:[]};
+    g.count++; g.games.push(label);
+    if(score!==null){ g.scored+=score; g.scoreN++; }
+    if(gapPly<sans.length) g.replies[sans[gapPly]]=(g.replies[sans[gapPly]]||0)+1;
+    res.gaps.set(key, g);
+  });
+  return res;
+}
+
+// Save a new line (moves from move 1) into a group; auto-tier keeps "one position = one answer"
+function saveNewLine(gid, sans, name, note){
+  const g=allGroups().find(x=>x.id===gid); if(!g) return null;
+  const clean=s=>s.replace(/[+#!?]/g,'');
+  const sig=sans.map(clean).join(' ');
+  const dup=ALL.find(l=>l.gid===gid && (()=>{ const s=l.sans.map(clean).join(' '); return s===sig || s.startsWith(sig+' '); })());
+  if(dup){ setMsg('Already covered by \"'+dup.n+'\".','info'); render(); return dup; }
+  const line={gid, id:gid+'_gm_'+Date.now().toString(36)+Math.floor(Math.random()*1e3), n:name, m:formatMovesStr(sans), i:note||'', k:''};
+  const c=compile(line); if(c.err){ setMsg('Could not save: '+c.err,'bad'); render(); return null; }
+  PATCHES.added=PATCHES.added||[]; PATCHES.added.push(line);
+  reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); refreshDailySnap(); persistRepertoireToDisk();
+  buildTabs(); buildStructSel(); buildSel();
+  const saved=ALL.find(x=>x.id===line.id);
+  if(saved){
+    if(tierOf(saved)==='alt'){
+      const cf=findCoreConflict(saved) || findCoreConflictRaw(saved.side, saved.keys, saved.moves, saved.id, {sameGidOnly: saved.gid});
+      if(cf) setMsg('\u2194 Saved as Alt \u2014 at '+plyLabel(cf.ply, saved.sans[cf.ply])+' your Core line \"'+cf.line.n+'\" plays '+cf.san+' instead.','info');
+      else setMsg('\u2194 Saved \"'+saved.n+'\" to '+g.name+' as Alt.','info');
+    } else setMsg('\u2705 Added \"'+saved.n+'\" to '+g.name+' (Core) \u2014 it will come up as a new line.','ok');
+  }
+  render();
+  return saved;
+}
+
+
+const REP_UI = { open:false, expanded:new Set(), qByGid:{}, isNewProfile:false };
+function groupMode(g){
+  if(!S.activeGids.includes(g.id)) return 'off';
+  const sound = (g.ok || []).filter(l => !l.k);
+  if(!sound.length) return 'core';
+  const coreCnt = sound.filter(l => tierOf(l)==='core').length;
+  return coreCnt > 0 ? 'core' : 'side';
+}
+function openRepCustomizer(isNewProfile){
+  REP_UI.open = true; REP_UI.isNewProfile = !!isNewProfile;
+  const modal = $('repModal'); if(!modal) return;
+  $('repModalTitle').textContent = isNewProfile
+    ? ('Pick Core & Sidelines · ' + currentProfile().name)
+    : ('Core & Sidelines · ' + currentProfile().name);
+  modal.style.display = 'flex';
+  renderRepCustomizer();
+}
+function closeRepCustomizer(){
+  penalizeIfDirty();
+  REP_UI.open = false; REP_UI.isNewProfile = false;
+  const modal = $('repModal'); if(modal) modal.style.display = 'none';
+  cancelBlitzRun();
+  saveProfileTiers(); savePrefs();
+  S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = [];
+  rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+  startLine(true);
+}
+function formatLinePreview(l){
+  if(l && l.bp > 2 && l.sans && l.sans.length){
+    const p0 = Math.max(0, l.bp - 1);
+    const out = [];
+    for(let k = p0; k < l.sans.length && out.length < 10; k++){
+      if(k % 2 === 0) out.push((Math.floor(k/2)+1)+'.'+l.sans[k]);
+      else if(k === p0) out.push((Math.floor(k/2)+1)+'...'+l.sans[k]);
+      else out.push(l.sans[k]);
+    }
+    return ('… ' + out.join(' ')).slice(0, 58);
+  }
+  return String((l && l.m) || '').slice(0, 58);
+}
+function renderRepCustomizer(){
+  const body = $('repBody'); if(!body) return;
+  const allG = allGroups();
+  const actLines = ALL.filter(isActiveLine);
+  const coreCnt = actLines.filter(l => tierOf(l)==='core').length;
+  const sideCnt = actLines.filter(l => { const t=tierOf(l); return t==='extra'||t==='alt'; }).length;
+  const offCnt = actLines.filter(l => tierOf(l)==='off').length;
+  $('repSummary').textContent = S.activeGids.length+'/'+allG.length+' openings active · '+coreCnt+' Core · '+sideCnt+' Sidelines'+(offCnt?' · '+offCnt+' skipped':'');
+  $('repPresets').innerHTML =
+    '<button data-rp="nara">♞ Nara</button>' +
+    '<button data-rp="yatta">🐉 Yatta</button>' +
+    '<button data-rp="core_only">Essentials (Core only)</button>' +
+    '<button data-rp="reset">Reset overrides</button>';
+  $('repPresets').querySelectorAll('[data-rp]').forEach(b=>{
+    b.onclick = () => {
+      const k = b.dataset.rp;
+      if(k==='nara'){ S.activeGids = PROFILE_PRESETS.nara.slice(); PROFILE_TIERS = {}; }
+      else if(k==='yatta'){ S.activeGids = PROFILE_PRESETS.yatta.slice(); PROFILE_TIERS = {}; }
+      else if(k==='core_only'){
+        ALL.forEach(l => { const bt = l.t||(l.k==='p'?'trap':'core'); if(bt!=='core') PROFILE_TIERS[l.id] = 'off'; else delete PROFILE_TIERS[l.id]; });
+      } else if(k==='reset'){ PROFILE_TIERS = {}; }
+      saveProfileTiers(); savePrefs(); rebuildRepertoire(); renderRepCustomizer();
+    };
+  });
+
+  const { conflicts, conflictGids } = findActiveConflicts();
+  const warn = $('repWarn');
+  if(conflicts.length){
+    warn.style.display = 'block';
+    warn.innerHTML = '<b>Conflict in active Core:</b> ' + conflicts.slice(0,3).map(c=>{
+      const mv = Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
+      return escHtml(c.a.group)+' ('+mv+' '+c.sanA+') vs '+escHtml(c.b.group)+' ('+mv+' '+c.sanB+')';
+    }).join(' · ');
+  } else {
+    warn.style.display = 'none';
+  }
+
+  function renderGrp(g){
+    const gm = groupMode(g);
+    const gl = g.ok || [];
+    const gc = gl.filter(l => tierOf(l)==='core').length;
+    const gs = gl.filter(l => { const t=tierOf(l); return t==='extra'||t==='alt'; }).length;
+    const go = gl.filter(l => tierOf(l)==='off').length;
+    const exp = REP_UI.expanded.has(g.id);
+    const cf = gm==='core' && conflictGids.has(g.id);
+    const q = (REP_UI.qByGid[g.id] || '').trim().toLowerCase();
+    const shownLines = q ? gl.filter(l => (l.n+' '+l.m).toLowerCase().includes(q)) : gl;
+    const lHtml = exp ? ('<div class="rm-lines">' +
+      '<div class="rm-lbar">' +
+        '<input type="text" placeholder="Filter '+escHtml(g.name)+' lines…" value="'+escHtml(REP_UI.qByGid[g.id]||'')+'" data-rq="'+escHtml(g.id)+'">' +
+        '<button data-rba="'+escHtml(g.id)+'|core">All Core</button>' +
+        '<button data-rba="'+escHtml(g.id)+'|extra">All Side</button>' +
+        '<button data-rba="'+escHtml(g.id)+'|reset">Reset</button>' +
+      '</div>' +
+      shownLines.map(l => {
+        const t = tierOf(l);
+        return '<div class="rm-lrow">' +
+          '<div class="rm-lmeta"><div class="rm-lname">'+escHtml(l.n)+'</div><div class="rm-lmv">'+escHtml(formatLinePreview(l))+'</div></div>' +
+          '<button class="pill tier-pill rm-ltier t-'+t+'" data-rlid="'+escHtml(l.id)+'">'+TIER_LBL[t]+'</button>' +
+        '</div>';
+      }).join('') +
+    '</div>') : '';
+
+    return '<div class="rm-grp'+(cf?' conflict':'')+'">' +
+      '<div class="rm-top">' +
+        '<div class="rm-info"><div class="rm-name">'+escHtml(g.name)+'</div><div class="rm-cnt">'+gc+' Core · '+gs+' Side'+(go?' · '+go+' skip':'')+'</div></div>' +
+        '<div class="rm-seg">' +
+          '<button class="'+(gm==='core'?'on-core':'')+'" data-rgm="'+escHtml(g.id)+'|core">Core</button>' +
+          '<button class="'+(gm==='side'?'on-side':'')+'" data-rgm="'+escHtml(g.id)+'|side">Side</button>' +
+          '<button class="'+(gm==='off'?'on-off':'')+'" data-rgm="'+escHtml(g.id)+'|off">Off</button>' +
+        '</div>' +
+        '<button class="rm-exp" data-rexp="'+escHtml(g.id)+'">'+(exp?'Hide ▴':'Lines ▾')+'</button>' +
+      '</div>' + lHtml +
+    '</div>';
+  }
+
+  const whiteG = allG.filter(g=>g.side==='w'), blackG = allG.filter(g=>g.side==='b');
+  body.innerHTML = '<div class="act-grp-lbl">♙ As White</div>' + whiteG.map(renderGrp).join('') +
+    '<div class="act-grp-lbl" style="margin-top:8px">♟ As Black</div>' + blackG.map(renderGrp).join('');
+
+  body.querySelectorAll('[data-rgm]').forEach(b=>{
+    b.onclick = () => {
+      const [gid, mode] = b.dataset.rgm.split('|');
+      const g = allG.find(x=>x.id===gid); if(!g) return;
+      if(mode==='off'){
+        if(S.activeGids.length > 1) S.activeGids = S.activeGids.filter(id=>id!==gid);
+      } else {
+        if(!S.activeGids.includes(gid)) S.activeGids.push(gid);
+        (g.ok||[]).forEach(l=>{
+          if(l.k==='p') return;
+          if(mode==='core'){
+            if(PROFILE_TIERS[l.id]==='extra'||PROFILE_TIERS[l.id]==='off') delete PROFILE_TIERS[l.id];
+          } else if(mode==='side'){
+            PROFILE_TIERS[l.id] = 'extra';
+          }
+        });
+      }
+      saveProfileTiers(); savePrefs(); rebuildRepertoire(); renderRepCustomizer();
+    };
+  });
+  body.querySelectorAll('[data-rexp]').forEach(b=>{
+    b.onclick = () => {
+      const gid = b.dataset.rexp;
+      if(REP_UI.expanded.has(gid)) REP_UI.expanded.delete(gid); else REP_UI.expanded.add(gid);
+      renderRepCustomizer();
+    };
+  });
+  body.querySelectorAll('[data-rq]').forEach(inp=>{
+    inp.oninput = () => { REP_UI.qByGid[inp.dataset.rq] = inp.value; const pos=inp.selectionStart; const gid=inp.dataset.rq; renderRepCustomizer(); const nx=body.querySelector('[data-rq="'+gid+'"]'); if(nx){ nx.focus(); try{ nx.setSelectionRange(pos,pos); }catch(e){} } };
+  });
+  body.querySelectorAll('[data-rba]').forEach(b=>{
+    b.onclick = () => {
+      const [gid, act] = b.dataset.rba.split('|');
+      const g = allG.find(x=>x.id===gid); if(!g) return;
+      const promotedIdx = new Map();
+      (g.ok||[]).forEach(l=>{
+        if(act==='reset') delete PROFILE_TIERS[l.id];
+        else if(act==='extra'){ if(l.k!=='p') PROFILE_TIERS[l.id] = 'extra'; }
+        else if(act==='core'){
+          if(!l.k){
+            const prevT = PROFILE_TIERS[l.id];
+            delete PROFILE_TIERS[l.id];
+            let cf = findCoreConflictRaw(l.side, l.keys, l.moves, l.id, isActiveLine(l) ? undefined : {sameGidOnly: l.gid});
+            if(!cf && l.keys){
+              for(let k=(l.side==='w'?0:1); k<l.moves.length; k+=2){
+                const prev = promotedIdx.get(l.keys[k]);
+                const mv = l.moves[k];
+                const mk = mv.from+'-'+mv.to+(mv.promo||'');
+                if(prev && prev !== mk){ cf = true; break; }
+              }
+            }
+            if(cf){ PROFILE_TIERS[l.id] = (prevT==='alt' || l.t==='alt') ? 'alt' : (prevT || 'alt'); }
+            else {
+              if(tierOf(l)!=='core') PROFILE_TIERS[l.id] = 'core';
+              if(l.keys){
+                for(let k=(l.side==='w'?0:1); k<l.moves.length; k+=2){
+                  const mv = l.moves[k];
+                  promotedIdx.set(l.keys[k], mv.from+'-'+mv.to+(mv.promo||''));
+                }
+              }
+            }
+          }
+        }
+      });
+      saveProfileTiers(); rebuildRepertoire(); renderRepCustomizer();
+    };
+  });
+  body.querySelectorAll('[data-rlid]').forEach(b=>{
+    b.onclick = () => {
+      const l = ALL.find(x=>x.id===b.dataset.rlid); if(!l) return;
+      const order = ['core','extra','trap','off'];
+      const cur = tierOf(l);
+      let nx = cur==='alt' ? 'core' : order[(order.indexOf(cur)+1)%order.length];
+      if(!setLineTier(l, nx) && nx==='core') setLineTier(l, 'extra');
+      renderRepCustomizer();
+    };
+  });
+}
+

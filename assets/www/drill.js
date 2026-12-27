@@ -1,0 +1,1391 @@
+// ======================= OPENING REPS v32 — DRILL, LEARN, SPOT, BLITZ & INPUT =======================
+function haptic(pat){
+  if(S.muted) return;
+  if(window.AndroidBridge && typeof window.AndroidBridge.haptic === 'function'){
+    window.AndroidBridge.haptic(Array.isArray(pat) ? 2 : 1);
+    return;
+  }
+  if(navigator.vibrate) try{ navigator.vibrate(pat); }catch(e){}
+}
+
+
+function cancelAutoNext(){
+  if(S.autoNextTimer){ clearTimeout(S.autoNextTimer); S.autoNextTimer = 0; }
+}
+
+const userTurn=()=>{
+  if(S.sandbox) return true;
+  if(S.ply < S.autoTo) return false;
+  if(S.mode==='blitz' && (!S.blitz.active || S.blitz.over)) return false;
+  return S.line&&!S.done&&!S.graded&&S.ply<S.line.moves.length&&((S.ply%2===0)?'w':'b')===S.line.side;
+};
+
+function penalizeIfDirty(){
+  if(S.spotDrill || S.ungradedReplay) return;
+  if(S.mode==='drill'&&S.line&&!S.graded&&!S.intro&&!S.extIntro&&(S.mistakes>0||S.usedHint)){
+    if(S.spotOnly.has(S.line.id) && S.isFromRetry){
+      S.spotOnly.delete(S.line.id); delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
+      S.graded = true;
+      return;
+    }
+    const linePause = (S.linePausedMs || 0) + (S.lineHiddenAt ? Math.max(0, Date.now() - S.lineHiddenAt) : 0);
+    const elapsedSec = Math.max(1, Math.round((Date.now() - (S.lineT0 || Date.now()) - linePause) / 1000));
+    const slowest = (S.moveTimes||[]).filter(t=>!t.afk && t.ply>=S.autoTo).sort((a,b)=>b.sec-a.sec)[0] || null;
+    const userPlies = getUserTurnPlies(S.line);
+    const touched = new Set([...(S.plyMissed||[]), ...(S.plyHinted||[])]);
+    const reachedPlies = userPlies.filter(p => p < S.ply || touched.has(p));
+    const remainingUserPlies = userPlies.filter(p => p >= S.ply && !touched.has(p)).length;
+    const reachedCnt = Math.max(1, reachedPlies.length);
+    const acc = reachedPlies.filter(p => !touched.has(p)).length / reachedCnt;
+    const recBefore = recOf(S.line);
+    const gr = evaluateDrillGrade(S.line, S.plyMissed, S.plyHinted, slowest, recBefore, ankiCfg(), {attemptedCount: Math.max(4, reachedPlies.length), plyFailCnt: S.plyFailCnt, plyHintLevel: S.plyHintLevel});
+    let effQ = gr.q;
+    if(recBefore.state === 'review' && effQ === 'partial' && remainingUserPlies > 1) effQ = 'again';
+    const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true});
+    S.graded = true;
+    pushRevlog({ts:Date.now(), id:S.line.id, gid:S.line.gid, q:effQ, zone:gr.zone, st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5, sec:elapsedSec, maxSec:slowest?slowest.sec:0, mp:S.plyMissed?S.plyMissed.size:0, ...(gr.maxFail>=2?{gf:gr.maxFail}:{}), abandoned:1});
+    if(!gr.isHesitation){
+      if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+      if(touched.size) S.retryPly[S.line.id] = Math.min(...touched);
+      S.spotOnly.add(S.line.id);
+      S.retryLeft[S.line.id] = 1;
+    }
+    buildTabs(); buildSel();
+  }
+}
+function snapshotRunUndo(kind, key){
+  if(!S.runUndo || S.graded || S.mode!=='drill' || S.spotDrill || S.intro || S.extIntro || !S.line) return;
+  if(kind==='posM'){
+    if(!S.runUndo.posM.has(key)) S.runUndo.posM.set(key, POS_M[key] ? JSON.parse(JSON.stringify(POS_M[key])) : null);
+  } else if(kind==='posErr'){
+    if(!S.runUndo.posErr.has(key)) S.runUndo.posErr.set(key, POS_ERR[key] ? JSON.parse(JSON.stringify(POS_ERR[key])) : null);
+  } else if(kind==='pm'){
+    const r = ST[S.line.id];
+    const pk = String(key);
+    if(!S.runUndo.pm.has(pk)){
+      const v = (r && r.pm && Object.prototype.hasOwnProperty.call(r.pm, pk)) ? r.pm[pk] : null;
+      S.runUndo.pm.set(pk, v);
+    }
+  }
+}
+function rollbackRunUndo(){
+  const u = S.runUndo;
+  if(!u || S.graded) return;
+  u.posM.forEach((val, key) => {
+    if(val === null) delete POS_M[key];
+    else POS_M[key] = val;
+  });
+  u.posErr.forEach((val, key) => {
+    if(val === null) delete POS_ERR[key];
+    else POS_ERR[key] = val;
+  });
+  if(u.lineId && u.pm.size){
+    const r = ST[u.lineId];
+    if(r){
+      u.pm.forEach((val, pk) => {
+        if(val === null){ if(r.pm) delete r.pm[pk]; }
+        else { r.pm = r.pm || {}; r.pm[pk] = val; }
+      });
+      if(r.pm && !Object.keys(r.pm).length) delete r.pm;
+      if(!u.stExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && (!r.pm || !Object.keys(r.pm).length)){
+        delete ST[u.lineId];
+      }
+    }
+  }
+  if(u.posM.size) savePosM();
+  if(u.posErr.size) savePosErr();
+  if(u.pm.size) save();
+  S.runUndo = null;
+}
+function clearMisclickUndo(noRender){
+  if(S.misclickTimer){ clearTimeout(S.misclickTimer); S.misclickTimer = 0; }
+  const had = !!S.misclickSnap;
+  S.misclickSnap = null;
+  if(had && !noRender) render();
+}
+function isMisclickUndoActive(){
+  return !!(S.misclickSnap && S.line && S.misclickSnap.lineId === S.line.id &&
+    S.misclickSnap.ply === S.ply && Date.now() < S.misclickSnap.expiresAt &&
+    !S.done && !S.sandbox && S.mode === 'drill');
+}
+function applyMisclickUndo(){
+  if(!isMisclickUndoActive()) return;
+  const sn = S.misclickSnap;
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  S.misclickUsed = true;
+  S.mistakes = sn.prevMistakes;
+  if(!sn.hadPlyMissed && S.plyMissed) S.plyMissed.delete(sn.ply);
+  if(S.plyFailCnt) S.plyFailCnt[sn.ply] = sn.prevFailCnt || 0;
+  S.firstWrong = sn.prevFirstWrong;
+  S.lastWrong = sn.prevLastWrong;
+  S.hint = sn.prevHint;
+  S.flash = -1;
+  if(!sn.hadPlyTime && S.plyTimeRecorded){
+    S.plyTimeRecorded.delete(sn.ply);
+    if(Array.isArray(S.moveTimes) && S.moveTimes.length > sn.prevThinkLen){
+      S.moveTimes.length = sn.prevThinkLen;
+    }
+  }
+  if(sn.lineId){
+    const r = ST[sn.lineId];
+    if(r && r.pm){
+      if(sn.prevPm === undefined) delete r.pm[sn.ply];
+      else r.pm[sn.ply] = sn.prevPm;
+      if(!Object.keys(r.pm).length) delete r.pm;
+      if(!sn.prevStExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && !r.pm){
+        delete ST[sn.lineId];
+      }
+      save();
+    }
+  }
+  if(sn.pk){
+    if(sn.prevPosErr === undefined) delete POS_ERR[sn.pk];
+    else POS_ERR[sn.pk] = sn.prevPosErr;
+    savePosErr();
+    if(sn.prevPosM === undefined) delete POS_M[sn.pk];
+    else POS_M[sn.pk] = sn.prevPosM;
+    savePosM();
+  }
+  haptic(14);
+  setMsg('↶ Misclick undone (0 undos left this line) — play your move.', 'info');
+  render();
+}
+
+function disarmRestartConfirm(noRender){
+  if(S.restartArmTimer){ clearTimeout(S.restartArmTimer); S.restartArmTimer = 0; }
+  const wasArmed = !!(S.restartArmedUntil && S.restartArmedUntil > 0);
+  S.restartArmedUntil = 0;
+  S.restartArmedFull = false;
+  if(wasArmed && !noRender) render();
+}
+function firstUserPlyOf(){
+  if(!S.line) return 0;
+  const a = S.autoTo || 0;
+  return ((a % 2 === 0 ? 'w' : 'b') !== S.line.side) ? (a + 1) : a;
+}
+function needsRestartConfirm(){
+  if(!S.line || S.done || S.sandbox) return false;
+  if(S.mode === 'blitz') return false;
+  return (S.ply > firstUserPlyOf()) || (S.mistakes > 0) || !!S.usedHint;
+}
+function requestRestartLine(forceFull){
+  if(!S.line || S.sandbox) return;
+  if(S.spotDrill && S.done){ startLine(true); return; }
+  const now = Date.now();
+  const isArmed = !!(S.restartArmedUntil && now < S.restartArmedUntil);
+  if(needsRestartConfirm() && !isArmed){
+    S.restartArmedUntil = now + 3200;
+    S.restartArmedFull = !!forceFull;
+    if(S.restartArmTimer) clearTimeout(S.restartArmTimer);
+    S.restartArmTimer = setTimeout(()=>{
+      S.restartArmTimer = 0;
+      S.restartArmedUntil = 0;
+      S.restartArmedFull = false;
+      render();
+    }, 3200);
+    haptic(12);
+    const willCommitMiss = S.mode==='drill' && !S.graded && !S.ungradedReplay && !S.spotDrill && !S.intro && !S.extIntro && (S.mistakes > 0 || S.usedHint);
+    setMsg(
+      willCommitMiss
+        ? '↺ Tap Confirm? again to log this miss & replay from move 1 (ungraded).'
+        : '↺ Tap Confirm? again within 3s to restart this line.',
+      'info'
+    );
+    render();
+    return;
+  }
+  const useFull = !!(forceFull || S.restartArmedFull);
+  disarmRestartConfirm(true);
+  clearMisclickUndo(true);
+
+  const inGradedDrill = S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro;
+  const isDirtyUnfinished = inGradedDrill && !S.done && !S.graded && !S.ungradedReplay && (S.mistakes > 0 || S.usedHint);
+  const isAlreadyGradedOrReplay = inGradedDrill && (S.graded || S.ungradedReplay);
+
+  if(isDirtyUnfinished){
+    penalizeIfDirty();
+    S.forceFullOnce = true;
+    S._keepUngradedReplay = true;
+    setMsg('', '');
+    startLine(false);
+    setMsg('↺ Miss logged to FSRS — replaying from move 1 for practice (ungraded).', 'info');
+    render();
+    return;
+  }
+
+  if(isAlreadyGradedOrReplay){
+    if(useFull) S.forceFullOnce = true;
+    S._keepUngradedReplay = true;
+    setMsg('', '');
+    startLine(false);
+    setMsg('↺ Practice replay (already graded this session).', 'info');
+    render();
+    return;
+  }
+
+  let carriedTimes = null;
+  if(inGradedDrill && !S.done && S.ply > firstUserPlyOf()){
+    if(typeof recordMoveThinkTime === 'function') recordMoveThinkTime(S.ply);
+    carriedTimes = (S.moveTimes || []).map(t => ({...t}));
+    rollbackRunUndo();
+  }
+  if(useFull) S.forceFullOnce = true;
+  setMsg('', '');
+  startLine(false);
+  if(carriedTimes && carriedTimes.length){
+    S.moveTimes = carriedTimes;
+  }
+}
+
+function checkWrongMoveInSandbox(wrong){
+  if(!wrong || !S.line) return;
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  enterSandbox(false, { pos: wrong.pos, ply: wrong.ply, playMove: wrong.move, msg: '🔍 Checking ' + fmtPlySan(S.line, wrong.ply).replace(S.line.sans[wrong.ply], wrong.badSan) + ' vs rep ' + wrong.expectedSan + ' — Undo to compare or ✕ Exit to resume.' });
+}
+function setMsg(t,c){S.msg=t;S.msgCls=c||'';}
+
+
+function cancelBlitzRun(){
+  stopBlitzTimer();
+  S.blitz.active=false;
+  S.blitz.over=false;
+  if($('blitzOver')) $('blitzOver').style.display='none';
+}
+
+// ======================= BLITZ SURVIVAL =======================
+function stopBlitzTimer(){
+  if(S.blitz.timerId){ clearInterval(S.blitz.timerId); S.blitz.timerId=null; }
+}
+function blitzPoolLines(){
+  const base = tabLines(S.tab).filter(l=>tierOf(l)!=='off');
+  let pool = base;
+  if(S.blitz.pool==='learned'){
+    const lrn = base.filter(l=>recOf(l).reps>0);
+    if(lrn.length>=3) pool=lrn;
+  } else if(S.blitz.pool==='active'){
+    const act = ALL.filter(isQueueLine);
+    if(act.length) pool = act;
+  } else if(S.blitz.pool==='traps'){
+    const tr = ALL.filter(l=>isActiveLine(l) && (tierOf(l)==='trap'||tierOf(l)==='extra'));
+    if(tr.length) pool = tr;
+  } else if(S.blitz.pool==='all'){
+    const act = ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off');
+    if(act.length) pool = act;
+  }
+  return pool;
+}
+function pickBlitzLine(){
+  const pool = blitzPoolLines();
+  if(!pool.length) return null;
+  let fresh = pool.filter(l=>!S.blitz.usedIds.has(l.id) && l.id!==S.lastId);
+  if(!fresh.length){ S.blitz.usedIds.clear(); fresh=pool.filter(l=>l.id!==S.lastId); }
+  if(!fresh.length) fresh=pool;
+  const chosen=fresh[Math.floor(Math.random()*fresh.length)];
+  S.blitz.usedIds.add(chosen.id);
+  return chosen;
+}
+function startBlitzRun(){
+  exitSandbox(true);
+  stopBlitzTimer();
+  const dur=+$('bhDur').value;
+  const pool=$('bhPool').value;
+  const base=tabLines(S.tab).filter(l=>tierOf(l)!=='off');
+  const lrnCnt=base.filter(l=>recOf(l).reps>0).length;
+  Object.assign(S.blitz, {
+    active:true, over:false, lives:3, score:0, streak:0, maxStreak:0,
+    dur, timeLeft:dur, pool, missed:[], usedIds:new Set(), lineMistake:false
+  });
+  const nextL=pickBlitzLine();
+  if(!nextL){
+    cancelBlitzRun();
+    setMsg('No lines available for Blitz in this tab/pool.','info');
+    render(); return;
+  }
+  $('blitzOver').style.display='none';
+  if(dur>0){
+    S.blitz.timerId=setInterval(()=>{
+      if(!S.blitz.active || S.blitz.over){ stopBlitzTimer(); return; }
+      S.blitz.timeLeft--;
+      updateBlitzHud();
+      if(S.blitz.timeLeft<=0) endBlitzRun('⏱️ Time up!');
+    }, 1000);
+  }
+  const note = (pool==='learned' && lrnCnt<3) ? ' (<3 learned in tab, using all lines)' : '';
+  setMsg('⚡ Go!'+note,'info');
+  S.line=nextL;
+  startLine(false);
+}
+function endBlitzRun(reason){
+  stopBlitzTimer();
+  S.blitz.active=false;
+  S.blitz.over=true;
+  S.token++;
+  beep('bad'); haptic([30,25,30]);
+  if(S.blitz.score>BLITZ_REC.bestScore) BLITZ_REC.bestScore=S.blitz.score;
+  if(S.blitz.maxStreak>BLITZ_REC.bestStreak) BLITZ_REC.bestStreak=S.blitz.maxStreak;
+  saveBlitz();
+  setMsg(reason+' Final score: '+S.blitz.score,'bad');
+  const box=$('blitzOver');
+  box.style.display='block';
+  let missHtml = S.blitz.missed.length
+    ? '<div style="font-size:12px;color:var(--mute);margin-top:6px"><b>Missed lines (tap to review):</b></div><div class="missed-list">' +
+      S.blitz.missed.map((l,i)=>`<div class="missed-item"><span>${tag(l)}${escHtml(l.group)} · <b>${escHtml(l.n)}</b></span><button data-mi="${i}">📖 Learn</button></div>`).join('') + '</div>'
+    : '<div style="font-size:12.5px;color:var(--ok);margin-top:4px">🔥 Zero mistakes!</div>';
+  box.innerHTML = `<div style="font-size:13.5px"><b>${escHtml(reason)}</b> Score: <b>${S.blitz.score}</b> · Best streak: <b>${S.blitz.maxStreak}</b></div>` + missHtml;
+  box.querySelectorAll('button[data-mi]').forEach(btn=>{
+    btn.onclick=()=>{
+      const l=S.blitz.missed[+btn.dataset.mi];
+      if(!l) return;
+      openLineInLearn(l, l.moves.length);
+    };
+  });
+  render();
+}
+function fmtBlitzTime(sec){
+  if(sec<60) return sec+'s';
+  const m=Math.floor(sec/60), s=sec%60;
+  return m+':'+String(s).padStart(2,'0');
+}
+function updateBlitzHud(){
+  $('bhLives').textContent = S.blitz.dur===-1 ? '∞' : ('❤️'.repeat(Math.max(0,S.blitz.lives)) + '🖤'.repeat(Math.max(0,3-S.blitz.lives)));
+  $('bhScore').textContent = 'Score: ' + S.blitz.score;
+  $('bhStreak').textContent = '🔥 ' + S.blitz.streak;
+  const tm=$('bhTime');
+  if(S.blitz.dur<=0){ tm.textContent='∞'; tm.className='bh-time'; }
+  else { tm.textContent=fmtBlitzTime(S.blitz.timeLeft); tm.className='bh-time'+(S.blitz.timeLeft<=15&&S.blitz.active?' low':''); }
+  $('bhStartBtn').textContent = S.blitz.active ? '↺ Restart Run' : '▶ Start Run';
+  $('bhBest').textContent = 'Best: '+BLITZ_REC.bestScore+' (🔥'+BLITZ_REC.bestStreak+')';
+}
+
+// ======================= DRILL / LEARN / SPOT DRILL CORE =======================
+function weakScore(l){
+  const r=recOf(l), now=Date.now();
+  let posW=0;
+  if(l.keys){
+    const wantTurn = l.side==='w' ? 0 : 1;
+    for(let k=wantTurn; k<l.sans.length; k+=2){
+      const st = posErrStatus(POS_ERR[l.keys[k]], now);
+      if(st && st.weight>0) posW += st.weight;
+    }
+  }
+  return Math.min(6, r.lapses||0)*2 + posW*3 + Math.max(0, (r.D||5) - 4)*0.8;
+}
+function buildSpotQueue(scopeOpt){
+  const now = Date.now(), seen = new Set(), items = [];
+  const tb = TABS[S.tab];
+  const useAll = (scopeOpt === 'all') || (!scopeOpt && (!tb || tb.isDueTab || S.tab === TABS.length - 1));
+  const rawPool = useAll ? ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off') : (tb ? tb.lines.filter(l=>tierOf(l)!=='off') : ALL.filter(isActiveLine));
+  const pool = rawPool.slice().sort((a,b)=>(tierOf(a)==='core'?0:1)-(tierOf(b)==='core'?0:1));
+  pool.forEach(l=>{
+    if(!l.keys) return;
+    const wt = l.side==='w' ? 0 : 1;
+    for(let k=wt; k<l.sans.length; k+=2){
+      const pk = l.keys[k];
+      if(!pk || seen.has(pk)) continue;
+      const st = posErrStatus(POS_ERR[pk], now);
+      if(st && st.tier !== 'fixed'){
+        seen.add(pk);
+        items.push({line:l, ply:k, key:pk, weight:st.weight});
+      }
+    }
+  });
+  items.sort((a,b)=>b.weight - a.weight);
+  return { items: items.slice(0, 10), totalAvail: items.length, scopeLabel: useAll ? 'All' : (tb ? tb.name : 'Tab') };
+}
+function exitSpotDrill(){
+  if(!S.spotDrill) return;
+  S.spotDrill = false; S.spotQueue = []; S.spotCur = null; S.spotAvail = 0; S.spotScopeLabel = '';
+}
+function toggleSpotDrill(forceOn, scopeOpt){
+  const turnOn = (forceOn !== undefined) ? forceOn : !S.spotDrill;
+  if(!turnOn){
+    S.spotDrill = false; S.spotQueue = []; S.spotCur = null; S.spotAvail = 0; S.spotScopeLabel = '';
+    setMsg('Exited Spot Drill.',''); startLine(true); return;
+  }
+  const res = buildSpotQueue(scopeOpt);
+  if(!res.items.length){
+    setMsg('🎉 No unresolved wrong moves'+(res.scopeLabel==='All'?'':(' in '+res.scopeLabel))+'!','ok');
+    render(); return;
+  }
+  exitSandbox(true); cancelBlitzRun();
+  S.mode = 'drill';
+  document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
+  S.spotDrill = true; S.spotQueue = res.items; S.spotTotal = res.items.length; S.spotAvail = res.totalAvail; S.spotScopeLabel = res.scopeLabel; S.spotCleared = 0; S.spotCur = null;
+  startLine(true);
+}
+function retryScopeLines(t){
+  if(TABS[t] && TABS[t].isDueTab){
+    const q = ALL.filter(l=>isQueueLine(l) && passStruct(l));
+    return q.length ? q : ALL.filter(isActiveLine);
+  }
+  return tabLines(t);
+}
+function tabLocalNewCap(tabIdx, now){
+  const tb = TABS[tabIdx], t = now || Date.now();
+  const isDueTab = !!(tb && tb.isDueTab);
+  const baseNewCap = getDailyNewCap();
+  const lines = tabLines(tabIdx);
+  const tabDueRev = isDueTab ? queueDueReviews(t).length : lines.filter(l=>!isNew(l) && isDue(l,t)).length;
+  const autoCap = tabDueRev > 30 ? 0 : (tabDueRev > 15 ? Math.ceil(baseNewCap/2) : baseNewCap);
+  return autoCap + getTodayNewBonus();
+}
+function learningWorkingSet(lines, now, limit){
+  const lim = limit || 6;
+  const activeLearn = lines.filter(l=>!isNew(l) && isNewLearning(recOf(l)));
+  const dueLearn = activeLearn.filter(l=>isDue(l, now));
+  const ranked = dueLearn.slice().sort((a,b)=>{
+    const ra = recOf(a), rb = recOf(b);
+    const pa = ((ra.step||0) > 0 || (ra.partialRun||0) > 0) ? 0 : 1;
+    const pb = ((rb.step||0) > 0 || (rb.partialRun||0) > 0) ? 0 : 1;
+    if(pa !== pb) return pa - pb;
+    const da = (ra.D || 5), db = (rb.D || 5);
+    if(Math.abs(da - db) > 0.001) return da - db;
+    const la = (ra.lapses || 0), lb = (rb.lapses || 0);
+    if(la !== lb) return la - lb;
+    if((ra.due || 0) !== (rb.due || 0)) return (ra.due || 0) - (rb.due || 0);
+    return String(a.id).localeCompare(String(b.id));
+  });
+  const wsIds = new Set(ranked.slice(0, lim).map(l=>l.id));
+  return { wsIds, totalDueLearn: dueLearn.length, wsDueLearn: ranked.slice(0, lim) };
+}
+function pickLine(nowOpt){
+  if(S.mode==='blitz') return pickBlitzLine();
+  const lines=tabLines(S.tab), now=nowOpt||Date.now();
+  if(S.sel!=='random'){
+    S.isFromRetry = false;
+    const pool = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ALL : TABS[S.tab].lines;
+    return pool.find(l=>l.id===S.sel)||lines[0]||null;
+  }
+  if(!lines.length){ S.isFromRetry = false; return null; }
+  const rScope = retryScopeLines(S.tab);
+  const byId = new Map(rScope.map(l=>[l.id,l]));
+  // Purge stale retryQ entries whose real 10m timer is now due (clearing retryPly/spotOnly so graduation starts from move 1)
+  if(S.retryQ.length){
+    S.retryQ = S.retryQ.filter(id=>{
+      const l = byId.get(id) || ALL.find(x=>x.id===id);
+      if(!l){ delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id]; return false; }
+      const r = recOf(l);
+      if(!isNew(l) && r.due <= now){
+        delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id];
+        return false;
+      }
+      return true;
+    });
+  }
+  const popRetry = (minGap) => {
+    if(!S.retryQ.length || S.runsSinceRetry < minGap) return null;
+    const idx = S.retryQ.findIndex(id=>id!==S.lastId && byId.has(id));
+    if(idx>=0){
+      const rid = S.retryQ.splice(idx,1)[0];
+      S.runsSinceRetry = 0;
+      S.isFromRetry = true;
+      return byId.get(rid);
+    }
+    return null;
+  };
+  const rHit = popRetry(2);
+  if(rHit) return rHit;
+  S.isFromRetry = false;
+  let reviewDue=lines.filter(l=>!isNew(l) && isDue(l,now));
+  if(reviewDue.length>1) reviewDue=reviewDue.filter(l=>l.id!==S.lastId);
+  const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap() : null;
+  const dkNow = localDayKey(new Date(now));
+  const newIdSet = new Set((snap && snap.newIds) || []);
+  const snapSet = (snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
+  if(snapSet){
+    reviewDue = reviewDue.filter(l => snapSet.has(l.id) || recOf(l).state === 'relearning' || !!recOf(l).extPending);
+  }
+  const wsAll = learningWorkingSet(lines, now, 6);
+  const ws = learningWorkingSet(reviewDue.filter(l => !newIdSet.has(l.id)), now, 6);
+  if(wsAll.totalDueLearn > 6){
+    S.learnFocusNote = 'Learning focus: ' + Math.min(6, wsAll.totalDueLearn) + ' of ' + wsAll.totalDueLearn + ' due';
+  } else {
+    S.learnFocusNote = '';
+  }
+  if(ws.totalDueLearn > 6){
+    const wsDueIds = new Set(ws.wsDueLearn.map(l=>l.id));
+    reviewDue = reviewDue.filter(l => !isNewLearning(recOf(l)) || newIdSet.has(l.id) || wsDueIds.has(l.id));
+  }
+  const lastLineObj = S.lastId ? ALL.find(x=>x.id===S.lastId) : null;
+  const isSisterLine = (a, b) => {
+    if(!a || !b || a.id===b.id || a.gid!==b.gid || !a.keys || !b.keys) return false;
+    const minLen = Math.min(a.keys.length, b.keys.length);
+    if(minLen < 6) return false;
+    let same = 0;
+    while(same < minLen && a.keys[same] === b.keys[same]) same++;
+    return (same / minLen) >= 0.70 || (a.bp > 0 && a.bp === b.bp && a.keys[a.bp] === b.keys[b.bp]);
+  };
+  if(reviewDue.length>0){
+    const relearnTier = reviewDue.filter(l => recOf(l).state === 'relearning');
+    const learnTier = reviewDue.filter(l => isNewLearning(recOf(l)) || !!recOf(l).extPending);
+    const activeTier = relearnTier.length ? relearnTier : (learnTier.length ? learnTier : reviewDue);
+    const interleave = !!(TABS[S.tab] && TABS[S.tab].isDueTab && activeTier.length > 2);
+    const rg = S.recentGids || [];
+    const hasAlt = activeTier.some(l => !isSisterLine(l, lastLineObj));
+    const scoreOf = l => reviewPriority(l, now)
+      - (interleave ? (l.gid===rg[0]?0.9:(l.gid===rg[1]?0.45:0)) : 0)
+      - ((hasAlt && isSisterLine(l, lastLineObj)) ? 1.8 : 0);
+    activeTier.sort((a,b)=>scoreOf(b)-scoreOf(a));
+    const nonSister = hasAlt ? activeTier.filter(l => !isSisterLine(l, lastLineObj)) : activeTier;
+    const topPool = nonSister.length ? nonSister : activeTier;
+    const sliceN = relearnTier.length ? Math.min(2, topPool.length) : Math.min(4, topPool.length);
+    const top = topPool.slice(0, sliceN);
+    return top[Math.floor(Math.random()*top.length)];
+  }
+  let newPool=lines.filter(l=>isNew(l));
+  if(newPool.length>1) newPool=newPool.filter(l=>l.id!==S.lastId);
+  const newNonSister = newPool.filter(l => !isSisterLine(l, lastLineObj));
+  if(newNonSister.length) newPool = newNonSister;
+  const isDueTab = !!(TABS[S.tab] && TABS[S.tab].isDueTab);
+  const localEffCap = tabLocalNewCap(S.tab, now);
+  const newCap = snap ? Math.min(localEffCap, snap.newAllow) : localEffCap;
+  const budgetOk = !isDueTab || !overBudget();
+  if(newPool.length>0 && getNewToday()<newCap && budgetOk){
+    return newPool[Math.floor(Math.random()*Math.min(6,newPool.length))];
+  }
+  const rHitLate = popRetry(1);
+  if(rHitLate) return rHitLate;
+  const cfgNow = ankiCfg();
+  const isLockedLearnCooldown = l => {
+    const r = recOf(l);
+    if(!isLearning(r) || r.due <= now) return false;
+    const stArr = r.state === 'relearning' ? cfgNow.relearnSteps : cfgNow.learnSteps;
+    const stepMin = stArr[Math.min(r.step || 0, stArr.length - 1)] || 10;
+    const earlyTol = Math.min(5 * MIN, stepMin * MIN * 0.5);
+    return (r.due - now) > earlyTol;
+  };
+  const isRolledOutLearn = l => !!(snapSet && !snapSet.has(l.id) && isNewLearning(recOf(l)));
+  const practiceBase = isDueTab ? ALL.filter(l => isQueueLine(l) && passStruct(l)) : lines;
+  const learned=practiceBase.filter(l=>!isNew(l));
+  const otherLearned=learned.filter(l=>l.id!==S.lastId);
+  const unlockedOther=otherLearned.filter(l=>!isLockedLearnCooldown(l) && !isRolledOutLearn(l));
+  const unlockedAll=learned.filter(l=>!isLockedLearnCooldown(l) && !isRolledOutLearn(l));
+  const allowedOther=otherLearned.filter(l=>!isRolledOutLearn(l));
+  const allowedAll=learned.filter(l=>!isRolledOutLearn(l));
+  const otherAny=practiceBase.filter(l=>l.id!==S.lastId && !isRolledOutLearn(l));
+  const pool=unlockedOther.length ? unlockedOther : (unlockedAll.length ? unlockedAll : (allowedOther.length ? allowedOther : (allowedAll.length ? allowedAll : (otherAny.length ? otherAny : lines))));
+  const w=pool.map(l=>{
+    const r=recOf(l);
+    const curS = Math.max(0.5, r.S || r.ivl || 1);
+    const daysLeft = Math.max(0, (r.due - now) / DAY);
+    return 1 / (1 + (daysLeft / Math.sqrt(curS)));
+  });
+  let rnd=Math.random()*w.reduce((a,b)=>a+b,0);
+  for(let k=0;k<pool.length;k++){ rnd-=w[k]; if(rnd<=0) return pool[k]; }
+  return pool[pool.length-1];
+}
+
+function advanceNextLine(){
+  cancelAutoNext();
+  penalizeIfDirty();
+  if(S.spotDrill){ setMsg('',''); startLine(true); return; }
+  if(S.sel!=='random'){
+    const lines=tabLines(S.tab);
+    if(lines.length>1){
+      const idx=lines.findIndex(l=>l.id===S.sel);
+      const next=lines[(idx>=0 ? idx+1 : 0) % lines.length];
+      S.sel=next.id;
+      buildSel();
+    }
+  }
+  setMsg('','');
+  startLine(true);
+}
+
+function startLine(fresh){
+  cancelAutoNext();
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  exitSandbox(true);
+  if(S.spotDrill){
+    if((fresh || !S.spotCur) && !S.spotQueue.length){
+      S.spotDrill=false; S.spotCur=null;
+      setMsg('🔥 Spot Sprint complete ('+S.spotCleared+'/'+S.spotTotal+')!'+(S.spotAvail>S.spotTotal?' Tap ⚡ Spot Drill for the next 10.':''),'ok');
+      buildTabs(); buildSel(); render(); return;
+    }
+    const item = fresh ? S.spotQueue.shift() : (S.spotCur || S.spotQueue.shift());
+    S.spotCur = item; S.line = item.line; S.spotEndPly = Math.min(item.line.moves.length, item.ply + 2);
+    S.isFromRetry = false;
+  } else {
+    if(fresh||!S.line) S.line=pickLine();
+  }
+  if(!S.line){
+    S.pos=startPos(); S.ply=0; S.last=null; S.done=true; S.graded=true; S.token++; S.lastFinish=null;
+    if(S.mode==='blitz') cancelBlitzRun();
+    setMsg('No lines in this tab yet — add lines via AI Sync, PGN Study, or Sandbox.','info');
+    render(); return;
+  }
+  S.lastId=S.line.id; S.token++;
+  const keepUngraded = !fresh && !!S._keepUngradedReplay;
+  S._keepUngradedReplay = false;
+  S.ungradedReplay = keepUngraded;
+  S.misclickUsed = false; S.plyFailCnt = {}; S.plyHintLevel = {};
+  S.altBranch=null; S.plyMissed=new Set(); S.plyHinted=new Set(); S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; S.linePausedMs=0; S.lineHiddenAt=0; S.lineHighlights=[]; S.lineNewAuto=0; S.lastFinish=null;
+  S.lastWrong=null; S.firstWrong=null;
+  S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
+  Object.assign(S,{ply:0,pos:startPos(),selSq:-1,mistakes:0,hint:0,usedHint:false,last:null,done:false,graded:false,flash:-1,planRevealed:false,planOpen:false,planCollapsed:false,autoTo:0,intro:false,extIntro:false,spot:false,startReason:'',lineT0:Date.now()});
+  if(S.mode==='blitz') S.blitz.lineMistake=false;
+
+  const L=S.line, want=L.side==='w'?0:1;
+  let lastUser=L.moves.length-1; if(lastUser%2!==want) lastUser--;
+  const r=recOf(L);
+  let jumpPly=0;
+
+  if(S.spotDrill && S.spotCur){
+    jumpPly = Math.max(0, S.spotCur.ply - 1);
+    S.startReason = '⚡ Spot Drill · '+(S.spotQueue.length+1)+' left';
+  } else if(S.mode==='drill'){
+    if(isNew(L)) S.intro=true;
+    else if(r.extFromPly > 0 && r.extFromPly < L.moves.length) S.extIntro=true;
+    if(S.forceFullOnce){
+      jumpPly=0; S.startReason='';
+    } else if(S.extIntro){
+      jumpPly=Math.max(0, r.extFromPly - 1);
+      S.startReason='🆕 New tail moves (from m'+(Math.floor(r.extFromPly/2)+1)+')';
+    } else if(S.intro){
+      if(S.startMode==='full'){
+        jumpPly=0; S.startReason='';
+      } else {
+        let k=want;
+        while(k<lastUser && isAutoPos(L.keys[k], Date.now())) k+=2;
+        if(k>want){
+          jumpPly=k-1;
+          S.startReason='🆕 New from move '+(Math.floor(k/2)+1);
+        } else {
+          jumpPly=0; S.startReason='';
+        }
+      }
+    } else if(S.startMode==='full'){
+      jumpPly=0; S.startReason='';
+    } else if(S.startMode==='branch'){
+      if(L.bp>0){ jumpPly=L.bp; S.startReason='⚡ Branch point (move '+(Math.floor(jumpPly/2)+1)+')'; }
+    } else {
+      // Clear Smart mode: retry before slip -> graduating check (never skip too deep!) -> auto-skip known moves
+      const rp=S.isFromRetry ? S.retryPly[L.id] : undefined;
+      if(S.isFromRetry){
+        if(rp!==undefined){
+          jumpPly=Math.max(0, rp-2);
+          S.startReason = jumpPly>0 ? 'Retry before your slip' : (S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : 'Retry check');
+        } else {
+          jumpPly=0;
+          S.startReason = S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : (r.warmupPending ? 'Warm-up check' : 'Retry check');
+        }
+      } else if(r.state==='learning' || r.state==='relearning' || r.reps===1){
+        // 10m lock-in / relearn pass: always test moves 1 through the end so early moves are truly locked in
+        jumpPly=0; S.startReason='';
+      } else {
+        if(Math.random()<0.15){ S.spot=true; jumpPly=0; }
+        else {
+          let k=want;
+          while(k<lastUser && isAutoPos(L.keys[k], Date.now())) k+=2;
+          if(k>want){
+            jumpPly=k-1;
+            S.startReason='⏩ Skipped known moves';
+          }
+        }
+      }
+    }
+    S.forceFullOnce=false;
+  } else if(S.mode==='blitz' && S.blitz.active && S.startMode==='branch' && L.bp>0){
+    jumpPly=L.bp;
+  }
+  const uPliesForClamp = getUserTurnPlies(L);
+  const maxAutoSkipPly = uPliesForClamp.length >= 2
+    ? uPliesForClamp[uPliesForClamp.length - 2]
+    : (uPliesForClamp[0] || 0);
+  if(!S.spotDrill && !S.extIntro){
+    jumpPly = Math.max(0, Math.min(jumpPly, maxAutoSkipPly));
+  } else {
+    jumpPly = Math.max(0, Math.min(jumpPly, lastUser));
+  }
+
+  if(S.mode==='blitz'){
+    for(let k=0;k<jumpPly && k<L.moves.length;k++){
+      const m=L.moves[k]; S.pos=makeMove(S.pos,m); S.last=m; S.ply++;
+    }
+  } else {
+    S.autoTo=jumpPly;
+  }
+  if(S.mode==='blitz' && !S.blitz.active){
+    setMsg('Press ▶ Start Run above to begin Blitz Survival!','info');
+    render();
+    return;
+  }
+  step();
+}
+
+function step(){
+  if(S.spotDrill && S.spotCur && S.ply >= S.spotEndPly){ finish(); return; }
+  if(S.ply>=S.line.moves.length){ finish(); return; }
+  if(S.ply < S.autoTo){
+    if(S.ply===0 && !S.spotDrill) setMsg('⏩ Skipping moves you already know…','info');
+    render();
+    const tk=S.token;
+    setTimeout(()=>{ if(tk!==S.token) return; play(S.line.moves[S.ply], false); }, S.ply===0?200:75);
+    return;
+  }
+  if(userTurn()){
+    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
+      S.moveT0 = Date.now(); S.movePausedMs = 0; S.moveHiddenAt = 0;
+    }
+    if(S.mode==='learn'){
+      S.hint=2; setMsg('Play: '+S.line.sans[S.ply],'');
+      if(S.ply>=2 && S.line && !isNew(S.line)){
+        const r=ST[S.line.id];
+        if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
+      }
+    } else if(S.spotDrill && S.spotCur){
+      const mvNum = Math.floor(S.ply/2)+1+(S.ply%2?'...':'.');
+      setMsg('⚡ Spot check ('+mvNum+' ?): find your rep move','info');
+    } else if(S.mode==='drill' && S.intro){
+      S.hint=2; setMsg('🆕 New line · play the shown move: '+S.line.sans[S.ply],'info');
+    } else if(S.mode==='drill' && S.extIntro){
+      S.hint=2; setMsg('🆕 New tail · play shown move: '+S.line.sans[S.ply],'info');
+    } else if(S.mode==='blitz'){
+      if(S.msgCls!=='bad') setMsg((S.startMode==='branch'&&S.line.bp>0?'⚡ Branch · ':'')+'Your move ('+(S.line.side==='w'?'White':'Black')+')','');
+    } else if(S.msgCls!=='bad'){
+      const tLines=tabLines(S.tab);
+      const isDueTab=!!(TABS[S.tab]&&TABS[S.tab].isDueTab);
+      const dueCnt=tLines.filter(l=>isDue(l)).length;
+      const nowStep = Date.now();
+      const dueTabDone=isDueTab && (dailyProgress(nowStep).left===0 || !filtLines(S.tab).length);
+      const noFilt=TABS[S.tab]&&!isDueTab&&(S.filt!=='all'||S.struct!=='all')&&!filtLines(S.tab).length;
+      const localCap = tabLocalNewCap(S.tab);
+      const cappedLearned=!isDueTab && !noFilt && S.sel==='random' && !S.isFromRetry && S.line && !isNew(S.line) && !isDue(S.line) && tLines.some(isNew) && getNewToday()>=localCap;
+      const bpTag = (S.spot ? '🔎 Full check · ' : '') + ((S.startMode==='branch' && S.line.bp>0) ? '⚡ Branch · ' : '');
+      let waitHint = '';
+      if(!S.isFromRetry && S.sel==='random' && S.line && !isNew(S.line) && !isDue(S.line, nowStep)){
+        const snObj = (isDueTab && DAILY_STAT.snap && DAILY_STAT.day===localDayKey(new Date(nowStep)) && DAILY_STAT.snap.v===6) ? DAILY_STAT.snap : null;
+        const snapNow = (snObj && DAILY_STAT.bypassDay !== localDayKey(new Date(nowStep))) ? new Set([...(snObj.ids||[]), ...(snObj.newIds||[])]) : null;
+        const waitPool = isDueTab ? ALL.filter(l => isQueueLine(l) && passStruct(l)) : tLines;
+        let soonest = Infinity;
+        waitPool.forEach(xl=>{
+          const xr = recOf(xl);
+          if(snapNow && !snapNow.has(xl.id) && xr.state!=='relearning' && !xr.extPending) return;
+          if(!isNew(xl) && (isLearning(xr) || xr.extPending || (xr.learnTs && (xr.due - nowStep) <= 6*MIN)) && xr.due > nowStep && xr.due < soonest) soonest = xr.due;
+        });
+        if(soonest < Infinity) waitHint = '⏳ Next check in ' + Math.max(1, Math.ceil((soonest - nowStep) / MIN)) + 'm · practicing ahead · ';
+      }
+      const prefix = waitHint ? waitHint
+        : (dueTabDone ? '🎉 All due done! Practicing ahead · '
+        : (noFilt ? '(No exact filter match here, showing fallback) · '
+        : (cappedLearned ? 'Daily new cap ('+getNewToday()+'/'+localCap+') reached, practicing learned · '
+        : (dueCnt===0&&S.sel==='random'?'All due done, practicing ahead · ':''))));
+      setMsg(bpTag+prefix+'Your move ('+(S.line.side==='w'?'White':'Black')+')','');
+    }
+    render();
+  } else {
+    render();
+    const tk=S.token;
+    const delay = S.mode==='blitz' ? 220 : (S.ply===0?450:320);
+    setTimeout(()=>{ if(tk!==S.token) return; play(S.line.moves[S.ply], false); }, delay);
+  }
+}
+function play(m, byUser){
+  if(byUser && (S.mode==='drill'||S.mode==='blitz') && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay){
+    const pk=S.line.keys[S.ply];
+    if(pk && !S.plyMissed.has(S.ply) && S.hint===0){
+      const now=Date.now();
+      snapshotRunUndo('posM', pk);
+      const e=POS_M[pk]||(POS_M[pk]={ok:0,last:0,bad:0,S:0});
+      const prevAuto=isAutoPos(pk, now);
+      const prevOk=e.ok||0;
+      const curS=posStability(e);
+      const sameStudyDay=!!(e.last && localDayKey(new Date(e.last))===localDayKey(new Date(now)));
+      if(prevOk===0 || curS<=0){
+        e.S=1.0; e.ok=1; e.last=now;
+      } else if(!sameStudyDay){
+        if(prevOk===1) e.S=Math.max(curS, 3.5);
+        else if(prevOk===2) e.S=Math.max(curS, 10.0);
+        else {
+          const dt=Math.max(0.5, (now - e.last)/DAY);
+          const rNow=fsrsR(dt, curS);
+          e.S=Math.min(90, Math.round(curS*(1 + 1.3*(1 - rNow) + 0.35)*10)/10);
+        }
+        e.ok=prevOk+1; e.last=now;
+      }
+      savePosM();
+      if(!prevAuto && isAutoPos(pk, now) && S.mode==='drill') S.lineNewAuto++;
+    }
+  }
+  if(byUser){ S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; }
+  const quiet = !byUser && S.ply < S.autoTo - 1;
+  if(byUser && (S.mode==='drill'||S.mode==='blitz') && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay && !S.plyMissed.has(S.ply) && S.hint===0){
+    const pk = S.line.keys[S.ply];
+    const pe = pk && POS_ERR[pk];
+    if(pe && pe.moves && Object.keys(pe.moves).length){
+      snapshotRunUndo('posErr', pk);
+      const prevSt = pe.streak || 0;
+      pe.streak = prevSt + 1;
+      pe.lastOk = Date.now();
+      savePosErr();
+      if(prevSt < 3 && pe.streak === 3 && (S.mode==='drill'||S.spotDrill)){
+        const mvLbl = (Math.floor(S.ply/2)+1)+(S.ply%2?'...':'.')+S.line.sans[S.ply];
+        S.lineHighlights.push({type:'fixed', text:mvLbl+' weak spot cleared (3/3)'});
+        showToast('Weak spot cleared: '+mvLbl);
+      }
+    }
+  }
+  S.pos=makeMove(S.pos,m); S.last=m; S.ply++; S.selSq=-1;
+  if(S.mode!=='learn') S.hint=0;
+  if(!quiet) beep('move');
+  step();
+}
+function jumpToPly(targetPly){
+  exitSandbox(true); S.altBranch=null;
+  S.token++;
+  targetPly=Math.max(0,Math.min(S.line.moves.length,targetPly));
+  S.pos=startPos(); S.last=null; S.ply=0; S.selSq=-1;
+  for(let k=0;k<targetPly;k++){
+    const m=S.line.moves[k]; S.pos=makeMove(S.pos,m); S.last=m; S.ply++;
+  }
+  if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line)){
+    const r=ST[S.line.id];
+    if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
+  }
+  S.done=S.ply>=S.line.moves.length;
+  S.hint=(S.mode==='learn'&&!S.done)?2:0;
+  if(S.done) S.planRevealed=true;
+  setMsg(S.done?'End of line — review the middlegame blueprint below.':('Move '+S.ply+'/'+S.line.moves.length+(S.ply<S.line.sans.length?' · Next: '+S.line.sans[S.ply]:'')),'');
+  render();
+}
+function getUserTurnPlies(line){
+  if(!line || !line.moves) return [];
+  const want = line.side==='w' ? 0 : 1, out = [];
+  for(let k=want; k<line.moves.length; k+=2) out.push(k);
+  return out;
+}
+function finish(){
+  if(S.done && S.graded) return;
+  S.done=true;
+  const linePause = (S.linePausedMs || 0) + (S.lineHiddenAt ? Math.max(0, Date.now() - S.lineHiddenAt) : 0);
+  const elapsedSec = Math.max(1, Math.round((Date.now() - (S.lineT0 || Date.now()) - linePause) / 1000));
+  const userPlies = getUserTurnPlies(S.line);
+  const testedPlies = userPlies.filter(p => p >= S.autoTo);
+  const totalUser = testedPlies.length || userPlies.length;
+  const missedSet = S.plyMissed || new Set();
+  const cleanCnt = Math.max(0, totalUser - [...missedSet].filter(p => p >= S.autoTo).length);
+
+  if(S.spotDrill && S.spotCur){
+    S.graded=true;
+    const ok = missedSet.size===0 && !S.usedHint;
+    if(ok){
+      S.spotCleared++;
+      const pe = POS_ERR[S.spotCur.key];
+      const st = posErrStatus(pe, Date.now());
+      beep('ok'); haptic(18);
+      if(st && st.tier==='fixed') setMsg('Spot fixed (3/3). Next…','ok');
+      else setMsg('Clean · streak '+(pe?pe.streak:1)+'/3','ok');
+    } else {
+      S.spotQueue.splice(Math.min(3, S.spotQueue.length), 0, S.spotCur);
+      setMsg('Missed — re-queued 3 spots ahead.','bad');
+    }
+    render();
+    if(ok){
+      const tk=S.token;
+      setTimeout(()=>{ if(tk===S.token && S.spotDrill && S.done) startLine(true); }, 650);
+    }
+    return;
+  }
+  if(S.mode==='blitz'){
+    if(S.blitz.active && !S.blitz.over){
+      if(!S.blitz.lineMistake){
+        S.blitz.score++; S.blitz.streak++;
+        if(S.blitz.streak>S.blitz.maxStreak) S.blitz.maxStreak=S.blitz.streak;
+        const bonus = S.blitz.dur>0 ? (S.blitz.streak>=3 ? 6 : 5) : 0;
+        if(bonus) S.blitz.timeLeft+=bonus;
+        beep('ok');
+        setMsg('+1'+(bonus?' (+'+bonus+'s)':'')+' · Next','ok');
+      } else {
+        setMsg('Line cleared — next','');
+      }
+      render();
+      const tk=S.token;
+      setTimeout(()=>{ if(tk===S.token && S.blitz.active && !S.blitz.over){ S.line=pickBlitzLine(); startLine(false); } }, 420);
+    }
+    return;
+  }
+  let shouldAutoNext = false;
+  S.planRevealed = (S.mode==='learn' || !S.recallMode);
+  if(S.mode==='drill' && !S.graded && S.intro){
+    S.graded=true; S.runsSinceRetry++;
+    const cfg = ankiCfg(), now = Date.now();
+    const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,S:0,D:5.0,ease:2.5,due:0,lastRev:0,lapses:0,s:0,state:'new',step:0,leech:0});
+    bumpNewToday(S.line.id); r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); delete r.dDay; delete r.dDayBump; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
+    if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+    S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
+    beep('ok'); haptic(20);
+    S.planRevealed=true;
+    S.lastFinish={mode:'intro', line:S.line, elapsedSec, cleanCnt:totalUser, totalUser, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto};
+    setMsg('Moves seen — warm-up soon, then a '+cfg.learnSteps[0]+'m full lock-in check.','ok');
+  } else if(S.mode==='drill' && !S.graded && S.extIntro){
+    S.graded=true; S.runsSinceRetry++;
+    const cfg = ankiCfg(), now = Date.now();
+    const r = ST[S.line.id];
+    if(r){
+      delete r.extFromPly;
+      if(r.state === 'review') r.extPending = 1;
+      else delete r.extPending;
+      r.warmupPending = 1;
+      r.learnTs = now; r.modTs = now;
+      r.due = now + cfg.learnSteps[0] * MIN;
+      save();
+    }
+    if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+    S.spotOnly.delete(S.line.id);
+    S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
+    beep('ok'); haptic(20);
+    S.planRevealed=true;
+    S.lastFinish={mode:'extIntro', line:S.line, elapsedSec, cleanCnt:totalUser, totalUser, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto};
+    setMsg('New tail moves seen — warm-up soon, then a '+cfg.learnSteps[0]+'m check (FSRS schedule kept).','ok');
+  } else if(S.mode==='drill' && !S.graded){
+    S.graded=true;
+    const slowestMove = (S.moveTimes||[]).filter(t=>!t.afk && t.ply>=S.autoTo).sort((a,b)=>b.sec-a.sec)[0] || null;
+    let toastMsg = '';
+    if(S.ungradedReplay){
+      const ok = missedSet.size === 0 && !S.usedHint;
+      if(ok){
+        beep('ok'); haptic(18);
+        S.planCollapsed = true; shouldAutoNext = true;
+        setMsg('Practice replay clean — FSRS grade from initial attempt kept.', 'ok');
+      } else {
+        setMsg('Practice replay finished (' + missedSet.size + ' slip' + (missedSet.size===1?'':'s') + ') — initial FSRS grade kept.', 'info');
+      }
+      S.lastFinish = {
+        mode:'practice', ok, line:S.line, elapsedSec, cleanCnt, totalUser,
+        slowestMove, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto
+      };
+    } else {
+    S.runsSinceRetry++;
+    S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
+    if(S.spotOnly.has(S.line.id) && S.isFromRetry){
+      S.spotOnly.delete(S.line.id);
+      if(missedSet.size===0 && !S.usedHint){
+        delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
+        beep('ok'); haptic(18);
+        S.planCollapsed = true; shouldAutoNext = true;
+        setMsg('Slip reinforced — schedule kept.','ok');
+        S.lastFinish={mode:'reinforce', ok:true, line:S.line, elapsedSec, cleanCnt, totalUser, slowestMove, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto};
+      } else {
+        const rem = (S.retryLeft[S.line.id] || 0) - 1;
+        if(rem > 0){
+          const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
+          if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
+          S.retryLeft[S.line.id]=rem;
+          if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+          S.spotOnly.add(S.line.id);
+          setMsg('Still shaky — queued one more slip retry.','bad');
+        } else {
+          delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
+          setMsg('Still shaky — will re-check on your next due pass.','bad');
+        }
+        S.lastFinish={mode:'reinforce', ok:false, line:S.line, elapsedSec, cleanCnt, totalUser, slowestMove, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto};
+      }
+    } else {
+      const mp = missedSet.size;
+      const cfg = ankiCfg();
+      const gr = evaluateDrillGrade(S.line, missedSet, S.plyHinted, slowestMove, recOf(S.line), cfg, {
+        attemptedCount: Math.max(4, testedPlies.length),
+        plyFailCnt: S.plyFailCnt,
+        plyHintLevel: S.plyHintLevel
+      });
+      const q = gr.q;
+      const fullTouched = new Set([...missedSet, ...(S.plyHinted || [])]);
+      const testedDenom = testedPlies.length || userPlies.length || 1;
+      const testedClean = Math.max(0, testedDenom - [...fullTouched].filter(p => p >= S.autoTo && userPlies.includes(p)).length);
+      const acc = testedClean / testedDenom;
+      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc});
+      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : ''));
+      const revlogIdx = pushRevlog({
+        ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
+        st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5,
+        sec:elapsedSec, maxSec:slowestMove?slowestMove.sec:0, mp,
+        ...(gr.maxFail >= 2 ? {gf: gr.maxFail} : {}),
+        ...(revFlag ? {flag:revFlag} : {})
+      });
+      const missed=[...missedSet];
+      S.lastFinish={
+        mode:'drill', line:S.line, before:r.before, res:r, elapsedSec, cleanCnt, totalUser, q,
+        gradeReason:gr.reason, gradeZone:gr.zone, isHesitation:gr.isHesitation, slowestMove, revlogIdx,
+        firstSlipPly:(gr.primaryPly>=0?gr.primaryPly:(missed.length?Math.min(...missed):-1)),
+        lastWrong:S.lastWrong||S.firstWrong||null,
+        highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto, overridden:null
+      };
+      maybeResetSession(Date.now());
+      const countsForSession = !r.warmup && !r.retryCleared && !r.sameDayRepeat;
+      if(countsForSession) S.sessionStats.done++;
+      renderStudyTime();
+      const nextWhen = fmtDueOffset(r.due, Date.now(), r.state);
+      const nextPhrase = nextWhen === 'tomorrow' ? 'tomorrow' : ('in ' + nextWhen);
+      if(q==='good'){
+        beep('ok'); haptic(20);
+        S.retryQ = S.retryQ.filter(id=>id!==S.line.id);
+        delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
+        const isMatureClean = !r.warmup && !r.retryCleared && (r.early || (r.state==='review' && (r.reps||0)>=3));
+        S.planCollapsed = isMatureClean;
+        shouldAutoNext = isMatureClean && !r.leechHit;
+        if(r.warmup) setMsg((r.state==='review' && !r.extPending) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
+        else if(r.retryCleared) setMsg('Retry cleared — '+cfg.learnSteps[0]+'m full pass next to graduate.','ok');
+        else if(r.sameDayRepeat) setMsg('Clean (same-day practice — schedule kept at '+fmtInterval(r.ivl)+')','ok');
+        else if(r.early) setMsg('Clean (early — next review '+nextPhrase+')','ok');
+        else setMsg('Clean — next review '+nextPhrase,'ok');
+        if(r.before.state !== 'review' && r.state === 'review'){
+          S.sessionStats.lockedIn++;
+          toastMsg = 'Locked in: '+S.line.n+' → '+nextWhen;
+        }
+      } else if(gr.isHesitation){
+        beep('ok'); haptic(14);
+        S.retryQ = S.retryQ.filter(id=>id!==S.line.id);
+        delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
+        S.planCollapsed = true;
+        shouldAutoNext = false;
+        if(r.sameDayRepeat) setMsg(gr.reason+' (same-day practice — schedule kept)','info');
+        else setMsg(gr.reason+' — next review '+nextPhrase,'info');
+      } else {
+        if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+        const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
+        if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
+        S.spotOnly.add(S.line.id);
+        S.retryLeft[S.line.id] = 1;
+        const back=fmtInterval(Math.max(0,(r.due-Date.now())/DAY));
+        if(r.tailGrad){
+          S.sessionStats.lockedIn++;
+          toastMsg = 'Provisional check (tail retry): '+S.line.n+' → '+nextWhen;
+          setMsg((gr.reason || 'Late tail slip')+' — provisional '+nextWhen+' check + tail retry queued','info');
+        } else if(r.provGrad){
+          S.sessionStats.lockedIn++;
+          toastMsg = 'Provisional check (slip retry): '+S.line.n+' → '+nextWhen;
+          setMsg((gr.reason || '2nd minor slip')+' — provisional '+nextWhen+' check + slip retry queued','info');
+        } else if(r.partialConfirm){
+          setMsg((gr.reason || 'Minor slip')+' — FSRS kept ('+fmtInterval(r.ivl)+'), 1d confirm + slip retry queued','info');
+        } else if(q==='partial' && r.early){
+          setMsg((gr.reason || 'Minor slip')+' — early practice (FSRS kept) + slip retry queued','info');
+        } else if(q==='partial'){
+          setMsg((gr.reason || (mp?'One slip':'Hint used'))+' — retry queued (next '+back+')','bad');
+        } else {
+          setMsg((gr.reason || ('Missed '+mp+' moves'))+' — retry queued (next '+back+')','bad');
+        }
+      }
+      if(!toastMsg && countsForSession && S.sessionStats.done > 0 && S.sessionStats.done % 5 === 0){
+        toastMsg = S.sessionStats.done + ' lines reviewed this session';
+      }
+      if(!S.spotDrill) noteLineTime(elapsedSec);
+    }
+    const hitGoal = checkDailyGoal();
+    if(hitGoal && !S.sessionStats.goalToasted){
+      S.sessionStats.goalToasted = true;
+      const dp = dailyProgress();
+      toastMsg = 'Daily target complete ('+dp.done+'/'+dp.target+')';
+    }
+    if(toastMsg) showToast(toastMsg);
+    }
+  } else if(S.mode==='learn'){
+    if(isNew(S.line)){
+      const now = Date.now(), cfg = ankiCfg();
+      const lr = ST[S.line.id] || (ST[S.line.id] = {reps:0, ivl:0, S:0, D:5.0, ease:2.5, due:0, lastRev:0, lapses:0, s:0, state:'new', step:0, leech:0});
+      bumpNewToday(S.line.id);
+      lr.seen = 1; lr.state = 'learning'; lr.step = 0; lr.reps = 1;
+      lr.D = fsrsInitD(3); delete lr.dDay; delete lr.dDayBump; delete lr.hardRun; lr.partialRun = 0; lr.ease = mirrorEaseFromD(lr.D);
+      lr.m13 = 1; lr.m15 = 1; lr.m16 = 1; lr.m17 = 1; lr.m18 = 1; lr.m23 = 1;
+      lr.warmupPending = 1; lr.learnTs = now; lr.modTs = now; lr.ivl = cfg.learnSteps[0] / 1440; lr.due = now + cfg.learnSteps[0] * MIN;
+      save();
+    }
+    S.lastFinish={mode:'learn', line:S.line, elapsedSec, totalUser};
+    setMsg('Lesson complete — review the plan or drill it.','ok');
+  }
+  if(S.mode==='drill'){
+    cancelAutoNext();
+    if(S.autoNext && !S.intro && !S.extIntro && shouldAutoNext){
+      const tk = S.token;
+      S.autoNextTimer = setTimeout(()=>{
+        S.autoNextTimer = 0;
+        if(tk===S.token && !S.sandbox && S.mode==='drill' && S.done && !(S.lastFinish && S.lastFinish.overridden)) advanceNextLine();
+      }, 1600);
+    }
+  }
+  buildTabs(); buildSel(); render();
+}
+
+// Transposition-aware move lookup via ACTIVE_POS_INDEX
+function altLine(m){
+  const pk = posKey(S.pos);
+  const arr = ACTIVE_POS_INDEX[S.line.side].get(pk) || [];
+  const entry = arr.find(e => e.move.from===m.from && e.move.to===m.to && (e.move.promo||'')===(m.promo||''));
+  if(!entry) return null;
+  const globalMix = TABS[S.tab] && (TABS[S.tab].isDueTab || S.tab===TABS.length-1);
+  const cands = entry.lines.filter(x => x.l !== S.line && tierOf(x.l)!=='off' && x.nextPly <= x.l.moves.length);
+  if(!cands.length) return null;
+  let pick = null;
+  if(!globalMix){
+    pick = cands.find(x => x.l.gid===S.line.gid && passF(x.l) && tierOf(x.l)==='core')
+      || cands.find(x => x.l.gid===S.line.gid && passF(x.l))
+      || cands.find(x => x.l.gid===S.line.gid);
+  } else {
+    pick = cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core' && passF(x.l))
+      || cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core')
+      || cands.find(x => isActiveLine(x.l));
+  }
+  if(!pick) return null;
+  const transposed = (pick.nextPly - 1 !== S.ply);
+  return { line: pick.l, nextPly: pick.nextPly, move: pick.l.moves[pick.nextPly - 1], transposed };
+}
+
+function recordMoveThinkTime(ply){
+  if(S.mode !== 'drill' || S.intro || S.extIntro || S.spotDrill) return;
+  if(!S.moveT0 || !S.plyTimeRecorded || S.plyTimeRecorded.has(ply)) return;
+  const now = Date.now();
+  const extraPaused = S.moveHiddenAt ? (now - S.moveHiddenAt) : 0;
+  const rawSec = Math.max(0.1, (now - S.moveT0 - (S.movePausedMs || 0) - extraPaused) / 1000);
+  const afk = rawSec > 25;
+  const sec = Math.round(Math.min(25, rawSec) * 10) / 10;
+  S.moveTimes = S.moveTimes || [];
+  const prev = S.moveTimes.find(t => t.ply === ply);
+  if(prev){
+    if(!afk && (prev.afk || sec > prev.sec)){ prev.sec = sec; prev.afk = false; }
+  } else {
+    S.moveTimes.push({ ply, san: (S.line && S.line.sans && S.line.sans[ply]) || '', sec, afk });
+  }
+  S.plyTimeRecorded.add(ply);
+}
+function promptPromotionChoice(side, onPick){
+  const old=document.getElementById('promoModal');
+  if(old) old.remove();
+  const wrap=document.createElement('div');
+  wrap.id='promoModal';
+  wrap.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center';
+  const box=document.createElement('div');
+  box.style.cssText='background:#22262e;border:1px solid #444c56;border-radius:12px;padding:10px 14px;display:flex;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,.5)';
+  ['Q','N','R','B'].forEach(code=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.textContent=GLYPH[code];
+    b.className=side==='w'?'pw':'pb';
+    b.style.cssText='font-size:32px;width:52px;height:52px;border-radius:10px;border:1px solid #3a424d;background:#16181c;cursor:pointer';
+    b.onclick=()=>{ wrap.remove(); onPick(code); };
+    box.appendChild(b);
+  });
+  wrap.onclick=e=>{ if(e.target===wrap) wrap.remove(); };
+  wrap.appendChild(box);
+  document.body.appendChild(wrap);
+}
+
+function attemptMove(fromSq, toSq, chosenPromo){
+  if(S.sandbox){
+    if(isSparEngineTurn()) return;
+    const cur=sbCurrentPos();
+    if(!chosenPromo && typeof needsPromoChoice==='function' && needsPromoChoice(cur, fromSq, toSq)){
+      promptPromotionChoice(cur.turn, pr=>attemptMove(fromSq, toSq, pr));
+      return;
+    }
+    const m=userMove(cur, fromSq, toSq, chosenPromo);
+    if(!m){
+      S.flash=toSq; S.sbSelSq=-1; beep('bad'); render();
+      const tk=S.token; setTimeout(()=>{ if(tk===S.token){S.flash=-1;render();} },260);
+      return;
+    }
+    sbPlayMove(m);
+    return;
+  }
+  if(!userTurn()) return;
+  if(!chosenPromo && typeof needsPromoChoice==='function' && needsPromoChoice(S.pos, fromSq, toSq)){
+    if((S.mode==='learn' || S.intro || S.extIntro) && S.line && S.line.moves[S.ply] && S.line.moves[S.ply].from===fromSq && S.line.moves[S.ply].to===toSq){
+      chosenPromo = S.line.moves[S.ply].promo || 'Q';
+    } else {
+      promptPromotionChoice(S.pos.turn, pr=>attemptMove(fromSq, toSq, pr));
+      return;
+    }
+  }
+  const m=userMove(S.pos, fromSq, toSq, chosenPromo);
+  if(!m){
+    S.flash=toSq; S.selSq=-1; beep('bad'); render();
+    const tk=S.token; setTimeout(()=>{ if(tk===S.token){S.flash=-1;render();} },260);
+    return;
+  }
+  const hadPlyTimeBeforeAttempt = S.plyTimeRecorded ? S.plyTimeRecorded.has(S.ply) : false;
+  const prevThinkLenBeforeAttempt = S.moveTimes ? S.moveTimes.length : 0;
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  if(typeof recordMoveThinkTime==='function') recordMoveThinkTime(S.ply);
+  const exp=S.line.moves[S.ply];
+  if(m.from===exp.from&&m.to===exp.to&&(m.promo||'Q')===(exp.promo||'Q')){ S.altBranch=null; S.lastWrong=null; setMsg('✅ '+S.line.sans[S.ply],'ok'); play(exp, true); }
+  else {
+    const alt = !S.spotDrill ? altLine(m) : null;
+    if(alt){
+      const tagTr = alt.transposed ? ' (transposed → "' : ' (branch → "';
+      if(S.mode==='drill' && S.hideName && !S.done && !alt.transposed && !S.intro && !S.extIntro){
+        S.altBranch=null;
+        setMsg('↔ Valid rep move ('+moveToSAN(S.pos, m)+'), now find the alternative in this target line!','info');
+        S.selSq=-1; render();
+        return;
+      }
+      const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
+        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && (!S.hideName || alt.transposed) && !isNew(alt.line) && isDue(alt.line, Date.now()));
+      if(canAutoSwitch){
+        S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
+        if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); }
+        else if(S.mode==='drill'){
+          S.isFromRetry=false;
+          S.autoTo = alt.transposed ? 0 : Math.min(S.autoTo, alt.nextPly-1);
+          if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); }
+          else {
+            S.plyMissed=new Set([...S.plyMissed].filter(p=>p<alt.nextPly-1));
+            S.plyHinted=new Set([...S.plyHinted].filter(p=>p<alt.nextPly-1));
+            const nf = {}, nh = {};
+            Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < alt.nextPly-1) nf[k] = S.plyFailCnt[k]; });
+            Object.keys(S.plyHintLevel||{}).forEach(k=>{ if(+k < alt.nextPly-1) nh[k] = S.plyHintLevel[k]; });
+            S.plyFailCnt = nf; S.plyHintLevel = nh;
+          }
+        }
+        S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
+        S.lastWrong=null;
+        setMsg('✅ '+alt.line.sans[S.ply]+tagTr+alt.line.n+'")','ok');
+        play(alt.move, true);
+      } else {
+        S.altBranch=alt;
+        setMsg('Also in your rep ("'+alt.line.n+'") — this drill wants '+S.line.sans[S.ply],'info');
+        S.selSq=-1; render();
+      }
+      return;
+    }
+    if(S.mode==='drill' && (S.intro || S.extIntro)){
+      S.flash=toSq; S.selSq=-1; beep('bad');
+      setMsg('🆕 Play the shown move: '+S.line.sans[S.ply],'info'); render();
+      const tk0=S.token; setTimeout(()=>{ if(tk0!==S.token) return; S.flash=-1; render(); },450);
+      return;
+    }
+    const badSan = moveToSAN(S.pos, m);
+    const pkErr = (S.line && S.line.keys && S.line.keys[S.ply]) || posKey(S.pos);
+    S.plyFailCnt = S.plyFailCnt || {};
+    const prevFailCnt = S.plyFailCnt[S.ply] || 0;
+    const curFailCnt = prevFailCnt + 1;
+    S.plyFailCnt[S.ply] = curFailCnt;
+
+    const canOfferMisclick = S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill &&
+      !S.misclickUsed && prevFailCnt === 0 && S.hint === 0 &&
+      !(S.plyHinted && S.plyHinted.has(S.ply)) && !(S.plyMissed && S.plyMissed.has(S.ply));
+
+    if(canOfferMisclick && S.line){
+      const curSt = ST[S.line.id];
+      S.misclickSnap = {
+        lineId: S.line.id,
+        ply: S.ply,
+        pk: pkErr,
+        expiresAt: Date.now() + 4500,
+        prevMistakes: S.mistakes,
+        hadPlyMissed: !!(S.plyMissed && S.plyMissed.has(S.ply)),
+        prevFailCnt,
+        prevHint: S.hint,
+        prevFirstWrong: S.firstWrong,
+        prevLastWrong: S.lastWrong,
+        hadPlyTime: hadPlyTimeBeforeAttempt,
+        prevThinkLen: prevThinkLenBeforeAttempt,
+        prevStExisted: !!curSt,
+        prevPm: (curSt && curSt.pm && Object.prototype.hasOwnProperty.call(curSt.pm, S.ply)) ? curSt.pm[S.ply] : undefined,
+        prevPosErr: POS_ERR[pkErr] ? JSON.parse(JSON.stringify(POS_ERR[pkErr])) : undefined,
+        prevPosM: POS_M[pkErr] ? JSON.parse(JSON.stringify(POS_M[pkErr])) : undefined
+      };
+      S.misclickTimer = setTimeout(()=>{
+        S.misclickTimer = 0;
+        S.misclickSnap = null;
+        render();
+      }, 4500);
+    }
+
+    let repeatCnt = 0, prevLast = 0;
+    S.mistakes++; S.altBranch=null;
+    if(S.plyMissed) S.plyMissed.add(S.ply);
+    if(S.mode==='drill' && !S.intro && !S.extIntro){
+      const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
+      S.lastWrong = wrongObj;
+      if(!S.firstWrong) S.firstWrong = wrongObj;
+    }
+    if((S.mode==='drill'||S.mode==='blitz')&&S.line){
+      if(S.mode==='drill' || ST[S.line.id]){
+        snapshotRunUndo('pm', S.ply);
+        const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0});
+        r.pm=r.pm||{}; r.pm[S.ply]=(r.pm[S.ply]||0)+1;
+        save();
+      }
+      snapshotRunUndo('posErr', pkErr);
+      snapshotRunUndo('posM', pkErr);
+      const pe = POS_ERR[pkErr] || (POS_ERR[pkErr] = {streak:0, lastOk:0, moves:{}});
+      pe.streak = 0;
+      const pmE = POS_M[pkErr] || (POS_M[pkErr] = {ok:0,last:0,bad:0,S:0});
+      pmE.ok = 0; pmE.S = 0.5; pmE.bad = Date.now(); pmE.last = Date.now(); savePosM();
+      const mv = pe.moves[badSan] || (pe.moves[badSan] = {cnt:0, last:0, first:Date.now()});
+      prevLast = mv.last || 0;
+      mv.cnt = (mv.cnt || 0) + 1;
+      mv.last = Date.now();
+      if(!mv.first) mv.first = mv.last;
+      repeatCnt = mv.cnt;
+      savePosErr();
+    }
+    S.flash=toSq; S.selSq=-1; beep('bad');
+    if(S.mode==='blitz'){
+      if(S.blitz.dur!==-1) S.blitz.lives--;
+      S.blitz.streak=0; S.blitz.lineMistake=true;
+      if(!S.blitz.missed.some(x=>x.id===S.line.id)) S.blitz.missed.push(S.line);
+      S.hint=2;
+      if(S.blitz.dur!==-1 && S.blitz.lives<=0){ render(); endBlitzRun('💔 Out of lives!'); return; }
+      setMsg('❌ '+badSan+' is wrong!'+(S.blitz.dur===-1?'':' -1 ❤️')+' (correct: '+S.line.sans[S.ply]+')','bad');
+    } else {
+      if(S.mode==='drill'){
+        if(curFailCnt >= 2 || S.hint > 0){
+          S.hint = Math.min(2, Math.max(S.hint + 1, curFailCnt - 1));
+          S.plyHintLevel = S.plyHintLevel || {};
+          if(S.hint > (S.plyHintLevel[S.ply] || 0)) S.plyHintLevel[S.ply] = S.hint;
+        }
+      }
+      const when = prevLast ? (', last: '+fmtRelDate(prevLast)) : '';
+      const repNote = repeatCnt>=2 ? (' ('+repeatCnt+'× here'+when+')') : '';
+      const undoNote = canOfferMisclick ? ' (fat-finger? tap ↶ Misclick)' : '';
+      setMsg('❌ '+badSan+' is not the rep move'+repNote+'. Try again'+(S.hint===1?' (green square = piece)':S.hint===2?' (move shown)':undoNote),'bad');
+    }
+    render(); const tk=S.token;
+    setTimeout(()=>{ if(tk!==S.token) return; S.flash=-1; render(); },450);
+  }
+}
+
+const isTreeOpen = () => !!($('treePanel') && $('treePanel').style.display !== 'none' && S.treePreviewPos);
+function onTap(i){
+  if(isTreeOpen()) return;
+  if(S.sandbox){
+    if(isSparEngineTurn()) return;
+    const cur=sbCurrentPos(), p=cur.b[i], own=p&&colorOf(p)===cur.turn;
+    if(S.sbSelSq<0){ if(own){S.sbSelSq=i;render();} return; }
+    if(i===S.sbSelSq){ S.sbSelSq=-1; render(); return; }
+    if(own){ S.sbSelSq=i; render(); return; }
+    attemptMove(S.sbSelSq, i);
+    return;
+  }
+  if(!userTurn()) return;
+  const p=S.pos.b[i], own=p&&colorOf(p)===S.line.side;
+  if(S.selSq<0){ if(own){S.selSq=i;render();} return; }
+  if(i===S.selSq){S.selSq=-1;render();return;}
+  if(own){S.selSq=i;render();return;}
+  attemptMove(S.selSq, i);
+}
+
+// ======================= DRAG-AND-DROP (TOUCH + MOUSE) =======================
+let DRAG = null;
+function squareAtPoint(x, y){
+  const rect = $('board').getBoundingClientRect();
+  if(x<rect.left || x>rect.right || y<rect.top || y>rect.bottom) return -1;
+  const c = Math.max(0, Math.min(7, Math.floor(((x - rect.left) / rect.width) * 8)));
+  const rr = Math.max(0, Math.min(7, Math.floor(((y - rect.top) / rect.height) * 8)));
+  const flip = (S.line && S.line.side === 'b') !== S.flipped;
+  const r = flip ? rr : 7 - rr;
+  const f = flip ? 7 - c : c;
+  return r * 8 + f;
+}
+function cleanupDrag(){
+  if(!DRAG) return;
+  if(DRAG.ghost) DRAG.ghost.remove();
+  if(DRAG.srcPcEl) DRAG.srcPcEl.classList.remove('dragging');
+  if(DRAG.overEl) DRAG.overEl.classList.remove('drop-over');
+  DRAG = null;
+}
+
+

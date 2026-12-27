@@ -1,0 +1,6 @@
+# Keep git archive source zips strictly limited to Android app sources
+.gitignore export-ignore
+.gitattributes export-ignore
+SPEC.md export-ignore
+tests export-ignore
+scripts export-ignore

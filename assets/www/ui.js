@@ -1,0 +1,2327 @@
+// ======================= OPENING REPS v32 — RENDERING, PANELS, EVENTS & BOOT =======================
+// ======================= SVG PLAN ARROWS =======================
+function sqCenter(sqName, flip){
+  const i=sqi(sqName), r=i>>3, f=i&7;
+  const col = flip ? 7-f : f;
+  const row = flip ? r : 7-r;
+  return {x: col*100 + 50, y: row*100 + 50};
+}
+function renderPlanArrows(flip){
+  const svg=$('planSvg');
+  const show = !S.sandbox && S.mode!=='blitz' && S.line && S.line.p && S.showArrows && S.done && (S.planRevealed || S.mode==='learn');
+  if(!show){ svg.innerHTML=''; return; }
+  const defs = `<defs>
+    <marker id="ah-g" markerWidth="4" markerHeight="4" refX="2.5" refY="2" orient="auto"><path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="rgba(47,191,113,0.92)"/></marker>
+    <marker id="ah-b" markerWidth="4" markerHeight="4" refX="2.5" refY="2" orient="auto"><path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="rgba(77,163,255,0.92)"/></marker>
+    <marker id="ah-r" markerWidth="4" markerHeight="4" refX="2.5" refY="2" orient="auto"><path d="M0,0.4 L3.5,2 L0,3.6 Z" fill="rgba(255,107,107,0.92)"/></marker>
+  </defs>`;
+  let shapes = defs;
+  (S.line.p.a||[]).forEach(tok=>{
+    const [kind, spec] = tok.split(':');
+    if(!spec) return;
+    if(kind==='r' && !spec.includes('-')){
+      if(!/^[a-h][1-8]$/.test(spec)) return;
+      const c = sqCenter(spec, flip);
+      shapes += `<circle cx="${c.x}" cy="${c.y}" r="40" fill="rgba(255,107,107,0.16)" stroke="rgba(255,107,107,0.92)" stroke-width="6" stroke-dasharray="12 6"/>`;
+    } else {
+      const [s1, s2] = spec.split('-');
+      if(!s1||!s2||!/^[a-h][1-8]$/.test(s1)||!/^[a-h][1-8]$/.test(s2)) return;
+      const a = sqCenter(s1, flip), b = sqCenter(s2, flip);
+      const dx=b.x-a.x, dy=b.y-a.y, len=Math.hypot(dx,dy)||1;
+      const sx = a.x + (dx/len)*16, sy = a.y + (dy/len)*16;
+      const ex = b.x - (dx/len)*22, ey = b.y - (dy/len)*22;
+      const col = kind==='g' ? 'rgba(47,191,113,0.88)' : (kind==='r' ? 'rgba(255,107,107,0.88)' : 'rgba(77,163,255,0.88)');
+      const mk = kind==='g' ? 'url(#ah-g)' : (kind==='r' ? 'url(#ah-r)' : 'url(#ah-b)');
+      shapes += `<line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="13" stroke-linecap="round" marker-end="${mk}"/>`;
+    }
+  });
+  svg.innerHTML = shapes;
+}
+
+// ======================= BOOK EXPLORER =======================
+function renderBookExplorer(){
+  const box=$('bookBar');
+  const show = S.line && (S.sandbox || S.mode==='learn' || S.done || S.graded) && S.mode!=='blitz';
+  if(!show){ box.style.display='none'; return; }
+  const curPos = S.sandbox ? sbCurrentPos() : S.pos;
+  const pk = posKey(curPos);
+  const side = S.line.side;
+  const entries = (ACTIVE_POS_INDEX[side].get(pk) || []).slice();
+  if(!entries.length){
+    box.style.display = S.sandbox ? 'block' : 'none';
+    if(S.sandbox) box.innerHTML='<div class="book-hd"><span>🌳 Book Explorer</span><span>Out of book (free play)</span></div>';
+    return;
+  }
+  const curGid = S.line.gid;
+  entries.sort((a,b)=>{
+    const aTab = a.lines.filter(x=>x.l.gid===curGid).length;
+    const bTab = b.lines.filter(x=>x.l.gid===curGid).length;
+    return (bTab>0)-(aTab>0) || b.lines.length - a.lines.length;
+  });
+  const who = curPos.turn===side ? 'Your rep replies' : 'Prepared opponent branches';
+  box.style.display='block';
+  box.innerHTML = `<div class="book-hd"><span>🌳 Book Explorer · ${who}</span><span>${entries.length} move${entries.length>1?'s':''}</span></div>` +
+    '<div class="book-pills">' + entries.map((e,idx)=>{
+      const inTab = e.lines.some(x=>x.l.gid===curGid);
+      const isNext = !S.sandbox && S.ply<S.line.moves.length && S.line.moves[S.ply].from===e.move.from && S.line.moves[S.ply].to===e.move.to;
+      return `<button class="bpill${isNext?' same':''}" data-bi="${idx}" title="${escHtml(e.lines.slice(0,4).map(x=>x.l.group+': '+x.l.n).join('\n'))}">${escHtml(e.san)}<span class="cnt">(${e.lines.length}${inTab?'':'↗'})</span></button>`;
+    }).join('') + '</div>';
+  box.querySelectorAll('.bpill').forEach(btn=>{
+    btn.onclick=()=>{
+      const e = entries[+btn.dataset.bi];
+      if(S.sandbox){ if(isSparEngineTurn()) return; sbPlayMove(e.move); return; }
+      let pick = e.lines.find(x=>x.l===S.line && x.nextPly===S.ply+1)
+        || e.lines.find(x=>x.l.gid===curGid)
+        || e.lines[0];
+      if(pick.l !== S.line){
+        openLineInLearn(pick.l, pick.nextPly);
+        return;
+      }
+      jumpToPly(pick.nextPly);
+    };
+  });
+}
+
+// ======================= RENDER =======================
+const BOARD_DOM = [];
+function renderBoardInPlace(dispPos, dispLast, dispSel, exp, flip){
+  const boardEl = $('board');
+  if(BOARD_DOM.length !== 64 || boardEl.children.length !== 64){
+    boardEl.innerHTML = '';
+    BOARD_DOM.length = 0;
+    const frag = document.createDocumentFragment();
+    for(let idx = 0; idx < 64; idx++){
+      const sq = document.createElement('div');
+      const rk = (idx & 7) === 0 ? Object.assign(document.createElement('i'), {className:'rk'}) : null;
+      const fl = (idx >> 3) === 7 ? Object.assign(document.createElement('i'), {className:'fl'}) : null;
+      if(rk) sq.appendChild(rk);
+      if(fl) sq.appendChild(fl);
+      frag.appendChild(sq);
+      BOARD_DOM.push({sq, pc:null, rk, fl, i:-1, cls:'', glyph:'', pCls:''});
+    }
+    boardEl.appendChild(frag);
+  }
+  const dragFrom = (DRAG && DRAG.dragging) ? DRAG.fromSq : -1;
+  for(let rr = 0; rr < 8; rr++){
+    const r = flip ? rr : 7 - rr;
+    for(let c = 0; c < 8; c++){
+      const f = flip ? 7 - c : c, i = r * 8 + f;
+      const cell = BOARD_DOM[rr * 8 + c];
+      let cls = 'sq ' + ((r + f) % 2 === 0 ? 'dk' : 'lt');
+      if(dispLast && (dispLast.from === i || dispLast.to === i)) cls += ' last';
+      if(dispSel === i) cls += ' sel';
+      if(exp && S.hint >= 1 && exp.from === i) cls += ' hint';
+      if(exp && S.hint >= 2 && exp.to === i) cls += ' hint2';
+      if(S.flash === i) cls += ' bad';
+      if(DRAG && DRAG.overSq === i && i !== DRAG.fromSq) cls += ' drop-over';
+
+      if(cell.i !== i){ cell.sq.dataset.i = String(i); cell.i = i; }
+      if(cell.cls !== cls){ cell.sq.className = cls; cell.cls = cls; }
+      if(DRAG && DRAG.overSq === i) DRAG.overEl = cell.sq;
+
+      const p = dispPos.b[i];
+      if(!p){
+        if(cell.pc){ cell.pc.remove(); cell.pc = null; cell.glyph = ''; cell.pCls = ''; }
+      } else {
+        const glyph = GLYPH[p.toUpperCase()];
+        const pCls = 'pc ' + (isW(p) ? 'pw' : 'pb') + (dragFrom === i ? ' dragging' : '');
+        if(!cell.pc){
+          cell.pc = document.createElement('span');
+          cell.sq.insertBefore(cell.pc, cell.sq.firstChild);
+        }
+        if(dragFrom === i && DRAG) DRAG.srcPcEl = cell.pc;
+        if(cell.glyph !== glyph){ cell.pc.textContent = glyph; cell.glyph = glyph; }
+        if(cell.pCls !== pCls){ cell.pc.className = pCls; cell.pCls = pCls; }
+      }
+      if(cell.rk) cell.rk.textContent = String(r + 1);
+      if(cell.fl) cell.fl.textContent = FILES[f];
+    }
+  }
+}
+function buildWrongMovesHtml(line, r){
+  if(!line || !line.keys) return '';
+  const now = Date.now();
+  const wantTurn = line.side==='w' ? 0 : 1;
+  const rows = [];
+  for(let ply=wantTurn; ply<line.sans.length; ply+=2){
+    const pe = POS_ERR[line.keys[ply]];
+    const st = posErrStatus(pe, now);
+    if(!st || st.tier === 'fixed') continue;
+    const entries = Object.entries(pe.moves||{}).sort((a,b)=>(b[1].last||0)-(a[1].last||0) || (b[1].cnt||0)-(a[1].cnt||0));
+    if(!entries.length) continue;
+    const mvNum = Math.floor(ply/2)+1 + (ply%2===0?'.':'...');
+    const badList = entries.slice(0,3).map(([san,info])=>{
+      const dt = info.last ? fmtRelDate(info.last) : 'old';
+      return `${escHtml(san)} <b>(${info.cnt}×)</b>`;
+    }).join(', ');
+    const badge = st.tier==='fixed' ? `✓ Fixed (${st.streak}/3)` : st.label;
+    rows.push(`<div class="wm-item ${st.tier}" data-wply="${ply}" title="Tap to review in Learn mode"><span class="wm-cor">${mvNum} ${escHtml(line.sans[ply])}<span class="wm-age ${st.tier}">${escHtml(badge)}</span></span><span class="wm-bad">played ${badList}</span></div>`);
+  }
+  if(!rows.length) return '';
+  return `<div class="wm-box"><div class="wm-hd"><span>⚠️ Position mistakes (across all lines)</span><button id="clearWmBtn" class="wm-clr">Clear</button></div><div class="wm-list">${rows.join('')}</div></div>`;
+}
+function render(){
+  $('muteBtn').textContent = S.muted ? '🔇' : '🔊';
+  if($('flipBtn')) $('flipBtn').classList.toggle('on', S.flipped);
+  const smLbl = S.startMode==='full'?'Full':(S.startMode==='branch'?'Branch':'Smart');
+  if($('startModeBtn')){
+    $('startModeBtn').textContent = 'Start: ' + smLbl;
+    $('startModeBtn').classList.toggle('on', S.startMode!=='full');
+    $('startModeBtn').style.display = (S.mode==='learn'||S.spotDrill) ? 'none' : '';
+  }
+  if($('spotDrillBtn')){
+    $('spotDrillBtn').classList.toggle('spot-on', S.spotDrill);
+    $('spotDrillBtn').textContent = S.spotDrill ? '✕ Exit Spot' : '⚡ Spot Drill';
+    $('spotDrillBtn').style.display = S.mode==='blitz' ? 'none' : '';
+  }
+  if($('sbDiff')) $('sbDiff').value = S.sparDiff || 'club';
+  $('sandboxBtn').classList.toggle('sb-on', S.sandbox);
+  $('sandboxBtn').textContent = S.sandbox ? 'Sandbox: ON' : 'Sandbox';
+
+  $('blitzHud').style.display = S.mode==='blitz' ? 'block' : 'none';
+  if(S.mode==='blitz') updateBlitzHud();
+
+  const treeOpenNow = $('treePanel') && $('treePanel').style.display !== 'none' && S.treePreviewPos;
+  $('sbBar').style.display = (S.sandbox && !treeOpenNow) ? 'flex' : 'none';
+  const dispPos = treeOpenNow ? S.treePreviewPos : (S.sandbox ? sbCurrentPos() : S.pos);
+  const dispLast = treeOpenNow ? S.treePreviewLast : (S.sandbox ? (S.sbPly>0 ? S.sbHist[S.sbPly-1].m : (S.sbBasePly>0 && (S.sbPrefixMoves||(S.line&&S.line.moves)) ? (S.sbPrefixMoves||S.line.moves)[S.sbBasePly-1] : null)) : S.last);
+  const dispSel = treeOpenNow ? -1 : (S.sandbox ? S.sbSelSq : S.selSq);
+  const sbTerm = S.sandbox ? !hasLegalMove(dispPos) : false;
+  if(S.sandbox){
+    const uSide = S.sbSide || (S.line ? S.line.side : 'w');
+    const sparSide = uSide==='w'?'b':'w';
+    const sparWait = S.sbSpar && dispPos.turn===sparSide;
+    if(sbTerm){
+      const termTxt = inCheck(dispPos,dispPos.turn) ? ('Checkmate! '+(dispPos.turn==='w'?'Black':'White')+' wins') : 'Stalemate';
+      $('sbTurn').textContent = (S.sbSpar?'Spar · ':'Sandbox · ')+termTxt;
+    } else {
+      $('sbTurn').textContent = (S.sbSpar?'Spar · ':'Sandbox · ')+(sparWait?'Engine thinking...':((dispPos.turn==='w'?'White':'Black')+' to move'+(inCheck(dispPos,dispPos.turn)?' (Check!)':'')));
+    }
+    if($('sbSparBtn')){ $('sbSparBtn').textContent = S.sbSpar ? 'Spar: ON' : 'Spar: OFF'; $('sbSparBtn').classList.toggle('on', S.sbSpar); }
+    const canUndo = S.sbPly>0 || S.sbBasePly>0;
+    const canRedo = S.sbPly < S.sbHist.length;
+    if($('sbUndoBtn')) $('sbUndoBtn').disabled = !canUndo;
+    $('sbUndoBtn2').disabled = !canUndo;
+    $('sbRedoBtn2').disabled = !canRedo;
+    if($('sbEngBtn')) $('sbEngBtn').textContent = S.sbEngineOn ? 'Engine: ON' : 'Engine: OFF';
+  }
+  if($('sbEngine')){
+    $('sbEngine').style.display = (S.sandbox && S.sbEngineOn) ? 'block' : 'none';
+    if(S.sandbox && !sbTerm && isSandboxEngineNeeded()) runSandboxEngine();
+    else stopSandboxEngine();
+  }
+
+  const flip = treeOpenNow
+    ? ((S.treePreviewSide === 'b') !== S.flipped)
+    : ((S.line&&S.line.side==='b')!==S.flipped);
+  const exp=(!S.sandbox && !treeOpenNow && userTurn()) ? S.line.moves[S.ply] : null;
+  renderBoardInPlace(dispPos, dispLast, dispSel, exp, flip);
+  if(treeOpenNow){ const svg=$('planSvg'); if(svg) svg.innerHTML=''; }
+  else renderPlanArrows(flip);
+  if(!S.line){
+    const tb=TABS[S.tab];
+    $('title').textContent = tb ? (tb.name+' (empty)') : 'No lines';
+    if($('submeta')) $('submeta').textContent='';
+    if($('msg')){ $('msg').className='msg '+(S.msgCls||''); $('msg').textContent=S.msg||''; }
+    if($('moves')) $('moves').innerHTML='<span class="num">No lines in this tab yet</span>';
+    if($('bookBar')) $('bookBar').style.display='none';
+    if($('idea')) $('idea').style.display='none';
+    if($('stats')) $('stats').innerHTML='<span>Due: <b>0</b> · Mastered (≥3d): <b>0/0</b></span><button id="reset">reset SRS</button>';
+    if($('reset')) $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+    renderDailyBar();
+    return;
+  }
+
+  const r=recOf(S.line);
+  const hideNm = S.hideName && !S.done && S.mode!=='learn' && !S.sandbox;
+  $('title').textContent = hideNm ? ((S.line.side==='w'?'White':'Black')+' · [Name Hidden]') : (tag(S.line)+S.line.group+' · '+S.line.n+'  ('+(S.line.side==='w'?'White':'Black')+')');
+  if($('hideNameBtn')){ $('hideNameBtn').classList.toggle('on', S.hideName); $('hideNameBtn').textContent = 'Hide Name: '+(S.hideName?'ON':'OFF'); }
+  if($('autoNextBtn')){ $('autoNextBtn').classList.toggle('on', S.autoNext); $('autoNextBtn').textContent = 'Auto-Next: '+(S.autoNext?'ON':'OFF'); }
+  renderDailyBar();
+  let weakHtml = '';
+  if(S.line.keys){
+    const now = Date.now();
+    const wantTurn = S.line.side==='w' ? 0 : 1;
+    let bestPly=-1, bestW=-1, bestSt=null, bestEntry=null;
+    for(let k=wantTurn; k<S.line.sans.length; k+=2){
+      const pe = POS_ERR[S.line.keys[k]];
+      const st = posErrStatus(pe, now);
+      if(st && st.weight > bestW && st.tier !== 'fixed'){ bestW=st.weight; bestPly=k; bestSt=st; bestEntry=pe; }
+    }
+    if(bestPly>=0 && bestSt){
+      const entries = Object.entries(bestEntry.moves||{}).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
+      const topBad = entries.length ? (' · vs ' + entries[0][0]) : '';
+      weakHtml = ` <button class="weak-pill" data-wply="${bestPly}" title="Jump to your weakest move in Learn mode">⚠️ Weakest: ${Math.floor(bestPly/2)+1}${bestPly%2===0?'.':'...'} ${escHtml(S.line.sans[bestPly])} (${bestSt.cnt}×${escHtml(topBad)} · ${escHtml(bestSt.label)})</button>`;
+    }
+  }
+  if(hideNm && !S.intro && !S.extIntro){
+    $('submeta').textContent = (S.line.side==='w'?'White':'Black') + ' · Blind Recall';
+    $('submeta').title = '';
+  } else {
+    $('submeta').innerHTML=escHtml(KIND[S.line.k]+(S.line.p?' · '+S.line.p.st:'')+' · '+fmtDue(S.line)+(S.line.bp>0?' · BP m'+(Math.floor(S.line.bp/2)+1):''))+weakHtml;
+    $('submeta').title='S: '+((r.S||r.ivl||0).toFixed(1))+'d · D: '+((r.D||5).toFixed(1))+' · Lapses: '+(r.lapses||0);
+    const wp=$('submeta').querySelector('.weak-pill');
+    if(wp) wp.onclick=()=>openLineInLearn(S.line, +wp.dataset.wply);
+  }
+  const m=$('msg'); m.textContent=S.msg; m.className=S.msgCls;
+  const mnBox=$('mvNoteBox');
+  if(mnBox && S.line){
+    const cMap=S.line.c;
+    let noteTxt='';
+    if(cMap && !S.sandbox && S.mode!=='blitz'){
+      if(S.mode==='learn') noteTxt = cMap[S.ply] || (S.ply>0 ? cMap[S.ply-1] : '') || '';
+      else if(S.mode==='drill' && (S.intro || S.extIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
+      else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
+    }
+    mnBox.style.display = noteTxt ? 'block' : 'none';
+    if(noteTxt) mnBox.textContent = '💡 ' + noteTxt;
+  }
+  const drillBar = $('drillBtns');
+  let undoSlipBtn = $('undoSlipBtn');
+  if(!undoSlipBtn && drillBar){
+    undoSlipBtn = document.createElement('button');
+    undoSlipBtn.id = 'undoSlipBtn';
+    undoSlipBtn.type = 'button';
+    undoSlipBtn.textContent = '↶ Misclick';
+    undoSlipBtn.title = 'Undo touchscreen slip (1 per line, 4.5s window)';
+    undoSlipBtn.style.cssText = 'display:none;border-color:#4da3ff;color:#4da3ff;font-weight:600';
+    undoSlipBtn.onclick = () => applyMisclickUndo();
+    const refBtn = $('checkWrongBtn') || $('restartBtn');
+    if(refBtn) drillBar.insertBefore(undoSlipBtn, refBtn);
+    else drillBar.appendChild(undoSlipBtn);
+  }
+  if(undoSlipBtn){
+    undoSlipBtn.style.display = isMisclickUndoActive() ? '' : 'none';
+  }
+  const rstBtn = $('restartBtn');
+  if(rstBtn){
+    const armed = !!(S.restartArmedUntil && Date.now() < S.restartArmedUntil);
+    rstBtn.textContent = armed ? '↺ Confirm?' : '↺ Restart';
+    rstBtn.style.borderColor = armed ? 'var(--bad)' : '';
+    rstBtn.style.color = armed ? 'var(--bad)' : '';
+    rstBtn.style.fontWeight = armed ? '600' : '';
+  }
+  const chkBtn=$('checkWrongBtn');
+  if(chkBtn){
+    const showChk = !S.sandbox && S.mode==='drill' && !S.done && S.lastWrong && S.lastWrong.ply===S.ply;
+    chkBtn.style.display = showChk ? '' : 'none';
+    if(showChk) chkBtn.onclick = () => checkWrongMoveInSandbox(S.lastWrong);
+  }
+  const shBar=$('startHintBar');
+  if(shBar){
+    if(!S.sandbox && S.mode==='drill' && S.spotDrill && S.spotCur){
+      shBar.style.display='flex'; shBar.className='spot';
+      const scTag = S.spotScopeLabel ? (S.spotScopeLabel + ' · ') : '';
+      shBar.innerHTML='<span>'+escHtml(scTag+S.startReason)+' · Cleared '+S.spotCleared+'/'+S.spotTotal+'</span><button id="shExitSpotBtn">Done</button>';
+      $('shExitSpotBtn').onclick=()=>toggleSpotDrill(false);
+    } else if(!S.sandbox && S.mode==='drill' && !S.intro && !S.extIntro && S.startReason){
+      shBar.style.display='flex'; shBar.className='';
+      const extraFocus = S.learnFocusNote ? (' · ' + S.learnFocusNote) : '';
+      const canCleanFrom1 = S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
+      shBar.innerHTML='<span>'+escHtml(S.startReason + extraFocus)+'</span>' +
+        (canCleanFrom1 ? '<button id="shFrom1Btn">From move 1</button>' : '');
+      if(canCleanFrom1 && $('shFrom1Btn')) $('shFrom1Btn').onclick=()=>requestRestartLine(true);
+    } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro && S.learnFocusNote && S.sel==='random'){
+      shBar.style.display='flex'; shBar.className='';
+      shBar.innerHTML='<span>'+escHtml(S.learnFocusNote)+'</span>';
+    } else {
+      shBar.style.display='none'; shBar.innerHTML='';
+    }
+  }
+  const tpEl=$('turnProg');
+  if(tpEl){
+    const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done;
+    if(showTp){
+      const uPlies = getUserTurnPlies(S.line);
+      const curIdx = uPlies.findIndex(p => p >= S.ply);
+      const doneCnt = uPlies.filter(p => p < S.ply).length;
+      const dots = uPlies.map(p=>{
+        let cls = 'tp-dot';
+        if(p < S.autoTo) cls += ' skip';
+        else if(S.plyMissed && S.plyMissed.has(p)) cls += (p < S.ply ? ' slip' : ' cur slip');
+        else if(p < S.ply) cls += ' ok';
+        else if(p === S.ply) cls += ' cur';
+        return '<span class="'+cls+'"></span>';
+      }).join('');
+      const turnNum = Math.min(uPlies.length, curIdx >= 0 ? curIdx + 1 : doneCnt);
+      tpEl.style.display='flex';
+      if(hideNm && !S.intro && !S.extIntro){
+        const playedDots = uPlies.filter(p => p <= S.ply).map(p => {
+          let cls = 'tp-dot';
+          if(p < S.autoTo) cls += ' skip';
+          else if(S.plyMissed && S.plyMissed.has(p)) cls += (p < S.ply ? ' slip' : ' cur slip');
+          else if(p < S.ply) cls += ' ok';
+          else if(p === S.ply) cls += ' cur';
+          return '<span class="'+cls+'"></span>';
+        }).join('');
+        tpEl.innerHTML='<div class="tp-dots">'+playedDots+'</div><span class="tp-lbl">Turn '+turnNum+'</span>';
+      } else {
+        tpEl.innerHTML='<div class="tp-dots">'+dots+'</div><span class="tp-lbl">Turn '+turnNum+'/'+uPlies.length+'</span>';
+      }
+    } else {
+      tpEl.style.display='none';
+    }
+  }
+  const ab=$('altBranchBar');
+  if(ab){
+    if(!S.sandbox && S.mode==='drill' && !hideNm && S.altBranch && S.altBranch.line){
+      ab.style.display='flex';
+      ab.innerHTML=`<button id="switchBranchBtn">Switch to "${escHtml(S.altBranch.line.n)}"</button>`;
+      $('switchBranchBtn').onclick=()=>{
+        const b=S.altBranch; S.altBranch=null;
+        S.line=b.line; S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
+        S.isFromRetry=false;
+        S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
+        S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
+        S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
+        if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; }
+        else {
+          const nf = {}, nh = {};
+          Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < b.nextPly-1) nf[k] = S.plyFailCnt[k]; });
+          Object.keys(S.plyHintLevel||{}).forEach(k=>{ if(+k < b.nextPly-1) nh[k] = S.plyHintLevel[k]; });
+          S.plyFailCnt = nf; S.plyHintLevel = nh;
+        }
+        S.runUndo={ lineId:b.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[b.line.id] };
+        buildSel();
+        setMsg('✅ '+b.line.sans[S.ply]+' (switched → "'+b.line.n+'")','ok');
+        play(b.move, true);
+      };
+    } else {
+      ab.style.display='none'; ab.innerHTML='';
+    }
+  }
+  $('drillBtns').style.display = (S.mode==='blitz' || S.sandbox) ? 'none' : 'flex';
+  if($('hintBtn')) $('hintBtn').disabled = !!(S.sandbox || S.mode==='learn' || S.done || S.graded || !userTurn());
+  $('learnBtns').style.display = (!S.sandbox && S.mode!=='blitz' && (S.mode==='learn'||S.done||S.graded)) ? 'flex' : 'none';
+  $('sbBtnsBelow').style.display = S.sandbox ? 'flex' : 'none';
+  $('prevPlyBtn').disabled=S.ply<=0;
+  $('nextPlyBtn').disabled=S.ply>=S.line.moves.length;
+  if($('learnBranchBtn')){
+    const showLb = S.mode==='learn' && !S.sandbox && S.line.bp>0;
+    $('learnBranchBtn').style.display = showLb ? '' : 'none';
+    if(showLb) $('learnBranchBtn').textContent = 'Branch m'+(Math.floor(S.line.bp/2)+1);
+  }
+
+  let mv='';
+  const showAll = !S.sandbox && S.mode!=='blitz' && (S.mode==='learn'||S.done||S.graded);
+  const baseSans = (S.sandbox && S.sbPrefix) ? S.sbPrefix : S.line.sans;
+  baseSans.forEach((s,k)=>{
+    if(S.sandbox && k>=S.sbBasePly) return;
+    if(!S.sandbox && !showAll && k>=S.ply) return;
+    if(k%2===0) mv+='<span class="num">'+(k/2+1)+'.</span>';
+    const c = S.sandbox ? ((S.sbPly===0 && k===S.sbBasePly-1)?'cur':'') : ((k===S.ply-1&&S.done)?'cur':((k===S.ply&&!S.done)?'cur':(k>=S.ply?'fut':'')));
+    mv+='<span class="mv '+c+'" data-k="'+k+'">'+escHtml(s)+'</span>';
+  });
+  if(S.sandbox && S.sbHist.length){
+    mv+='<span class="num">|</span>';
+    S.sbHist.forEach((item,j)=>{
+      const ply=S.sbBasePly+j;
+      if(ply%2===0) mv+='<span class="num">'+(ply/2+1)+'.</span>';
+      else if(j===0) mv+='<span class="num">'+(Math.floor(ply/2)+1)+'...</span>';
+      const sc = j===S.sbPly-1 ? 'cur' : (j>=S.sbPly ? 'fut' : '');
+      mv+='<span class="mv sb-mv '+sc+'" data-sb="'+j+'">'+escHtml(item.san)+'</span>';
+    });
+  } else if(!S.sandbox && !showAll && S.ply<S.line.sans.length){
+    mv+='<span class="mv fut">…</span>';
+  }
+  $('moves').innerHTML=mv||'<span class="num">Moves appear here</span>';
+
+  renderBookExplorer();
+
+  const idea=$('idea');
+  if(!S.sandbox && S.mode!=='blitz' && (S.done||S.graded||S.mode==='learn')){
+    idea.style.display='block';
+    const p=S.line.p;
+    const fen = toFEN(S.pos, S.ply);
+    const licUrl = 'https://lichess.org/analysis/standard/'+fen.replace(/ /g,'_')+'?color='+(S.line.side==='w'?'white':'black');
+    const curNote = NOTES[S.line.id] || '';
+    const head = `<div class="idea-head">
+      <div class="idea-tags">
+        <span class="pill">${KIND[S.line.k]}</span>
+        <button class="pill tier-pill t-${tierOf(S.line)}" id="tierBtn" title="Tap to change this line's tier for ${escHtml(currentProfile().name)}">${TIER_LBL[tierOf(S.line)]}</button>
+        ${p?`<span class="pill st">📐 ${escHtml(p.st)}</span>`:''}
+        ${S.line.custom?`<span class="pill" style="color:var(--acc)">★ Added</span>`:''}
+      </div>
+      <div class="idea-toggles">
+        <button class="tog ${S.showArrows?'on':''}" id="togArrows">🎯 Arrows</button>
+        <button class="tog ${S.recallMode?'on':''}" id="togRecall">🧠 Recall</button>
+        ${S.line.custom?'<button class="del-cust" id="delCustBtn">🗑 Delete</button>':''}
+      </div>
+    </div>`;
+    const finishCardHtml = buildFinishCardHtml();
+    if(S.recallMode && S.mode==='drill' && S.showPlans && !S.planRevealed){
+      idea.innerHTML = head + finishCardHtml + `<div class="recall-box">
+        <p><b>Active Plan Recall:</b> Before revealing, what is your main <b>pawn break</b>, <b>piece route</b>, or <b>target</b> from this position?</p>
+        <button id="revealPlanBtn">👁 Reveal Gameplan</button>
+      </div>`;
+      $('revealPlanBtn').onclick=()=>{ S.planRevealed=true; render(); };
+    } else if(S.mode==='drill' && (S.planCollapsed || !S.showPlans) && !S.planOpen){
+      idea.innerHTML = head + finishCardHtml +
+        (finishCardHtml ? '' : `<div class="recap"><b>Recap:</b> ${escHtml(S.line.i || 'No recap note yet.')}</div>`) +
+        `<button class="ext-btn" id="openPlanBtn" style="width:100%">📐 Show plan, notes & tools</button>`;
+      $('openPlanBtn').onclick=()=>{ S.planOpen=true; render(); };
+    } else {
+      idea.innerHTML = head + finishCardHtml +
+        (finishCardHtml ? '' : `<div class="recap"><b>Opening Recap:</b> ${escHtml(S.line.i || 'No recap note yet.')}</div>`) +
+        buildWrongMovesHtml(S.line, r) +
+        (p ? `<div class="bp-grid">
+          <div class="bp-item"><span class="bp-lbl goal">🎯 Structure &amp; Goal</span>${escHtml(p.g)}</div>
+          <div class="bp-item"><span class="bp-lbl brk">♟️ Key Pawn Breaks</span>${escHtml(p.b)}</div>
+          <div class="bp-item"><span class="bp-lbl rte">♞ Piece Routes &amp; Targets</span>${escHtml(p.r)}</div>
+          <div class="bp-item"><span class="bp-lbl wat">⚠️ Watch Out For</span>${escHtml(p.w)}</div>
+        </div>
+        <div class="legend"><span>🟢 Pawn break</span><span>🔵 Piece route</span><span>🔴 Target square</span></div>` : '') +
+        `<div class="scratch-box">
+          <div class="scratch-hd"><span>📝 My Scratchpad (saved offline)</span><span id="scratchSaved" style="color:var(--ok)"></span></div>
+          <textarea id="scratchTa" placeholder="Jot mnemonics, traps to remember, or 'check with Stockfish later'..."></textarea>
+        </div>` +
+        `<div class="ext-row">
+          <button class="ext-btn sb" id="openSbBtn">🧪 Play Out Offline (Sandbox)</button>
+          <a class="ext-btn lic" href="${licUrl}" target="_blank" rel="noopener">⚔️ Lichess Analysis</a>
+          <button class="ext-btn" id="copyFenBtn">📋 Copy FEN</button>
+        </div>`;
+      idea.querySelectorAll('.wm-item').forEach(el=>{
+        el.onclick=()=>openLineInLearn(S.line, +el.dataset.wply);
+      });
+      if($('clearWmBtn')) $('clearWmBtn').onclick=()=>{
+        if(ST[S.line.id]){ delete ST[S.line.id].wm; delete ST[S.line.id].pm; save(); }
+        if(S.line && S.line.keys){
+          const wantTurn = S.line.side==='w' ? 0 : 1;
+          for(let k=wantTurn; k<S.line.sans.length; k+=2) delete POS_ERR[S.line.keys[k]];
+          savePosErr();
+        }
+        render();
+      };
+      const ta=$('scratchTa');
+      ta.value=curNote;
+      ta.oninput=()=>{
+        const v=ta.value;
+        if(v.trim()) NOTES[S.line.id]=v; else delete NOTES[S.line.id];
+        saveNotes();
+        if($('scratchSaved')) $('scratchSaved').textContent='Saved ✓';
+      };
+      $('openSbBtn').onclick=()=>enterSandbox();
+      $('copyFenBtn').onclick=async()=>{
+        let ok=false;
+        try{ if(navigator.clipboard && window.isSecureContext){ await navigator.clipboard.writeText(fen); ok=true; } }catch(e){}
+        if(!ok) ok=execCopyTextarea(fen);
+        $('copyFenBtn').textContent=ok?'✅ Copied!':'Copy failed';
+        setTimeout(()=>{if($('copyFenBtn'))$('copyFenBtn').textContent='📋 Copy FEN';},1400);
+      };
+    }
+    wireFinishCardHandlers(idea);
+    $('togArrows').onclick=()=>{ S.showArrows=!S.showArrows; savePrefs(); render(); };
+    if($('tierBtn')) $('tierBtn').onclick=()=>{
+      const cur=tierOf(S.line), order=['core','extra','trap','off'];
+      let nx = cur==='alt' ? 'core' : order[(order.indexOf(cur)+1)%order.length];
+      if(!setLineTier(S.line, nx) && nx==='core') setLineTier(S.line, 'extra');
+      render();
+    };
+    $('togRecall').onclick=()=>{ S.recallMode=!S.recallMode; savePrefs(); if(!S.recallMode) S.planRevealed=true; render(); };
+    if($('delCustBtn')) $('delCustBtn').onclick=async()=>{
+      const delId = S.line.id;
+      if(!confirm('Delete custom line "'+S.line.n+'"?')) return;
+      const inBase = DATA.some(g=>g.lines.some(l=>l.id===delId));
+      PATCHES.added = (PATCHES.added||[]).filter(x=>x.id!==delId);
+      if(PATCHES.updated) delete PATCHES.updated[delId];
+      if(PROFILE_TIERS && PROFILE_TIERS[delId]){ delete PROFILE_TIERS[delId]; saveProfileTiers(); }
+      if(inBase && !PATCHES.removed.includes(delId)) PATCHES.removed.push(delId);
+      reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); refreshDailySnap();
+      await persistRepertoireToDisk();
+      S.sel='random'; buildTabs(); buildStructSel(); buildSel(); setMsg('Deleted line.',''); startLine(true);
+    };
+  } else {
+    idea.style.display='none';
+  }
+
+  const tbNow=TABS[S.tab], isDueTb=!!(tbNow && tbNow.isDueTab);
+  const baseLines=isDueTb ? ALL.filter(isQueueLine) : tabLines(S.tab);
+  const now=Date.now();
+  const dueRevCnt=baseLines.filter(l=>!isNew(l)&&isDue(l,now)).length;
+  const newCnt=baseLines.filter(l=>isNew(l)).length;
+  const mastered=baseLines.filter(l=>isMastered(l)).length;
+  const retryTxt = S.retryQ.length ? ` · <span class="rbadge">Retry: ${S.retryQ.length}</span>` : '';
+  const newTxt = newCnt ? ` · New: <b>${newCnt}</b>` : '';
+  $('stats').innerHTML='<span>Due: <b>'+dueRevCnt+'</b>'+newTxt+' · Mastered (≥3d): <b>'+mastered+'/'+baseLines.length+'</b>'+retryTxt+'</span><button id="reset">reset SRS</button>';
+  $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+}
+
+function buildTabs(){
+  const now=Date.now();
+  const capRem=Math.max(0, effectiveNewCap()-getNewToday());
+  let seenInactive=false;
+  $('tabs').innerHTML=TABS.map((t,k)=>{
+    const div=(t.inactive && !seenInactive)?'<span class="tab-div" aria-hidden="true"></span>':'';
+    if(t.inactive) seenInactive=true;
+    const L=t.isDueTab ? ALL.filter(l=>isQueueLine(l)&&isDue(l,now)&&passStruct(l)) : filtLines(k);
+    let due=L.filter(l=>!isNew(l)&&isDue(l,now)).length;
+    if(t.isDueTab) due = dailyProgress().left;
+    const badge=(!t.inactive && due>0)?'<span class="badge">'+due+'</span>':'';
+    return div+'<button class="tab'+(k===S.tab?' on':'')+(t.inactive?' inactive':'')+(!t.isDueTab&&!L.length?' empty':'')+'" data-t="'+k+'">'+escHtml(t.name)+badge+'</button>';
+  }).join('');
+}
+function buildStructSel(){
+  const base = rawTabLines(S.tab).filter(passType);
+  const pool = base.length ? base : TABS[S.tab].lines;
+  const map = {};
+  pool.forEach(l=>{ if(l.p&&l.p.st) map[l.p.st]=(map[l.p.st]||0)+1; });
+  const keys = Object.keys(map).sort();
+  if(S.struct!=='all' && !map[S.struct]) S.struct='all';
+  $('structSel').innerHTML='<option value="all">📐 All structures</option>'+
+    keys.map(k=>`<option value="${escHtml(k)}">${escHtml(k)} (${map[k]})</option>`).join('');
+  $('structSel').value = S.struct;
+}
+function buildSel(){
+  const lines=tabLines(S.tab), now=Date.now();
+  const dueCnt=lines.filter(l=>!isNew(l)&&isDue(l,now)).length;
+  const newCnt=lines.filter(l=>isNew(l)).length;
+  const showGrp = TABS[S.tab].isDueTab || S.tab===TABS.length-1;
+  $('lineSel').innerHTML='<option value="random">🎲 SRS Queue ('+dueCnt+' due'+(newCnt?' · '+newCnt+' new':'')+')</option>'+
+    lines.map(l=>'<option value="'+escHtml(l.id)+'">'+fmtDue(l,now)+' · '+tag(l)+escHtml((showGrp?l.group+': ':'')+l.n)+'</option>').join('');
+  $('lineSel').value=lines.some(l=>l.id===S.sel)?S.sel:'random';
+  if($('lineSel').value==='random') S.sel='random';
+}
+function buildFilt(){
+  document.querySelectorAll('#filt button').forEach(x=>x.classList.toggle('on',x.dataset.f===S.filt));
+}
+function openLineInLearn(l, targetPly){
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true);
+  if(!S.activeGids.includes(l.gid) && !S.showAllTabs){ S.showAllTabs=true; savePrefs(); rebuildRepertoire(); }
+  if(!passF(l)){ S.filt='all'; S.struct='all'; savePrefs(); buildFilt(); }
+  S.tab = tabIndexForGid(l.gid);
+  S.sel=l.id; S.mode='learn';
+  document.querySelectorAll('#modeSeg button').forEach(x=>{
+    x.classList.toggle('on', x.dataset.mode==='learn');
+    x.classList.remove('blitz-on');
+  });
+  buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true); if(typeof renderTreePanel==='function' && $('treePanel') && $('treePanel').style.display!=='none') renderTreePanel();
+  jumpToPly(targetPly!==undefined ? targetPly : l.moves.length);
+  $('title').scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+
+// ======================= SEARCH =======================
+const nm=s=>s.replace(/^\d+\.+/,'').replace(/[+#!?x]/g,'').toLowerCase();
+const SQ_RE=/^[a-h][1-8]$/;
+function tokMatch(a,t,isLast){
+  if(a===t) return 0;
+  if(t.length>=2&&a.startsWith(t)) return 1;
+  if(isLast&&a.startsWith(t)) return 1;
+  if(SQ_RE.test(t)&&a.endsWith(t)) return 2;
+  return -1;
+}
+function matchSeq(ns,toks){
+  const m=toks.length, n=ns.length;
+  if(!m||m>n) return null;
+  let bestContig=null;
+  for(let s=0;s<=n-m;s++){
+    let pen=0, ok=true;
+    for(let j=0;j<m;j++){
+      const c=tokMatch(ns[s+j],toks[j],j===m-1);
+      if(c<0){ok=false;break;}
+      pen+=c;
+    }
+    if(ok){
+      const hits=[]; for(let j=0;j<m;j++) hits.push(s+j);
+      const cand={hits,skips:0,pen,start:s};
+      if(!bestContig || (cand.start===0 && bestContig.start>0) || ((cand.start===0)===(bestContig.start===0) && cand.pen<bestContig.pen)){
+        bestContig=cand;
+        if(cand.start===0&&cand.pen===0) return bestContig;
+      }
+    }
+  }
+  if(bestContig) return bestContig;
+  const MAX_GAP=4, MAX_TOTAL_SKIPS=Math.max(4,m);
+  let best=null;
+  for(let s=0;s<n;s++){
+    const c0=tokMatch(ns[s],toks[0],m===1);
+    if(c0<0) continue;
+    const hits=[s]; let pos=s, skips=0, pen=c0, ok=true;
+    for(let j=1;j<m;j++){
+      let found=-1, bestC=99;
+      for(let k=pos+1;k<Math.min(n,pos+1+MAX_GAP+1);k++){
+        const c=tokMatch(ns[k],toks[j],j===m-1);
+        if(c>=0){found=k;bestC=c;break;}
+      }
+      if(found<0){ok=false;break;}
+      skips+=(found-pos-1);
+      if(skips>MAX_TOTAL_SKIPS){ok=false;break;}
+      pen+=bestC; hits.push(found); pos=found;
+    }
+    if(ok){
+      const cand={hits,skips,pen,start:s};
+      if(!best||cand.skips<best.skips||(cand.skips===best.skips&&(cand.start<best.start||(cand.start===best.start&&cand.pen<best.pen)))){
+        best=cand;
+      }
+    }
+  }
+  return best;
+}
+function searchLines(q){
+  q=q.trim(); if(!q) return [];
+  const toks=q.split(/[\s,]+/).map(nm).filter(Boolean);
+  const words=q.toLowerCase().split(/\s+/).filter(Boolean), out=[];
+  ALL.forEach(l=>{
+    if(!l.ns) l.ns=l.sans.map(nm);
+    const m=toks.length?matchSeq(l.ns,toks):null;
+    const txt=(l.group+' '+l.n+' '+(l.p?l.p.st:'')+' '+(NOTES[l.id]||'')).toLowerCase();
+    const nameHit=words.every(w=>txt.includes(w));
+    if(!m&&!nameHit) return;
+    let score=10;
+    if(m) score=(m.skips===0?(m.start===0?0:1):(2+m.skips*0.25))+m.pen*0.01;
+    out.push({l,m,score});
+  });
+  out.sort((a,b)=>(isActiveLine(b.l)-isActiveLine(a.l))||a.score-b.score||((a.m?a.m.start:999)-(b.m?b.m.start:999))||a.l.sans.length-b.l.sans.length);
+  return out;
+}
+function snip(r){
+  const s=r.l.sans, hits=r.m?r.m.hits:null, hitSet=hits?new Set(hits):null;
+  const from=hits?Math.max(0,hits[0]-3):0;
+  const to=hits?Math.min(s.length,hits[hits.length-1]+4):Math.min(s.length,8);
+  let h=from>0?'… ':'';
+  for(let k=from;k<to;k++){
+    if(k%2===0) h+=(k/2+1)+'.'; else if(k===from) h+=((k-1)/2+1)+'...';
+    const mv=escHtml(s[k]);
+    h+=(hitSet&&hitSet.has(k)?'<b>'+mv+'</b>':mv)+' ';
+  }
+  return h+(to<s.length?'…':'');
+}
+let RES=[];
+function renderResults(){
+  const q=$('q').value, box=$('results');
+  if(!q.trim()){box.style.display='none';box.innerHTML='';RES=[];return;}
+  RES=searchLines(q); box.style.display='block';
+  if(!RES.length){box.innerHTML='<div class="none">No lines found. Try moves like <b>e4 c6 f3</b>, a name like <b>Potter</b>, or a structure like <b>Carlsbad</b>.</div>';return;}
+  box.innerHTML='<div class="none">'+RES.length+' line'+(RES.length>1?'s':'')+' found · tap one to open it</div>'+
+    RES.slice(0,40).map((r,k)=>'<div class="res" data-k="'+k+'"><div class="rn"><span>'+tag(r.l)+(r.l.side==='w'?'♙ ':'♟ ')+escHtml(r.l.group)+' · '+escHtml(r.l.n)+'</span>'+(r.l.p?'<span class="rst">'+escHtml(r.l.p.st)+'</span>':'')+'</div><div class="rm">'+snip(r)+'</div></div>').join('');
+}
+
+function lastBakKey(){ return pKey('lastBak'); }
+function markBackupDone(){
+  try{ localStorage.setItem(lastBakKey(), String(Date.now())); }catch(e){}
+  scheduleNativeMirror();
+  updateBackupStatus();
+}
+function updateBackupStatus(){
+  const el = $('bakStatus');
+  if(!el) return;
+  let ts = 0;
+  try{ ts = +(localStorage.getItem(lastBakKey()) || 0); }catch(e){}
+  const span = el.querySelector('span');
+  if(!ts){
+    el.classList.add('warn');
+    if(span) span.textContent = '⚠️ Not backed up yet — export a backup so uninstalling never wipes your SRS';
+    return;
+  }
+  const days = Math.floor((Date.now() - ts) / DAY);
+  if(days >= 7){
+    el.classList.add('warn');
+    if(span) span.textContent = `⚠️ Last backup ${days} days ago`;
+  } else {
+    el.classList.remove('warn');
+    if(span) span.textContent = days === 0 ? '💾 Backed up today' : `💾 Last backup ${days}d ago`;
+  }
+}
+
+
+// ======================= STUDY TIME TRACKER =======================
+// v13: the study day rolls over at 4 AM, so a late session isn't split across two days
+
+function formatStudyDur(sec){
+  sec = Math.max(0, Math.floor(sec || 0));
+  if(sec < 60) return sec + 's';
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  if(h > 0) return h + 'h ' + m + 'm';
+  return m + 'm';
+}
+function renderStudyTime(){
+  const el = $('timeStat');
+  if(!el) return;
+  const todaySec = (STUDY_TIME.days && STUDY_TIME.days[localDayKey()]) || 0;
+  const sessDone = (S && S.sessionStats && S.sessionStats.done) || 0;
+  const sessExtra = sessDone > 0 ? (' (' + sessDone + ' line' + (sessDone===1?'':'s') + ')') : '';
+  el.innerHTML = '<span>⏱ Today: <b>' + formatStudyDur(todaySec) + '</b> · Session: <b>' + formatStudyDur(sessionSec) + sessExtra + '</b> · Total: <b>' + formatStudyDur(STUDY_TIME.totalSec) + '</b></span>';
+}
+
+// ======================= v28: DAILY FINISH LINE, ACTIVE MIX & LICHESS CHECKER =======================
+function renderDailyBar(){
+  const bar = $('dailyBar'); if(!bar) return;
+  const tb = TABS[S.tab];
+  if(!tb || S.sandbox || S.mode==='blitz'){ bar.style.display='none'; return; }
+  if(!tb.isDueTab){
+    const localCap = tabLocalNewCap(S.tab);
+    const showBoost = S.mode==='drill' && S.sel==='random' && tabLines(S.tab).some(isNew) && getNewToday() >= localCap;
+    if(!showBoost){ bar.style.display='none'; return; }
+    bar.style.display='block';
+    bar.innerHTML = `<div class="db-done" style="margin-top:0"><span>Daily new cap (${getNewToday()}/${localCap}) reached · practicing learned</span><button id="dbMoreNewBtn">+3 new today</button></div>`;
+    const mb = $('dbMoreNewBtn');
+    if(mb) mb.onclick = () => { addTodayNewBonus(3); showToast('Unlocked +3 new lines for today'); buildTabs(); buildSel(); startLine(true); };
+    return;
+  }
+  bar.style.display='block';
+  const dk = localDayKey(), p = dailyProgress();
+  const tSec = todaySec(), bSec = budgetSec();
+  const timeDone = tSec >= bSec;
+  const pct = (p.target && !timeDone) ? Math.min(100, Math.round(100 * p.done / p.target)) : 100;
+  const estMin = Math.max(1, Math.ceil((p.estSec || (p.left * effLineSec())) / 60));
+  const dayStart = studyDayStart(Date.now());
+  const drilled = new Set((REVLOG || []).filter(e => e && e.ts >= dayStart && !e.abandoned).map(e => e.id)).size;
+  const countTxt = drilled > p.done
+    ? `${p.done}/${p.target} locked in · ${drilled} drilled`
+    : `${p.done}/${p.target} lines`;
+  const curSt = activeStreak();
+  const streakTxt = curSt ? (' · 🔥 ' + curSt + 'd') : '';
+  const leadTxt = p.left === 0
+    ? `✓ ${countTxt}`
+    : (timeDone ? `✓ ${S.budgetMin}m goal hit · ${countTxt}` : `${countTxt} · ~${estMin} min left`);
+  let html = `<div class="db-top"><span><b>Today:</b> ${leadTxt}${streakTxt}</span><span style="color:var(--mute)">⏱ ${Math.floor(tSec/60)}/${S.budgetMin} min</span></div>`+
+    `<div class="db-prog"><div class="db-fill" style="width:${pct}%"></div></div>`;
+  if(p.rolled){
+    const parts=[];
+    if(p.rolledRev) parts.push(p.rolledRev+' lower-priority review'+(p.rolledRev>1?'s':''));
+    if(p.rolledLearn) parts.push(p.rolledLearn+' extra learning line'+(p.rolledLearn>1?'s':''));
+    const txt = parts.length ? parts.join(' + ') : (p.rolled+' lower-priority line'+(p.rolled>1?'s':''));
+    html += `<div class="db-note">${txt} wait${p.rolled>1?'':'s'} for later so today stays focused.</div>`;
+  }
+  if(DAILY_STAT.bypassDay !== dk){
+    if(p.left === 0) html += `<div class="db-done"><span>✓ Today's lines done!</span><button id="dbKeepBtn">Keep Practicing</button></div>`;
+    else if(timeDone) html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span><button id="dbKeepBtn">Keep Going</button></div>`;
+  }
+  bar.innerHTML = html;
+  const kb = $('dbKeepBtn');
+  if(kb) kb.onclick = () => { DAILY_STAT.bypassDay = dk; saveDailyStat(); buildTabs(); renderDailyBar(); if(S.mode==='drill' && S.sel==='random' && !S.done && S.mistakes===0 && !S.usedHint && S.ply<=firstUserPlyOf()) startLine(true); };
+}
+
+function renderActiveMixChips(){
+  const box = $('activeMixBox'); if(!box) return;
+  const allG = allGroups();
+  const { conflicts, conflictGids } = findActiveConflicts();
+  const chipHtml = g => {
+    const on = S.activeGids && S.activeGids.includes(g.id);
+    const cf = on && conflictGids.has(g.id) ? ' conflict' : '';
+    return `<button class="act-chip ${on?'on':''}${cf}" data-act-gid="${escHtml(g.id)}">${escHtml(g.name)}</button>`;
+  };
+  const whiteG = allG.filter(g=>g.side==='w'), blackG = allG.filter(g=>g.side==='b');
+  const warnHtml = conflicts.length
+    ? '<div class="act-warn">⚠️ <b>Conflict in active profile:</b> '+conflicts.slice(0,3).map(c=>{
+        const mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
+        return escHtml(c.a.group)+' ('+mv+' '+c.sanA+') vs '+escHtml(c.b.group)+' ('+mv+' '+c.sanB+')';
+      }).join(' · ')+(conflicts.length>3?' (+'+(conflicts.length-3)+' more)':'')+'</div>'
+    : '';
+  box.innerHTML = `<div class="act-mix-hd"><span>Active Openings (${escHtml(currentProfile().name)})</span><span>${S.activeGids.length}/${allG.length}</span></div>` +
+    `<div class="act-presets">` +
+      `<button class="act-pre" data-pre="nara">♞ Nara (Scotch+Dragon)</button>` +
+      `<button class="act-pre" data-pre="yatta">🐉 Yatta (Italian+Dragon)</button>` +
+      `<button class="act-pre" data-pre="all">All</button>` +
+      `<button class="act-pre" id="mixCustomizeBtn" style="color:var(--acc);border-color:rgba(227,168,87,.5)">✏️ Pick Core &amp; Sidelines</button>` +
+    `</div>` + warnHtml +
+    `<div class="act-grp-lbl">♙ As White</div><div class="act-chips">${whiteG.map(chipHtml).join('')}</div>` +
+    `<div class="act-grp-lbl">♟ As Black</div><div class="act-chips">${blackG.map(chipHtml).join('')}</div>` +
+    `<div class="act-new">` +
+      `<input id="newGrpName" placeholder="+ New opening tab..." maxlength="28">` +
+      `<select id="newGrpSide"><option value="w">♙ White</option><option value="b">♟ Black</option></select>` +
+      `<button id="newGrpAddBtn">+ Add</button>` +
+    `</div>`;
+  const applyChange = () => {
+    penalizeIfDirty();
+    S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = [];
+    savePrefs(); rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+    if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
+  };
+  const applyPreset = ids => {
+    const valid = new Set(allG.map(g=>g.id));
+    S.activeGids = ids.filter(id=>valid.has(id));
+    if(!S.activeGids.length) S.activeGids = [allG[0].id];
+    applyChange();
+  };
+  if($('mixCustomizeBtn')) $('mixCustomizeBtn').onclick=()=>openRepCustomizer(false);
+  box.querySelectorAll('[data-pre]').forEach(b=>{
+    b.onclick = () => {
+      const k = b.dataset.pre;
+      if(k==='nara') applyPreset(PROFILE_PRESETS.nara);
+      else if(k==='yatta') applyPreset(PROFILE_PRESETS.yatta);
+      else applyPreset(allG.map(g=>g.id));
+    };
+  });
+  box.querySelectorAll('[data-act-gid]').forEach(b=>{
+    b.onclick = () => {
+      const gid = b.dataset.actGid;
+      const idx = S.activeGids.indexOf(gid);
+      if(idx >= 0){ if(S.activeGids.length > 1) S.activeGids.splice(idx, 1); }
+      else S.activeGids.push(gid);
+      applyChange();
+    };
+  });
+  const addBtn = $('newGrpAddBtn');
+  if(addBtn) addBtn.onclick = () => {
+    const name = ($('newGrpName').value||'').trim();
+    if(!name){ setMsg('Enter an opening name first','bad'); render(); return; }
+    const side = $('newGrpSide').value === 'b' ? 'b' : 'w';
+    const slug = 'c_' + name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16) + '_' + Math.floor(Math.random()*90+10);
+    PATCHES.groups = PATCHES.groups || [];
+    PATCHES.groups.push({id:slug, name, side, lines:[]});
+    if(!S.activeGids.includes(slug)) S.activeGids.push(slug);
+    savePatches(); savePrefs(); rebuildRepertoire();
+    if(typeof refreshPgnGrp==='function') refreshPgnGrp();
+    if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
+    renderActiveMixChips(); S.tab = tabIndexForGid(slug);
+    buildTabs(); buildStructSel(); buildSel();
+    setMsg(`✅ Added opening tab "${name}"`,'ok'); startLine(true);
+  };
+}
+
+
+function renderGameScan(){
+  const out=$('gmOut'); if(!out || !GAME_SCAN) return;
+  const r=GAME_SCAN;
+  out.style.display='block';
+  if(!r.games){ out.innerHTML='<div class="pv-err">No games matched your repertoire'+(r.skipped?` (${r.skipped} skipped)`:'')+'.</div>'; return; }
+  const gaps=[...r.gaps.values()].filter(g=>!GAP_SKIP.has(g.key)).sort((a,b)=>(b.count-a.count)||(a.gapPly-b.gapPly)).slice(0,30);
+  const errs=[...r.errs.values()].sort((a,b)=>(b.count-a.count)||(a.k-b.k)).slice(0,20);
+  const avgBook=(r.depthSum/r.games/2).toFixed(1);
+  let h=`<div><b>${r.games} game${r.games>1?'s':''}</b> \u00b7 in book for ~${avgBook} moves on average \u00b7 ${r.fully} fully in book${r.skipped?` \u00b7 ${r.skipped} skipped`:''}</div>`;
+  h+=`<div class="sec-lbl" style="margin-top:8px">\ud83c\udd95 Gaps \u2014 opponents left your book (${gaps.length})</div>`;
+  h+= gaps.length ? gaps.map((g,i)=>{
+    const last=g.gapPly>0 ? plyLabel(g.gapPly-1, g.prefix[g.gapPly-1]) : 'start';
+    const reps=Object.entries(g.replies).sort((a,b)=>b[1]-a[1]);
+    const top=reps[0] ? reps[0][0] : null;
+    const grp=(allGroups().find(x=>x.id===g.gid)||{}).name||g.gid;
+    const sc=g.scoreN ? ` \u00b7 you scored ${g.scored}/${g.scoreN}` : '';
+    return `<div class="pv-item" style="display:block">
+      <div><b>${g.count}\u00d7</b> after <b>${escHtml(last)}</b> <span style="color:var(--mute)">\u00b7 ${escHtml(grp)}${sc}</span></div>
+      <div class="pv-mv">${escHtml(formatMovesStr(g.prefix))}</div>
+      <div style="font-size:11.5px;color:var(--mute)">You played: ${reps.length?reps.map(([s,c])=>escHtml(s)+(c>1?` (${c})`:'')).join(', '):'(game ended)'}</div>
+      <div class="drow" style="margin-top:4px">
+        ${top?`<button data-gadd="${i}" class="okbtn">\u2795 Add ${escHtml(plyLabel(g.gapPly, top))}</button>`:''}
+        <button data-gexp="${i}">\u2694\ufe0f Explore with engine</button>
+        <button data-gskip="${i}">Skip</button>
+      </div></div>`;
+  }).join('') : '<div style="color:var(--mute)">No gaps \u2014 your book covered every opponent move. \ud83c\udf89</div>';
+  h+=`<div class="sec-lbl" style="margin-top:8px">\u274c You left your book (${errs.length})</div>`;
+  h+= errs.length ? errs.map((e,i)=>{
+    const played=Object.entries(e.played).map(([s,c])=>escHtml(s)+(c>1?` (${c})`:'')).join(', ');
+    return `<div class="pv-item" style="display:block">
+      <div><b>${e.count}\u00d7</b> at move ${Math.floor(e.k/2)+1}: you played <span style="color:var(--bad)">${played}</span>, book: <b style="color:var(--ok)">${escHtml(e.book.join(' / '))}</b></div>
+      <div class="pv-mv">${escHtml(formatMovesStr(e.prefix))}</div>
+      <div class="drow" style="margin-top:4px"><button data-elearn="${i}">\ud83d\udcd6 Learn this spot</button></div></div>`;
+  }).join('') : '<div style="color:var(--mute)">You never left your own book. \ud83d\udd25</div>';
+  out.innerHTML=h;
+  out.querySelectorAll('[data-gadd]').forEach(b=>b.onclick=()=>{
+    const g=gaps[+b.dataset.gadd]; const top=Object.entries(g.replies).sort((a,c)=>c[1]-a[1])[0][0];
+    const saved=saveNewLine(g.gid, g.prefix.concat([top]), 'From games: '+plyLabel(g.gapPly-1, g.prefix[g.gapPly-1])+' '+top, `Seen in ${g.count} game(s). Added from my games.`);
+    if(saved){ GAP_SKIP.add(g.key); saveGapSkip(); renderGameScan(); }
+  });
+  out.querySelectorAll('[data-gexp]').forEach(b=>b.onclick=()=>{ const g=gaps[+b.dataset.gexp]; exploreGap(g.prefix, g.side, g.gid); });
+  out.querySelectorAll('[data-gskip]').forEach(b=>b.onclick=()=>{ const g=gaps[+b.dataset.gskip]; GAP_SKIP.add(g.key); saveGapSkip(); renderGameScan(); });
+  out.querySelectorAll('[data-elearn]').forEach(b=>b.onclick=()=>{ const e=errs[+b.dataset.elearn]; if(e && e.line) openLineInLearn(e.line, e.k); });
+}
+
+
+// ======================= PROFILE SWITCHER & ANDROID BACK (v15) =======================
+function updateProfileBtn(){
+  const p = currentProfile();
+  if($('profileBtn') && p) $('profileBtn').textContent = p.icon + ' ' + p.name + ' ▾';
+}
+function profileStatsSummary(pid){
+  try{
+    if(pid === PROFILE_ID){
+      const pool = ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off');
+      const prac = pool.filter(l=>!isNew(l)).length;
+      const lck = pool.filter(l=>!isLearning(recOf(l)) && (recOf(l).ivl||0)>=1).length;
+      const mast = pool.filter(isMastered).length;
+      return prac ? (prac+' practiced · '+lck+' locked · '+mast+' mastered') : 'Fresh profile';
+    }
+    const st = JSON.parse(localStorage.getItem('reps.p.'+pid+'.st')||'{}') || {};
+    const vals = Object.values(st).filter(r=>r && ((r.reps||0)>0 || (r.lapses||0)>0 || r.seen));
+    const lck = vals.filter(r=>!isLearning(r) && (r.ivl||0)>=1).length;
+    const mast = vals.filter(r=>!isLearning(r) && ((r.ivl||0)>=3 || (r.S||0)>=3)).length;
+    return vals.length ? (vals.length+' practiced · '+lck+' locked · '+mast+' mastered') : 'Fresh profile';
+  }catch(e){ return 'Fresh profile'; }
+}
+function renderProfileModal(welcome){
+  const list=$('profList'); if(!list) return;
+  $('profModalTitle').textContent = welcome ? "Who's training?" : 'Switch Profile';
+  $('profCloseBtn').style.display = welcome ? 'none' : '';
+  list.innerHTML = PROFILES.list.map(p=>{
+    const on = !welcome && p.id === PROFILE_ID;
+    const desc = p.preset==='nara' ? 'Scotch + Sicilian Dragon' : (p.preset==='yatta' ? 'Italian + Sicilian Dragon + Scandi/French/Alapin' : 'Custom repertoire');
+    return '<button class="prof-card'+(on?' on':'')+'" data-pid="'+escHtml(p.id)+'">' +
+      '<span class="p-ico">'+escHtml(p.icon||'♟')+'</span>' +
+      '<div class="p-meta"><div class="p-name">'+escHtml(p.name)+'</div><div class="p-desc">'+escHtml(desc)+' · '+escHtml(profileStatsSummary(p.id))+'</div></div>' +
+      (on?'<span class="p-tag">ACTIVE</span>':'') +
+    '</button>';
+  }).join('');
+  list.querySelectorAll('[data-pid]').forEach(b=>{
+    b.onclick = ()=>{ switchProfile(b.dataset.pid); $('profileModal').style.display='none'; SHOW_FIRST_LAUNCH=false; };
+  });
+}
+function switchProfile(pid){
+  if(!PROFILES.list.some(p=>p.id===pid)) return;
+  penalizeIfDirty();
+  exitSandbox(true); cancelBlitzRun();
+  if(pid !== PROFILE_ID){
+    save(); saveNotes(); saveBlitz(); saveStudyTime(); savePatches(); savePosErr(); savePosM(); saveDailyStat(); savePrefs(); saveGapSkip(); saveProfileTiers(); saveRevlog();
+    flushDirtyStorageNow();
+    PROFILE_ID = pid; PROFILES.active = pid; saveProfiles();
+    scheduleNativeMirror();
+  }
+  S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
+  S.tab=0; S.sel='random'; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all';
+  if($('treePanel')) $('treePanel').style.display='none';
+  if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
+  if($('statsPanel')) $('statsPanel').style.display='none';
+  if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+  S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null; S.startReason=''; S.lastFinish=null; S.sessionStats={done:0,lockedIn:0,goalToasted:false}; sessionSec=0; sessionLastActiveAt=Date.now(); sessionDayKey=localDayKey(); GAME_SCAN=null;
+  loadPrefsForProfile();
+  loadStorage();
+  migrateSt15();
+  migrateSt16();
+  migrateSt17();
+  migrateSt18();
+  migrateSt23();
+  applyTheme(S.theme);
+  rebuildRepertoire();
+  migratePosKeysForLegalEp();
+  seedPosM();
+  if($('gmUser')){ try{ $('gmUser').value=localStorage.getItem(pKey('gmUser'))||''; }catch(e){} }
+  if($('gmOut')){ $('gmOut').style.display='none'; $('gmOut').innerHTML=''; }
+  if($('gmText')) $('gmText').value='';
+  if(typeof refreshPgnGrp==='function') refreshPgnGrp();
+  if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
+  renderActiveMixChips();
+  buildFilt(); buildStructSel(); buildTabs(); buildSel();
+  updateBackupStatus(); renderStudyTime(); updateProfileBtn(); applyAdvToolsUI();
+  setMsg('Switched to '+currentProfile().name,'info');
+  startLine(true);
+}
+
+// ======================= v16: TOAST, FINISH CARD & 2-LEVEL REPERTOIRE CUSTOMIZER =======================
+let TOAST_TIMER = null;
+function showToast(txt){
+  const el = $('milestoneToast');
+  if(!el || !txt) return;
+  el.textContent = txt;
+  el.classList.add('show');
+  if(TOAST_TIMER) clearTimeout(TOAST_TIMER);
+  TOAST_TIMER = setTimeout(()=>{ el.classList.remove('show'); }, 2600);
+}
+
+function buildFinishCardHtml(){
+  const lf = S.lastFinish;
+  if(!lf || !S.done || !S.line || lf.line.id !== S.line.id) return '';
+  if(lf.mode === 'learn'){
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc ok">Lesson Complete</span><span class="fc-time">'+lf.totalUser+' moves · '+lf.elapsedSec+'s</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+      '<button class="fc-cta" id="fcDrillBtn">⚡ Drill This Line</button>' +
+    '</div>';
+  }
+  const pct = lf.totalUser ? Math.round((lf.cleanCnt / lf.totalUser) * 100) : 100;
+  if(lf.mode === 'intro'){
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc ok">Moves Seen · '+lf.totalUser+' moves</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+      '<div class="fc-srs"><span class="fc-chip">New</span><span class="fc-arrow">→</span><span class="fc-chip lrn">Learning · '+ankiCfg().learnSteps[0]+'m lock-in</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
+  if(lf.mode === 'extIntro'){
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc ok">New Tail Seen · '+lf.totalUser+' moves</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+      '<div class="fc-srs"><span class="fc-chip">Extended</span><span class="fc-arrow">→</span><span class="fc-chip lrn">'+ankiCfg().learnSteps[0]+'m tail check · FSRS kept</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
+  if(lf.mode === 'practice'){
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc '+(lf.ok?'ok':'warn')+'">'+(lf.ok?'Practice Replay Clean':'Practice Replay')+' · '+lf.cleanCnt+'/'+lf.totalUser+'</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
+  if(lf.mode === 'reinforce'){
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc '+(lf.ok?'ok':'warn')+'">'+(lf.ok?'Slip Reinforced':'Retry Again')+' · '+lf.cleanCnt+'/'+lf.totalUser+'</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
+  // mode === 'drill'
+  const r = lf.res, b = lf.before;
+  const slipMv = lf.firstSlipPly >= 0 ? fmtPlySan(S.line, lf.firstSlipPly) : '';
+  const effQ = lf.overridden ? (lf.overridden === 'easy' ? 'good' : 'again') : lf.q;
+  const accCls = effQ==='good' ? 'ok' : ((effQ==='hard'||effQ==='partial') ? 'warn' : 'bad');
+  const accTxt = lf.q==='good'
+    ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+pct+'%')
+    : (lf.isHesitation
+      ? (lf.cleanCnt+'/'+lf.totalUser+' clean · slow recall')
+      : (lf.cleanCnt+'/'+lf.totalUser+' · '+(lf.q==='partial'?'Partial':(lf.q==='hard'?'Hard':'Again'))+(slipMv?' at '+slipMv:'')));
+  const chipCls = st => st==='review'?'rev':(st==='relearning'?'rel':'lrn');
+  let srsHtml = '<span class="fc-chip '+chipCls(b.state)+'">'+escHtml(fmtStateLabel(b.state, b.ivl))+'</span>' +
+    '<span class="fc-arrow">→</span>' +
+    '<span class="fc-chip '+chipCls(r.state)+'">'+escHtml(fmtStateLabel(r.state, r.ivl))+'</span>';
+  if(r.warmup) srsHtml += '<span class="fc-ease">warm-up</span>';
+  else if(r.retryCleared) srsHtml += '<span class="fc-ease">retry cleared</span>';
+  else if(r.sameDayRepeat) srsHtml += '<span class="fc-ease">same-day practice</span>';
+  else if(r.partialConfirm) srsHtml += '<span class="fc-ease">1d confirm · S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
+  else if(lf.q==='partial' && r.early) srsHtml += '<span class="fc-ease">early practice · FSRS kept</span>';
+  else if(r.early) srsHtml += '<span class="fc-ease">early · S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
+  else if((r.S||0) > 0) srsHtml += '<span class="fc-ease">S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
+  else srsHtml += '<span class="fc-ease">D '+((r.D||5).toFixed(1))+'</span>';
+
+  const whyHtml = (!lf.overridden && lf.gradeReason)
+    ? '<div class="fc-why">'+escHtml(lf.gradeReason)+'</div>'
+    : '';
+
+  const his = [];
+  (lf.highlights||[]).forEach(h=>his.push('<span>'+escHtml(h.text)+'</span>'));
+  if(lf.newAuto > 0) his.push('<span>+'+lf.newAuto+' move'+(lf.newAuto>1?'s':'')+' now Automatic</span>');
+  if(lf.slowestMove && !lf.slowestMove.afk && lf.slowestMove.sec >= 4){
+    his.push('<span class="slow">Slowest: '+escHtml(fmtPlySan(S.line, lf.slowestMove.ply))+' ('+lf.slowestMove.sec.toFixed(1)+'s)</span>');
+  }
+  const isStubborn = !!(r.leech || (r.state==='learning' && (r.lapses||0)>=3));
+  if(r.leech) his.push('<span class="leech">Leech · '+r.lapses+' lapses</span>');
+  else if(isStubborn) his.push('<span class="leech">Stubborn · '+r.lapses+' lapses</span>');
+  if(lf.lastWrong){
+    his.push('<button id="fcCheckWrongBtn" style="padding:2px 8px;font-size:11px;border-radius:6px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer">Check '+escHtml(lf.lastWrong.badSan)+'</button>');
+  }
+  if(isStubborn && S.line && S.line.keys){
+    his.push('<button id="fcFixWeakBtn" style="padding:2px 8px;font-size:11px;border-radius:6px;border:1px solid var(--bad);background:transparent;color:var(--ink);cursor:pointer">⚡ Fix weak move</button>');
+  }
+  const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
+
+  const easyIvl = easyPreviewIvl(b, Date.now(), ankiCfg()).ivl;
+  const ovrHtml = '<div class="fc-ovr"><span>Adjust:</span>' +
+    '<button id="fcEasyBtn" class="'+(lf.overridden==='easy'?'picked':'')+'">Too easy (→ '+fmtInterval(easyIvl)+')</button>' +
+    '<button id="fcShakyBtn" class="'+(lf.overridden==='shaky'?'picked':'')+'">Felt shaky (→ '+((b.state==='relearning'||(b.state==='review'&&!b.extPending))?ankiCfg().relearnSteps[0]:ankiCfg().learnSteps[0])+'m)</button>' +
+    (lf.overridden ? '<span style="color:var(--ok)">Updated</span>' : '') +
+  '</div>';
+  return '<div class="fc-box">' +
+    '<div class="fc-top"><span class="fc-acc '+accCls+'">'+escHtml(accTxt)+'</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+    '<div class="fc-srs">'+srsHtml+'</div>' +
+    whyHtml +
+    hiHtml +
+    (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    ovrHtml +
+  '</div>';
+}
+
+function wireFinishCardHandlers(idea){
+  if($('fcDrillBtn')) $('fcDrillBtn').onclick = () => {
+    const l = S.line; if(!l) return;
+    S.mode = 'drill'; S.sel = l.id;
+    document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
+    buildTabs(); buildSel(); startLine(false);
+  };
+  if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => { if(S.lastFinish && S.lastFinish.lastWrong) checkWrongMoveInSandbox(S.lastFinish.lastWrong); };
+  if($('fcEasyBtn')) $('fcEasyBtn').onclick = () => overrideLastGrade('easy');
+  if($('fcShakyBtn')) $('fcShakyBtn').onclick = () => overrideLastGrade('shaky');
+  if($('fcFixWeakBtn')) $('fcFixWeakBtn').onclick = () => {
+    const l = S.line; if(!l || !l.keys) return;
+    const now = Date.now(), want = l.side==='w'?0:1;
+    let best = null;
+    for(let k=want; k<l.moves.length; k+=2){
+      const pk = l.keys[k], pe = pk && POS_ERR[pk];
+      const st = pe ? posErrStatus(pe, now) : null;
+      if(st && st.tier !== 'fixed'){
+        if(!best || st.weight > best.weight) best = { line:l, ply:k, key:pk, weight:st.weight };
+      }
+    }
+    if(!best){
+      const fbPly = (S.lastFinish && S.lastFinish.firstSlipPly >= 0) ? S.lastFinish.firstSlipPly : want;
+      best = { line:l, ply:fbPly, key:l.keys[fbPly], weight:1 };
+    }
+    S.spotDrill = true; S.spotQueue = [best]; S.spotTotal = 1; S.spotCleared = 0; S.spotCur = null;
+    startLine(true);
+  };
+}
+
+
+$('board').addEventListener('pointerdown', e=>{
+  if(isTreeOpen()) return;
+  if(e.button && e.button !== 0) return;
+  if(S.restartArmedUntil) disarmRestartConfirm(false);
+  const sqEl = e.target.closest('.sq');
+  if(!sqEl) return;
+  const i = +sqEl.dataset.i;
+  const curPos = S.sandbox ? sbCurrentPos() : S.pos;
+  const turnSide = S.sandbox ? curPos.turn : (S.line ? S.line.side : null);
+  const p = curPos.b[i];
+  const canDragPiece = userTurn() && !isSparEngineTurn() && p && colorOf(p) === turnSide;
+
+  cleanupDrag();
+  DRAG = {
+    pointerId: e.pointerId,
+    startX: e.clientX, startY: e.clientY,
+    fromSq: i, piece: p, canDrag: canDragPiece,
+    dragging: false, ghost: null, srcPcEl: sqEl.querySelector('.pc'), overSq: -1, overEl: null
+  };
+  try{ $('board').setPointerCapture(e.pointerId); }catch(err){}
+});
+
+$('board').addEventListener('pointermove', e=>{
+  if(!DRAG || e.pointerId !== DRAG.pointerId || !DRAG.canDrag) return;
+  const dist = Math.hypot(e.clientX - DRAG.startX, e.clientY - DRAG.startY);
+  if(!DRAG.dragging && dist >= 8){
+    DRAG.dragging = true;
+    const g = document.createElement('div');
+    g.className = 'drag-ghost ' + (isW(DRAG.piece) ? 'pw' : 'pb');
+    g.style.left = '0px';
+    g.style.top = '0px';
+    g.style.willChange = 'transform';
+    g.textContent = GLYPH[DRAG.piece.toUpperCase()];
+    document.body.appendChild(g);
+    DRAG.ghost = g;
+    if(DRAG.srcPcEl) DRAG.srcPcEl.classList.add('dragging');
+  }
+  if(DRAG.dragging && DRAG.ghost){
+    DRAG.ghost.style.transform = 'translate3d(' + e.clientX + 'px,' + e.clientY + 'px,0) translate(-50%,-55%) scale(1.18)';
+    const sq = squareAtPoint(e.clientX, e.clientY);
+    if(sq !== DRAG.overSq){
+      if(DRAG.overEl) DRAG.overEl.classList.remove('drop-over');
+      DRAG.overSq = sq;
+      DRAG.overEl = sq >= 0 ? $('board').querySelector(`.sq[data-i="${sq}"]`) : null;
+      if(DRAG.overEl && sq !== DRAG.fromSq) DRAG.overEl.classList.add('drop-over');
+    }
+  }
+});
+
+$('board').addEventListener('pointerup', e=>{
+  if(isTreeOpen()){ cleanupDrag(); return; }
+  if(!DRAG || e.pointerId !== DRAG.pointerId) return;
+  const d = DRAG;
+  cleanupDrag();
+  if(d.dragging){
+    const toSq = squareAtPoint(e.clientX, e.clientY);
+    if(toSq >= 0 && toSq !== d.fromSq){
+      attemptMove(d.fromSq, toSq);
+    } else if(toSq === d.fromSq){
+      onTap(d.fromSq);
+    }
+    return;
+  }
+  // Check Learn/review swipe on non-drag gestures
+  const dx = e.clientX - d.startX, dy = e.clientY - d.startY;
+  if(S.sandbox && Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.5){
+    if(dx<0) sbRedo(); else sbUndo();
+    return;
+  }
+  if(!S.sandbox && S.mode!=='blitz' && Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.5 && (S.mode==='learn'||S.done||S.graded)){
+    jumpToPly(S.ply + (dx<0 ? 1 : -1));
+    return;
+  }
+  onTap(d.fromSq);
+});
+$('board').addEventListener('pointercancel', cleanupDrag);
+
+
+$('q').addEventListener('input',renderResults);
+$('results').addEventListener('click',e=>{
+  const d=e.target.closest('.res');
+  if(d&&RES[+d.dataset.k]){
+    const r=RES[+d.dataset.k];
+    $('q').value=''; renderResults(); $('q').blur();
+    openLineInLearn(r.l, r.m ? (r.m.hits[r.m.hits.length-1]+1) : r.l.moves.length);
+  }
+});
+
+// ======================= UI EVENTS =======================
+$('moves').addEventListener('click',e=>{
+  const el=e.target.closest('.mv');
+  if(!el) return;
+  if(S.sandbox){
+    if(el.dataset.sb!==undefined) sbJumpTo(+el.dataset.sb + 1);
+    else if(el.dataset.k!==undefined) sbJumpToBook(+el.dataset.k + 1);
+    return;
+  }
+  if(el.dataset.k===undefined) return;
+  if(S.mode!=='blitz' && (S.mode==='learn'||S.done||S.graded)) jumpToPly(+el.dataset.k + 1);
+});
+$('tabs').addEventListener('click',e=>{
+  const b=e.target.closest('.tab'); if(!b) return;
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun();
+  S.tab=+b.dataset.t; S.sel='random'; S.struct='all';
+  buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true);
+  if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
+});
+$('lineSel').addEventListener('change',e=>{
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun();
+  if(window.__closeTree && $('treePanel') && $('treePanel').style.display!=='none') window.__closeTree();
+  S.sel=e.target.value; setMsg('',''); startLine(true);
+});
+$('structSel').addEventListener('change',e=>{
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun();
+  S.struct=e.target.value; S.sel='random'; buildTabs(); buildSel(); setMsg('',''); startLine(true);
+  if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
+});
+document.querySelectorAll('#modeSeg button').forEach(b=>b.addEventListener('click',()=>{
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun();
+  S.mode=b.dataset.mode;
+  document.querySelectorAll('#modeSeg button').forEach(x=>{
+    x.classList.toggle('on', x===b && S.mode!=='blitz');
+    x.classList.toggle('blitz-on', x===b && S.mode==='blitz');
+  });
+  $('blitzOver').style.display='none';
+  setMsg('',''); startLine(S.mode==='blitz');
+}));
+document.querySelectorAll('#filt button').forEach(b=>b.addEventListener('click',()=>{
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); S.filt=b.dataset.f; savePrefs();
+  S.sel='random'; buildFilt(); buildStructSel(); buildTabs(); buildSel(); setMsg('',''); startLine(true);
+  if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
+}));
+$('startModeBtn').addEventListener('click',()=>{
+  const order=['smart','full','branch'];
+  S.startMode = order[(order.indexOf(S.startMode)+1)%order.length];
+  savePrefs();
+  if(S.mode==='drill'&&!S.spotDrill&&!S.done&&!S.graded&&S.mistakes===0&&!S.usedHint) startLine(false);
+  else render();
+});
+$('spotDrillBtn').addEventListener('click',()=>toggleSpotDrill());
+if($('learnBranchBtn')) $('learnBranchBtn').addEventListener('click',()=>{ if(S.line && S.line.bp>0) jumpToPly(S.line.bp); });
+if($('hideNameBtn')) $('hideNameBtn').addEventListener('click',()=>{ S.hideName=!S.hideName; savePrefs(); render(); });
+if($('autoNextBtn')) $('autoNextBtn').addEventListener('click',()=>{ S.autoNext=!S.autoNext; if(!S.autoNext) cancelAutoNext(); savePrefs(); render(); });
+if($('idea')) $('idea').addEventListener('pointerdown', cancelAutoNext);
+if($('sbDiff')) $('sbDiff').addEventListener('change',e=>{ S.sparDiff=e.target.value; savePrefs(); SF_FEN=''; runSandboxEngine(); });
+$('sandboxBtn').addEventListener('click',()=>{ if(S.sandbox) exitSandbox(); else enterSandbox(); });
+if($('sbUndoBtn')) $('sbUndoBtn').addEventListener('click',sbUndo);
+if($('sbResetBtn')) $('sbResetBtn').addEventListener('click',sbReset);
+if($('sbExitBtn')) $('sbExitBtn').addEventListener('click',()=>exitSandbox());
+$('sbUndoBtn2').addEventListener('click',sbUndo);
+$('sbRedoBtn2').addEventListener('click',sbRedo);
+$('sbResetBtn2').addEventListener('click',sbReset);
+$('sbExitBtn2').addEventListener('click',()=>exitSandbox());
+
+$('bhStartBtn').addEventListener('click',startBlitzRun);
+$('hintBtn').addEventListener('click',()=>{
+  if(!userTurn()||S.sandbox) return;
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  S.hint=Math.min(2,S.hint+1);
+  if(S.mode==='drill'){
+    S.usedHint=true;
+    if(!S.intro && !S.extIntro){
+      if(S.plyHinted) S.plyHinted.add(S.ply);
+      S.plyHintLevel = S.plyHintLevel || {};
+      S.plyHintLevel[S.ply] = Math.max(S.plyHintLevel[S.ply] || 0, S.hint);
+    }
+  }
+  render();
+});
+$('restartBtn').addEventListener('click',()=>requestRestartLine(false));
+$('nextBtn').addEventListener('click',advanceNextLine);
+$('prevPlyBtn').addEventListener('click',()=>jumpToPly(S.ply-1));
+$('nextPlyBtn').addEventListener('click',()=>jumpToPly(S.ply+1));
+$('muteBtn').addEventListener('click',()=>{ S.muted=!S.muted; savePrefs(); render(); });
+$('themeBtn').addEventListener('click',()=>{
+  S.theme=(S.theme+1)%THEMES.length; applyTheme(S.theme); savePrefs();
+  setMsg('🎨 Board theme: '+THEMES[S.theme].name,'info'); render();
+});
+
+// Tool drawer tabs
+function applyAdvToolsUI(){
+  const show=!!S.advTools;
+  document.querySelectorAll('.tb-tabs button[data-adv="1"]').forEach(b=>{
+    b.style.display=show?'':'none';
+    if(!show && b.classList.contains('on')){
+      b.classList.remove('on');
+      const dr=$('dr-'+b.dataset.dr); if(dr) dr.classList.remove('open');
+    }
+  });
+  if($('tbAdvBtn')){
+    $('tbAdvBtn').classList.toggle('on', show);
+    $('tbAdvBtn').textContent=show?'Hide Adv':'⋯ Advanced';
+  }
+}
+if($('tbAdvBtn')) $('tbAdvBtn').addEventListener('click',()=>{
+  S.advTools=!S.advTools; savePrefs(); applyAdvToolsUI();
+});
+document.querySelectorAll('.tb-tabs button[data-dr]').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    const id='dr-'+btn.dataset.dr;
+    const isOpen=$(id).classList.contains('open');
+    document.querySelectorAll('.drawer').forEach(d=>d.classList.remove('open'));
+    document.querySelectorAll('.tb-tabs button').forEach(x=>x.classList.remove('on'));
+    if(!isOpen){
+      $(id).classList.add('open'); btn.classList.add('on');
+      const _tb=TABS[S.tab]; if(btn.dataset.dr==='pgn' && _tb && _tb.gid) $('pgnGrp').value=_tb.gid;
+    }
+  });
+});
+
+// Safe clipboard copy (never uses window.prompt)
+function execCopyTextarea(txt){
+  const ta=document.createElement('textarea');
+  ta.value=txt; ta.setAttribute('readonly','');
+  ta.style.cssText='position:fixed;top:-9999px;left:-9999px;opacity:0';
+  document.body.appendChild(ta);
+  ta.focus(); ta.select(); ta.setSelectionRange(0, txt.length);
+  let ok=false;
+  try{ ok=document.execCommand('copy'); }catch(e){ ok=false; }
+  ta.remove();
+  return ok;
+}
+async function copyTextSafe(txt, label){
+  let copied=false;
+  try{ if(navigator.clipboard && window.isSecureContext){ await navigator.clipboard.writeText(txt); copied=true; } }catch(e){}
+  if(!copied) copied=execCopyTextarea(txt);
+  $('aiOutWrap').style.display='block';
+  $('aiOutText').value=txt;
+  $('aiOutInfo').textContent=label+' · '+txt.length.toLocaleString()+' chars, '+txt.split('\n').length+' lines';
+  if(copied) setMsg('✅ '+label+' copied!','ok');
+  else setMsg('Use ⬇ .txt download or tap Select All below','info');
+  render();
+}
+
+// AI Sync handlers
+$('aiDlTabBtn').addEventListener('click',()=>{
+  const groups=activeGroupsForExport(false);
+  const slug=groups.length===1?groups[0].id:currentProfile().id;
+  const txt=exportTextForAI(false, $('aiIncBp').checked, $('aiIncCoach')?$('aiIncCoach').checked:true);
+  downloadFile(`ai-prompt-${slug}-${new Date().toISOString().slice(0,10)}.txt`, txt, 'text/plain;charset=utf-8');
+  setMsg(`✅ Exported ai-prompt-${slug}.txt (${txt.length.toLocaleString()} chars)`,'ok'); render();
+});
+$('aiDlAllBtn').addEventListener('click',()=>{
+  const txt=exportTextForAI(true, $('aiIncBp').checked, $('aiIncCoach')?$('aiIncCoach').checked:true);
+  downloadFile(`ai-prompt-full-${new Date().toISOString().slice(0,10)}.txt`, txt, 'text/plain;charset=utf-8');
+  setMsg(`✅ Exported ai-prompt-full.txt (${txt.length.toLocaleString()} chars)`,'ok'); render();
+});
+$('aiCopyTabBtn').addEventListener('click',()=>copyTextSafe(exportTextForAI(false, $('aiIncBp').checked, $('aiIncCoach')?$('aiIncCoach').checked:true), 'Current tab + AI spec'));
+$('aiCopyAllBtn').addEventListener('click',()=>copyTextSafe(exportTextForAI(true, $('aiIncBp').checked, $('aiIncCoach')?$('aiIncCoach').checked:true), 'Full repertoire + AI spec'));
+$('aiCopyBlurbBtn').addEventListener('click',()=>copyTextSafe(buildAIBlurb(), 'AI Prompt Blurb'));
+$('aiDlJsonTabBtn').addEventListener('click',()=>{ const pack=buildRepertoirePack(false); downloadFile(`repertoire-pack-${pack.scope}-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(pack, null, 2), 'application/json'); setMsg(`✅ Exported ${pack.scope}.json`,'ok'); render(); });
+$('aiDlJsonAllBtn').addEventListener('click',()=>{ const pack=buildRepertoirePack(true); downloadFile(`repertoire-pack-full-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(pack, null, 2), 'application/json'); setMsg(`✅ Exported full .json (${ALL.length} lines)`,'ok'); render(); });
+$('aiSelOutBtn').addEventListener('click',()=>{
+  const ta=$('aiOutText'); ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length);
+  const ok=execCopyTextarea(ta.value);
+  setMsg(ok?'✅ Copied!':'Selected — press Copy','ok'); render();
+});
+$('aiCloseOutBtn').addEventListener('click',()=>{$('aiOutWrap').style.display='none';});
+$('aiUploadPatchBtn').addEventListener('click',()=>$('aiPatchFile').click());
+$('aiPatchFile').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const rd=new FileReader();
+  rd.onload=()=>{ $('aiPatchText').value=rd.result; $('aiCheckBtn').click(); };
+  rd.readAsText(f); e.target.value='';
+});
+$('aiCheckBtn').addEventListener('click',()=>{
+  const box=$('aiPreview'); box.style.display='block'; PENDING_AI_PATCH=null; $('aiApplyBtn').disabled=true;
+  try{
+    const res=validateAIPatch($('aiPatchText').value);
+    const {patch, errs, warns}=res;
+    let h=`<div><b>Patch summary:</b> +${patch.add.length} add · ~${patch.update.length} update · -${patch.remove.length} remove</div>`;
+    errs.forEach(e=>{ h+=`<div class="pv-err">❌ ${escHtml(e)}</div>`; });
+    warns.forEach(w=>{ h+=`<div class="pv-warn">${escHtml(w)}</div>`; });
+    const cfAdds = patch.add.map((a,i)=>({a,i})).filter(x=>x.a._conflict);
+    const cfUpds = patch.update.map((u,i)=>({u,i})).filter(x=>x.u._conflict);
+    if(cfAdds.length){
+      h+=cfAdds.map(({a,i})=>{
+        const c=a._conflict, mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.'), cnt=c.count||1;
+        const vsTxt = cnt>1 ? `${cnt} Core lines (e.g. ${escHtml(c.lineName)})` : `Core <b>${escHtml(c.lineName)}</b>`;
+        const optAlt = cnt>1 ? `Demote new → Alt (keep ${cnt} Core lines at ${mv}${escHtml(c.oldSan)})` : `Demote new → Alt (keep "${escHtml(c.lineName)}" Core)`;
+        const optSwap = cnt>1 ? `Make new Core at ${mv}${escHtml(c.newSan)} (demote all ${cnt} Core lines → Alt)` : `Make new Core (demote "${escHtml(c.lineName)}" → Alt)`;
+        return `<div class="pv-item" style="display:block"><div style="font-size:11.5px;margin-bottom:4px"><b>${escHtml(a.n)}</b> (${mv}${escHtml(c.newSan)}) vs ${vsTxt} (${mv}${escHtml(c.oldSan)})</div><select data-ai-res="${i}" style="width:100%"><option value="alt" ${a._res==='alt'?'selected':''}>${optAlt}</option><option value="swap" ${a._res==='swap'?'selected':''}>${optSwap}</option></select></div>`;
+      }).join('');
+    }
+    if(cfUpds.length){
+      h+=cfUpds.map(({u,i})=>{
+        const c=u._conflict, mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.'), cnt=c.count||1;
+        const vsTxt = cnt>1 ? `${cnt} Core lines (e.g. ${escHtml(c.lineName)})` : `Core <b>${escHtml(c.lineName)}</b>`;
+        return `<div class="pv-item" style="display:block"><div style="font-size:11.5px;margin-bottom:4px">Update <b>${escHtml(u.n||u.id)}</b> (${mv}${escHtml(c.newSan)}) vs ${vsTxt} (${mv}${escHtml(c.oldSan)})</div><select data-ai-ures="${i}" style="width:100%"><option value="alt" ${u._res==='alt'?'selected':''}>Demote updated → Alt</option><option value="swap" ${u._res==='swap'?'selected':''}>Make updated Core (demote conflicting → Alt)</option></select></div>`;
+      }).join('');
+    }
+    if(!errs.length){
+      h+=`<div class="pv-ok">✅ All moves compiled legally! Ready to apply.</div>`;
+      PENDING_AI_PATCH=patch; $('aiApplyBtn').disabled=false;
+    }
+    box.innerHTML=h;
+    box.querySelectorAll('select[data-ai-res]').forEach(sel=>{
+      sel.onchange=()=>{ if(PENDING_AI_PATCH && PENDING_AI_PATCH.add[+sel.dataset.aiRes]) PENDING_AI_PATCH.add[+sel.dataset.aiRes]._res=sel.value; };
+    });
+    box.querySelectorAll('select[data-ai-ures]').forEach(sel=>{
+      sel.onchange=()=>{ if(PENDING_AI_PATCH && PENDING_AI_PATCH.update[+sel.dataset.aiUres]) PENDING_AI_PATCH.update[+sel.dataset.aiUres]._res=sel.value; };
+    });
+  }catch(e){
+    box.innerHTML=`<div class="pv-err">❌ Invalid JSON: ${escHtml(e.message)}</div>`;
+  }
+});
+$('aiApplyBtn').addEventListener('click',async()=>{
+  if(!PENDING_AI_PATCH) return;
+  const {add, update, remove}=PENDING_AI_PATCH;
+  const effById=new Map();
+  getEffectiveData().forEach(g=>g.lines.forEach(l=>effById.set(l.id, l)));
+  const baseById=new Map();
+  DATA.forEach(g=>g.lines.forEach(l=>baseById.set(l.id, {g, l})));
+  let tierCh=false;
+  const swappedToAlt=new Set();
+  remove.forEach(id=>{
+    PATCHES.added=PATCHES.added.filter(x=>x.id!==id);
+    delete PATCHES.updated[id];
+    if(PROFILE_TIERS[id]){ delete PROFILE_TIERS[id]; tierCh=true; }
+    if(!PATCHES.removed.includes(id)) PATCHES.removed.push(id);
+  });
+  update.forEach(u=>{
+    const cf=u._conflict, res=u._res||'alt';
+    delete u._conflict; delete u._res;
+    if(cf){
+      if(res==='swap'){
+        (cf.lineIds || [cf.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); });
+        delete PROFILE_TIERS[u.id]; swappedToAlt.delete(u.id);
+        u.t='core'; tierCh=true;
+      } else { u.t='alt'; }
+    }
+    const oldL=effById.get(u.id);
+    if(u.resetSrs || (u.m && oldL && u.m !== oldL.m)){
+      syncSrsOnLineMoveChange(u.id, oldL ? oldL.m : '', u.m || '', !!u.resetSrs);
+    }
+    if(u.t && PROFILE_TIERS[u.id] && !swappedToAlt.has(u.id)){ delete PROFILE_TIERS[u.id]; tierCh=true; }
+    const inAdd=PATCHES.added.find(x=>x.id===u.id);
+    if(inAdd) Object.assign(inAdd, u);
+    else PATCHES.updated[u.id]=Object.assign({}, PATCHES.updated[u.id]||{}, u);
+  });
+  add.forEach(a=>{
+    const cf=a._conflict, res=a._res||'alt';
+    delete a._conflict; delete a._res;
+    if(cf){
+      if(res==='swap'){
+        (cf.lineIds || [cf.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); });
+        delete PROFILE_TIERS[a.id]; swappedToAlt.delete(a.id);
+        a.t='core'; tierCh=true;
+      }
+      else { a.t='alt'; }
+    } else if(!a.t){
+      a.t = (a.k==='p') ? 'trap' : 'core';
+    }
+    const oldL = effById.get(a.id);
+    const baseHit = baseById.get(a.id);
+    if(oldL && a.m && a.m !== oldL.m) syncSrsOnLineMoveChange(a.id, oldL.m, a.m, false);
+    if(a.t && PROFILE_TIERS[a.id] && !swappedToAlt.has(a.id)){ delete PROFILE_TIERS[a.id]; tierCh=true; }
+    if(baseHit && baseHit.g.id === a.gid){
+      PATCHES.removed=PATCHES.removed.filter(id=>id!==a.id);
+      PATCHES.added=PATCHES.added.filter(x=>x.id!==a.id);
+      const upd = Object.assign({}, a); delete upd.gid;
+      PATCHES.updated[a.id] = Object.assign({}, PATCHES.updated[a.id]||{}, upd);
+    } else if(baseHit){
+      delete PATCHES.updated[a.id];
+      if(!PATCHES.removed.includes(a.id)) PATCHES.removed.push(a.id);
+      PATCHES.added=PATCHES.added.filter(x=>x.id!==a.id);
+      PATCHES.added.push(a);
+    } else {
+      PATCHES.removed=PATCHES.removed.filter(id=>id!==a.id);
+      PATCHES.added=PATCHES.added.filter(x=>x.id!==a.id);
+      PATCHES.added.push(a);
+    }
+  });
+  if(tierCh) saveProfileTiers();
+  reconcilePatchesAgainstData(); savePatches(); save(); rebuildRepertoire(); refreshDailySnap();
+  const savedDisk = await persistRepertoireToDisk();
+  PENDING_AI_PATCH=null; $('aiApplyBtn').disabled=true; $('aiPatchText').value=''; $('aiPreview').style.display='none';
+  buildTabs(); buildStructSel(); buildSel();
+  setMsg(`✅ AI Patch applied (+${add.length} / ~${update.length} / -${remove.length})`+(savedDisk?' · Saved to repertoire.js!':''),'ok');
+  startLine(true);
+});
+
+// PGN Study Importer handlers
+let PARSED_PGN=[];
+$('pgnUploadBtn').addEventListener('click',()=>$('pgnFile').click());
+$('pgnFile').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const rd=new FileReader();
+  rd.onload=()=>{ $('pgnText').value=rd.result; $('pgnParseBtn').click(); };
+  rd.readAsText(f); e.target.value='';
+});
+$('pgnParseBtn').addEventListener('click',()=>{
+  const raw=$('pgnText').value.trim();
+  const box=$('pgnPreview'); box.style.display='block';
+  if(!raw){ box.innerHTML='<div class="pv-err">Paste PGN text or load a .pgn file first.</div>'; return; }
+  const gid=$('pgnGrp').value;
+  const opts={
+    oppOnly:$('pgnOppOnly').checked,
+    skipBad:$('pgnSkipBad').checked,
+    trimOpp:$('pgnTrimOpp').checked,
+    maxPlies:Math.max(0, +$('pgnMaxPly').value || 0),
+    resolveFen
+  };
+  const {results, warns}=parsePgnStudy(raw, gid, opts);
+  const pgnGObj=allGroups().find(x=>x.id===gid);
+  const pgnBatchIdx={w:new Map(), b:new Map()};
+  results.forEach(r=>{
+    r.checked = (r.checked !== false);
+    const lineGObj=allGroups().find(x=>x.id===r.line.gid) || pgnGObj;
+    if(lineGObj && r.line.k!=='p'){
+      const c=compile({...r.line, side:lineGObj.side});
+      if(!c.err){
+        let cf=S.activeGids.includes(lineGObj.id) ? findCoreConflictRaw(lineGObj.side, c.keys, c.moves, r.line.id) : findCoreConflictRaw(lineGObj.side, c.keys, c.moves, r.line.id, {sameGidOnly:lineGObj.id});
+        if(!cf){
+          const map=pgnBatchIdx[lineGObj.side], inAct=S.activeGids.includes(lineGObj.id);
+          outer: for(let k=(lineGObj.side==='w'?0:1); k<c.moves.length; k+=2){
+            const arr=map.get(c.keys[k]); if(!arr) continue;
+            const mv=c.moves[k];
+            for(const e of arr){
+              if(inAct ? !S.activeGids.includes(e.gid) : e.gid!==lineGObj.id) continue;
+              if(e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||'')) continue;
+              cf={ply:k, san:e.san, line:{id:e.id, n:e.n}, lineIds:[e.id]};
+              break outer;
+            }
+          }
+        }
+        if(cf){
+          r.conflict={ ply:cf.ply, newSan:c.sans[cf.ply], oldSan:cf.san, lineId:cf.line.id, lineName:cf.line.n, lineIds:cf.lineIds, count:cf.lineIds.length };
+          r.res='alt';
+        } else {
+          const map=pgnBatchIdx[lineGObj.side];
+          for(let k=(lineGObj.side==='w'?0:1); k<c.moves.length; k+=2){
+            let arr=map.get(c.keys[k]); if(!arr){ arr=[]; map.set(c.keys[k], arr); }
+            arr.push({gid:lineGObj.id, id:r.line.id, n:r.line.n, move:c.moves[k], san:c.sans[k]});
+          }
+        }
+      }
+    }
+  });
+  PARSED_PGN=results;
+  let h=`<div><b>Found ${results.length} new unique line${results.length===1?'':'s'}</b></div>`;
+  warns.forEach(w=>{ h+=`<div class="pv-warn">⚠️ ${escHtml(w)}</div>`; });
+  if(results.length){
+    h+=results.map((r,idx)=>{
+      let cfHtml='';
+      if(r.conflict){
+        const c=r.conflict, mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
+        const cnt=c.count||1;
+        const optAlt = cnt>1 ? `Demote new → Alt (keep ${cnt} Core lines at ${mv}${escHtml(c.oldSan)})` : `Demote new → Alt (keep "${escHtml(c.lineName)}" at ${mv}${escHtml(c.oldSan)})`;
+        const optSwap = cnt>1 ? `Make new Core at ${mv}${escHtml(c.newSan)} (demote all ${cnt} Core lines → Alt)` : `Make new Core at ${mv}${escHtml(c.newSan)} (demote "${escHtml(c.lineName)}" → Alt)`;
+        cfHtml=`<select data-pgn-res="${idx}" style="margin-top:4px;width:100%"><option value="alt" ${r.res==='alt'?'selected':''}>${optAlt}</option><option value="swap" ${r.res==='swap'?'selected':''}>${optSwap}</option></select>`;
+      }
+      return `<div class="pv-item"><input type="checkbox" data-pi="${idx}" checked><div><div><b>${escHtml(r.line.n)}</b> (${r.plies} plies${r.line.p?' · 🎯 arrows':''})</div><div class="pv-mv">${escHtml(r.line.m)}</div>${cfHtml}</div></div>`;
+    }).join('');
+  }
+  box.innerHTML=h;
+  box.querySelectorAll('input[data-pi]').forEach(cb=>{ cb.onchange=()=>{ PARSED_PGN[+cb.dataset.pi].checked=cb.checked; }; });
+  box.querySelectorAll('select[data-pgn-res]').forEach(sel=>{ sel.onchange=()=>{ PARSED_PGN[+sel.dataset.pgnRes].res=sel.value; }; });
+  $('pgnImportBtn').disabled = results.length===0;
+});
+$('pgnImportBtn').addEventListener('click',async()=>{
+  const chosenRecs=PARSED_PGN.filter(r=>r.checked);
+  if(!chosenRecs.length) return;
+  let tierCh=false;
+  chosenRecs.forEach(r=>{
+    if(r.conflict){
+      if(r.res==='swap'){ (r.conflict.lineIds || [r.conflict.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; }); delete PROFILE_TIERS[r.line.id]; r.line.t='core'; tierCh=true; }
+      else { r.line.t='alt'; }
+    } else if(!r.line.t){
+      r.line.t=(r.line.k==='p')?'trap':'core';
+    }
+    PATCHES.added.push(r.line);
+  });
+  if(tierCh) saveProfileTiers();
+  const chosen=chosenRecs.map(r=>r.line);
+  reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); refreshDailySnap();
+  const savedDisk = await persistRepertoireToDisk();
+  const gid=chosen[0].gid;
+  PARSED_PGN=[]; $('pgnImportBtn').disabled=true; $('pgnText').value=''; $('pgnPreview').style.display='none';
+  S.tab=tabIndexForGid(gid);
+  S.sel=chosen[0].id;
+  buildTabs(); buildStructSel(); buildSel();
+  const pgnG=getEffectiveData().find(x=>x.id===gid);
+  const pgnAudit=pgnG?auditGroupLines(pgnG.id,pgnG.side,pgnG.lines):[];
+  setMsg(`✅ Imported ${chosen.length} line${chosen.length>1?'s':''} from PGN`+(pgnAudit.length?` · ⚠️ ${pgnAudit.length} audit note(s) — check Share & Sync`:'')+(savedDisk?' · Saved to repertoire.js!':''),pgnAudit.length?'info':'ok');
+  startLine(true);
+});
+
+// Share & Sync handlers
+if($('expPackProfBtn')) $('expPackProfBtn').addEventListener('click',async()=>{
+  const pack=buildProfilePack();
+  const ok = await downloadFile(`repertoire-pack-${pack.scope}-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(pack, null, 2), 'application/json');
+  if(ok){ markBackupDone(); setMsg(`✅ Exported ${currentProfile().name}'s Profile Pack (${pack.groups.length} openings)`,'ok'); }
+  else setMsg('Export cancelled.','info');
+  render();
+});
+$('expPackTabBtn').addEventListener('click',async()=>{
+  const pack=buildRepertoirePack(false);
+  const slug=pack.scope;
+  const ok = await downloadFile(`repertoire-pack-${slug}-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(pack, null, 2), 'application/json');
+  if(ok){ markBackupDone(); setMsg(`✅ Exported clean Repertoire Pack (${slug}) — ready to share!`,'ok'); }
+  else setMsg('Export cancelled.','info');
+  render();
+});
+$('expPackAllBtn').addEventListener('click',async()=>{
+  const pack=buildRepertoirePack(true);
+  const ok = await downloadFile(`repertoire-pack-full-${new Date().toISOString().slice(0,10)}.json`, JSON.stringify(pack, null, 2), 'application/json');
+  if(ok){ markBackupDone(); setMsg(`✅ Exported full Repertoire Pack (${ALL.length} lines, no SRS/notes) — ready to share!`,'ok'); }
+  else setMsg('Export cancelled.','info');
+  render();
+});
+$('impPackBtn').addEventListener('click',()=>$('impPackFile').click());
+$('impPackFile').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const rd=new FileReader();
+  rd.onload=async()=>{
+    try{ await importRepertoirePack(rd.result); }
+    catch(err){ setMsg('❌ Pack import failed: '+err.message,'bad'); render(); }
+  };
+  rd.readAsText(f); e.target.value='';
+});
+if($('pgnExpFmt')) $('pgnExpFmt').addEventListener('change',e=>{
+  S.pgnFmt = (e.target.value === 'flat') ? 'flat' : 'tree';
+  savePrefs();
+});
+$('expPgnTabBtn').addEventListener('click',()=>{
+  const fmt = ($('pgnExpFmt') && $('pgnExpFmt').value) || S.pgnFmt || 'tree';
+  const sc = ($('pgnExpScope') && $('pgnExpScope').value) || 'auto';
+  const eff = getEffectiveData();
+  let groups, slug;
+  if(sc === 'full'){ groups = eff; slug = 'full'; }
+  else if(sc === 'active'){
+    groups = eff.filter(g=>S.activeGids.includes(g.id));
+    if(!groups.length) groups = eff;
+    slug = currentProfile().id;
+  } else if(sc !== 'auto'){
+    const hit = eff.find(g=>g.id===sc);
+    groups = hit ? [hit] : activeGroupsForExport(false);
+    slug = hit ? hit.id : (groups.length===1 ? groups[0].id : currentProfile().id);
+  } else {
+    groups = activeGroupsForExport(false);
+    slug = groups.length===1 ? groups[0].id : currentProfile().id;
+  }
+  const pgn = exportToPGN(groups, fmt);
+  const lineCnt = groups.reduce((s,g)=>s+(g.lines||[]).length, 0);
+  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).length).length : lineCnt;
+  downloadFile(`repertoire-${slug}${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
+  setMsg(`✅ Exported ${slug}.pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${lineCnt} lines)`,'ok'); render();
+});
+$('expPgnAllBtn').addEventListener('click',()=>{
+  const fmt = ($('pgnExpFmt') && $('pgnExpFmt').value) || S.pgnFmt || 'tree';
+  const groups = activeGroupsForExport(true);
+  const pgn = exportToPGN(groups, fmt);
+  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).length).length : ALL.length;
+  downloadFile(`repertoire-full${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
+  setMsg(`✅ Exported full repertoire .pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${ALL.length} lines)`,'ok'); render();
+});
+$('dlRepJsBtn').addEventListener('click',()=>{
+  const eff=getEffectiveData();
+  const txt = "// Opening Reps v32 — Repertoire Database\n" +
+    "/*__DATA_START__*/window.DATA = " + JSON.stringify(eff) + ";/*__DATA_END__*/\n" +
+    "window.LEGACY_MAP = " + JSON.stringify(window.LEGACY_MAP||{}) + ";\n";
+  downloadFile('repertoire.js', txt, 'application/javascript;charset=utf-8');
+  setMsg('✅ Downloaded repertoire.js ('+ALL.length+' lines)','ok'); render();
+});
+$('copyCodeBtn').addEventListener('click',async()=>{
+  const code=encodeSave();
+  let ok=false;
+  try{ if(navigator.clipboard && window.isSecureContext){ await navigator.clipboard.writeText(code); ok=true; } }catch(e){}
+  if(!ok) ok=execCopyTextarea(code);
+  if(ok){ markBackupDone(); setMsg('✅ Save code copied ('+Object.keys(ST).length+' lines, '+Object.keys(NOTES).length+' notes)','ok'); render(); }
+  else { $('syncBox').style.display='block'; $('syncText').value=code; $('syncText').select(); setMsg('Select & copy the save code below',''); render(); }
+});
+$('pasteCodeBtn').addEventListener('click',()=>{ $('syncBox').style.display='block'; $('syncText').value=''; $('syncText').focus(); });
+$('closeSyncBtn').addEventListener('click',()=>{ $('syncBox').style.display='none'; });
+$('applyPasteBtn').addEventListener('click',async()=>{
+  try{
+    if(await applySavePayload($('syncText').value)){
+      $('syncBox').style.display='none';
+      setMsg('✅ Progress & notes restored ('+Object.keys(ST).length+' lines)!','ok'); render();
+    }
+  }catch(e){ setMsg('❌ Invalid save code: '+e.message,'bad'); render(); }
+});
+$('exportJsonBtn').addEventListener('click',async()=>{
+  const content=JSON.stringify({v:4,profile:currentProfile(),ts:Date.now(),exported:new Date().toISOString(),st:ST,notes:NOTES,patches:PATCHES,blitz:BLITZ_REC,time:STUDY_TIME,posErr:POS_ERR,posM:POS_M,tiers:PROFILE_TIERS,revlog:REVLOG},null,2);
+  const ok = await downloadFile(PROFILE_ID+'-progress-'+new Date().toISOString().slice(0,10)+'.json', content, 'application/json');
+  if(ok){ markBackupDone(); setMsg('✅ Backup saved!','ok'); }
+  else setMsg('Backup cancelled.','info');
+  render();
+});
+$('importJsonBtn').addEventListener('click',()=>$('importFile').click());
+$('importFile').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const rd=new FileReader();
+  rd.onload=async()=>{
+    try{ if(await applySavePayload(rd.result)){ setMsg('✅ Imported '+f.name,'ok'); render(); } }
+    catch(err){ setMsg('❌ Import failed: '+err.message,'bad'); render(); }
+  };
+  rd.readAsText(f); e.target.value='';
+});
+$('clearPatchBtn').addEventListener('click',()=>{
+  if(!patchCount()){ setMsg('No unbaked local edits to revert.',''); render(); return; }
+  if(!confirm('Revert all '+patchCount()+' unbaked local edits back to repertoire.js?')) return;
+  PATCHES={added:[],updated:{},removed:[],groups:[]}; savePatches();
+  const validGids = new Set(DATA.map(g=>g.id));
+  S.activeGids = S.activeGids.filter(id=>validGids.has(id));
+  if(!S.activeGids.length) S.activeGids = PROFILE_PRESETS.nara.filter(id=>validGids.has(id));
+  if(!S.activeGids.length && DATA.length) S.activeGids = [DATA[0].id];
+  savePrefs();
+  rebuildRepertoire();
+  refreshDailySnap();
+  if(typeof refreshPgnGrp==='function') refreshPgnGrp();
+  renderActiveMixChips();
+  S.sel='random'; buildTabs(); buildStructSel(); buildSel(); setMsg('Reverted local edits.',''); startLine(true);
+});
+
+// Desktop keyboard shortcuts
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT') return;
+  if(e.key==='ArrowLeft'&&!S.sandbox&&S.mode!=='blitz'&&(S.mode==='learn'||S.done||S.graded)){ e.preventDefault(); jumpToPly(S.ply-1); }
+  else if(e.key==='ArrowRight'&&!S.sandbox&&S.mode!=='blitz'&&(S.mode==='learn'||S.done||S.graded)){ e.preventDefault(); jumpToPly(S.ply+1); }
+  else if((e.key==='h'||e.key==='H')&&S.mode!=='blitz'&&!S.sandbox){ $('hintBtn').click(); }
+  else if((e.key==='r'||e.key==='R')&&S.mode!=='blitz'&&!S.sandbox){ $('restartBtn').click(); }
+  else if(e.key==='m'||e.key==='M'){ $('muteBtn').click(); }
+  else if(e.key==='t'||e.key==='T'){ $('themeBtn').click(); }
+  else if((e.key===' '||e.key==='Enter')&&S.done&&S.mode!=='blitz'&&!S.sandbox){
+    e.preventDefault();
+    if(S.recallMode && S.mode==='drill' && S.showPlans && !S.planRevealed){ S.planRevealed=true; render(); }
+    else advanceNextLine();
+  }
+});
+
+
+function refreshPgnExpScope(){
+  const fmtEl = $('pgnExpFmt');
+  if(fmtEl) fmtEl.value = (S.pgnFmt === 'flat') ? 'flat' : 'tree';
+  const el = $('pgnExpScope'); if(!el) return;
+  const cur = el.value || 'auto';
+  const eff = getEffectiveData();
+  const opts = [
+    '<option value="auto">Current Tab</option>',
+    '<option value="active">'+escHtml(currentProfile().name)+' Active ('+S.activeGids.length+' openings)</option>',
+    '<option value="full">Full Repertoire ('+ALL.length+' lines)</option>'
+  ].concat(eff.map(g=>'<option value="'+escHtml(g.id)+'">'+(g.side==='w'?'♙ ':'♟ ')+escHtml(g.name)+' ('+(g.lines||[]).length+')</option>'));
+  el.innerHTML = opts.join('');
+  el.value = (cur==='auto'||cur==='active'||cur==='full'||eff.some(g=>g.id===cur)) ? cur : 'auto';
+}
+
+if($('flipBtn')) $('flipBtn').addEventListener('click',()=>{ S.flipped=!S.flipped; render(); });
+if($('sbEngBtn')) $('sbEngBtn').addEventListener('click',()=>{ S.sbEngineOn=!S.sbEngineOn; SF_FEN=''; render(); });
+if($('auditTabBtn')) $('auditTabBtn').addEventListener('click',()=>runAuditUI(false));
+if($('auditAllBtn')) $('auditAllBtn').addEventListener('click',()=>runAuditUI(true));
+if($('quickBakBtn')) $('quickBakBtn').addEventListener('click',()=>{ $('exportJsonBtn').click(); });
+
+if($('repCloseBtn')) $('repCloseBtn').onclick = closeRepCustomizer;
+if($('repDoneBtn')) $('repDoneBtn').onclick = closeRepCustomizer;
+
+window.__handleAndroidBack = function(){
+  if($('repModal') && $('repModal').style.display!=='none'){ closeRepCustomizer(); return true; }
+  if($('profileModal') && $('profileModal').style.display!=='none' && !SHOW_FIRST_LAUNCH){ $('profileModal').style.display='none'; return true; }
+  if($('helpModal') && $('helpModal').style.display!=='none'){ $('helpModal').style.display='none'; return true; }
+  if($('treePanel') && $('treePanel').style.display!=='none'){ if(window.__closeTree) window.__closeTree(); else $('treePanel').style.display='none'; return true; }
+  if($('statsPanel') && $('statsPanel').style.display!=='none'){ $('statsPanel').style.display='none'; if($('statsTogBtn')) $('statsTogBtn').classList.remove('on'); return true; }
+  if($('filterPanel') && $('filterPanel').style.display!=='none'){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); else if($('filterTogBtn')) $('filterTogBtn').classList.remove('on'); return true; }
+  const openDr = document.querySelector('.drawer.open');
+  if(openDr){ openDr.classList.remove('open'); document.querySelectorAll('.tb-tabs button').forEach(x=>x.classList.remove('on')); return true; }
+  if(S.sandbox){ exitSandbox(); return true; }
+  if(S.spotDrill){ toggleSpotDrill(false); return true; }
+  return false;
+};
+
+// ======================= BOOT =======================
+applyTheme(S.theme);
+loadStorage();
+migrateSt15();
+migrateSt16();
+migrateSt17();
+migrateSt18();
+migrateSt23();
+rebuildRepertoire();
+migratePosKeysForLegalEp();
+seedPosM();
+function refreshPgnGrp(){ const el=$('pgnGrp'); if(!el) return; const cur=el.value; el.innerHTML = allGroups().map(g=>'<option value="'+escHtml(g.id)+'">'+(g.side==='w'?'♙ ':'♟ ')+escHtml(g.name)+'</option>').join(''); if(cur) el.value=cur; } refreshPgnGrp();
+
+refreshPgnExpScope();
+buildFilt(); buildStructSel(); buildTabs(); buildSel();
+startLine(true);
+initDiskSync();
+
+
+updateBackupStatus();
+
+// Mobile collapsible filter panel
+(function(){
+  const btn = $('filterTogBtn'), panel = $('filterPanel');
+  if(!btn || !panel) return;
+  function syncFilterBtn(){
+    const active = S.filt!=='core' || S.struct!=='all' || ($('q') && $('q').value.trim().length>0);
+    btn.classList.toggle('on', panel.style.display!=='none' || active);
+    btn.textContent = panel.style.display!=='none' ? 'Filter ▴' : (active ? 'Filter •' : 'Filter');
+  }
+  btn.onclick = () => {
+    const open = panel.style.display === 'none';
+    if(open){ if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree(); if($('statsPanel')) $('statsPanel').style.display='none'; if($('statsTogBtn')) $('statsTogBtn').classList.remove('on'); }
+    panel.style.display = open ? 'block' : 'none';
+    syncFilterBtn();
+    if(open && $('q')) setTimeout(()=>$('q').focus(), 50);
+  };
+  ['filt','structSel','q'].forEach(id=>{
+    const el=$(id); if(el) el.addEventListener('click', ()=>setTimeout(syncFilterBtn, 20));
+  });
+  if($('q')) $('q').addEventListener('input', syncFilterBtn);
+  window.__syncFilterBtn = syncFilterBtn;
+  syncFilterBtn();
+})();
+
+// Gestures & tips modal
+(function(){
+  const btn=$('helpBtn'), modal=$('helpModal'), closeBtn=$('helpCloseBtn');
+  if(!btn || !modal) return;
+  btn.onclick = () => { modal.style.display = 'flex'; };
+  if(closeBtn) closeBtn.onclick = () => { modal.style.display = 'none'; };
+  modal.onclick = (e) => { if(e.target === modal) modal.style.display = 'none'; };
+})();
+
+// ======================= SPAR & BREADCRUMB OPENING TREE =======================
+if($('sparBtn2')) $('sparBtn2').addEventListener('click', ()=>{ enterSandbox(true); });
+if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
+  S.sbSpar = !S.sbSpar;
+  if(S.sbSpar) S.sbEngineOn = true;
+  SF_FEN = '';
+  render();
+});
+
+
+(function initBreadcrumbTree(){
+  const btn = $('treeTogBtn'), panel = $('treePanel');
+  if(!btn || !panel) return;
+
+  function buildTrie(lines){
+    const root = { san:'', ply:0, children:new Map(), lines:[] };
+    lines.forEach(l=>{
+      root.lines.push(l);
+      let cur = root;
+      for(let i=0;i<l.sans.length;i++){
+        const s = l.sans[i];
+        if(!cur.children.has(s)) cur.children.set(s, { san:s, ply:i+1, children:new Map(), lines:[] });
+        cur = cur.children.get(s);
+        cur.lines.push(l);
+      }
+    });
+    return root;
+  }
+  function fmtPly(ply, san){
+    const mn = Math.floor((ply-1)/2) + 1;
+    return (ply % 2 === 1) ? (mn + '.' + san) : (mn + '...' + san);
+  }
+  function syncTreeBoard(path){
+    let pos = startPos(), last = null;
+    for(const san of path){
+      const m = parseSAN(pos, san);
+      if(!m) break;
+      pos = makeMove(pos, m); last = m;
+    }
+    S.treePreviewPos = pos; S.treePreviewLast = last;
+    render();
+  }
+  function closeTree(){
+    panel.style.display='none'; btn.classList.remove('on');
+    S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null;
+    render();
+  }
+
+  window.renderTreePanel = function(){
+    const t = TABS[S.tab];
+    const isMixed = !t || t.isDueTab || S.tab===TABS.length-1;
+    const fLines = filtLines(S.tab);
+    const dueAll = (t && t.isDueTab) ? t.lines.filter(passStruct) : [];
+    const fellBackAll = !(t && t.isDueTab) && !fLines.length && rawTabLines(S.tab).length > 0;
+    let lines = (t && t.isDueTab) ? (dueAll.length ? dueAll : t.lines).slice() : (fLines.length ? fLines : rawTabLines(S.tab)).slice();
+    if(isMixed && S.treeSide !== 'all') lines = lines.filter(l => l.side === S.treeSide);
+    const trie = buildTrie(lines);
+    let node = trie;
+    const validPath = [];
+    for(const san of S.treePath){
+      if(node.children.has(san)){ node = node.children.get(san); validPath.push(san); }
+      else break;
+    }
+    S.treePath = validPath;
+    const curSide = node.lines.length ? node.lines[0].side : 'w';
+    S.treePreviewSide = (isMixed && S.treeSide !== 'all') ? S.treeSide : curSide;
+    const nextTurn = (validPath.length % 2 === 0) ? 'w' : 'b';
+    const crumbs = '<div class="tr-crumbs"><button class="tr-crumb'+(validPath.length===0?' cur':'')+'" data-cp="0">Start</button>' +
+      validPath.map((san, idx)=>'<span class="tr-sep">›</span><button class="tr-crumb'+(idx===validPath.length-1?' cur':'')+'" data-cp="'+(idx+1)+'">'+escHtml(fmtPly(idx+1, san))+'</button>').join('') +
+      '</div>';
+    const sideBar = isMixed
+      ? '<div class="tr-sides">'+['all','w','b'].map(sd=>'<button class="'+(S.treeSide===sd?'on':'')+'" data-ts="'+sd+'">'+(sd==='all'?'All':(sd==='w'?'♙ White':'♟ Black'))+'</button>').join('')+'</div>'
+      : '';
+    const kids = [...node.children.values()].sort((a,b)=>b.lines.length - a.lines.length);
+    const nowT = Date.now();
+    const listHtml = kids.length ? '<div class="tr-list">' + kids.map(ch=>{
+      const tot = ch.lines.length;
+      const mast = ch.lines.filter(isMastered).length;
+      const pct = tot ? Math.round((mast/tot)*100) : 0;
+      const fCls = pct>=70 ? '' : (pct>0 ? 'mid' : 'lo');
+      let eCnt = 0, bestTier = '';
+      const seenK = new Set(), rank = {fresh:3, cooling:2, old:1};
+      ch.lines.forEach(ln=>{
+        if(!ln.keys) return;
+        const p = ch.ply - 1;
+        if((p%2===0?'w':'b') !== ln.side) return;
+        const pk = ln.keys[p]; if(!pk || seenK.has(pk)) return;
+        seenK.add(pk);
+        const st = posErrStatus(POS_ERR[pk], nowT);
+        if(st && st.tier!=='fixed'){ eCnt += st.cnt; if((rank[st.tier]||0)>(rank[bestTier]||0)) bestTier=st.tier; }
+      });
+      const errHtml = eCnt ? '<span class="tree-err '+bestTier+'">⚠'+eCnt+'</span>' : '';
+      const who = isMixed ? '' : ('<span class="tr-who '+(nextTurn===curSide?'you':'opp')+'">'+(nextTurn===curSide?'You':'Opp')+'</span>');
+      return '<div class="tr-item" data-san="'+escHtml(ch.san)+'">' +
+        '<span class="tr-san">'+escHtml(fmtPly(ch.ply, ch.san))+'</span>' +
+        who +
+        '<div class="tr-bar"><div class="tr-fill '+fCls+'" style="width:'+pct+'%"></div></div>' +
+        errHtml +
+        '<span class="tr-meta">'+tot+' line'+(tot>1?'s':'')+' · '+pct+'%</span>' +
+      '</div>';
+    }).join('') + '</div>' : '<div style="color:var(--mute);font-size:12px;padding:6px 2px">End of branch — tap 📖 Learn below to review this line.</div>';
+    const openBtn = node.lines[0]
+      ? '<div class="drow" style="margin-top:8px"><button class="tree-go" id="trOpenBtn" style="flex:1;padding:6px">📖 Learn from here ('+escHtml(node.lines[0].n)+')</button></div>'
+      : '';
+    const filtNote = fellBackAll ? ' · filter empty, showing all' : '';
+    panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div><button id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button id="treeCloseBtn">✕</button></div></div>' +
+      sideBar + crumbs + listHtml + openBtn;
+    $('treeCloseBtn').onclick = closeTree;
+    if($('treeBackBtn')) $('treeBackBtn').onclick = ()=>{ if(S.treePath.length){ S.treePath.pop(); renderTreePanel(); syncTreeBoard(S.treePath); } };
+    panel.querySelectorAll('[data-cp]').forEach(b=>{
+      b.onclick = ()=>{ S.treePath = S.treePath.slice(0, +b.dataset.cp); renderTreePanel(); syncTreeBoard(S.treePath); };
+    });
+    panel.querySelectorAll('[data-ts]').forEach(b=>{
+      b.onclick = ()=>{ S.treeSide = b.dataset.ts; S.treePath = []; renderTreePanel(); syncTreeBoard(S.treePath); };
+    });
+    panel.querySelectorAll('.tr-item').forEach(el=>{
+      el.onclick = ()=>{ S.treePath.push(el.dataset.san); renderTreePanel(); syncTreeBoard(S.treePath); };
+    });
+    if($('trOpenBtn')) $('trOpenBtn').onclick = ()=>{
+      const l = node.lines[0]; if(!l) return;
+      const ply = validPath.length;
+      panel.style.display='none'; btn.classList.remove('on');
+      S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null;
+      openLineInLearn(l, ply);
+    };
+  };
+
+  window.__closeTree = closeTree;
+  window.__syncTreeBoard = () => syncTreeBoard(S.treePath);
+  btn.onclick = () => {
+    const open = panel.style.display === 'none';
+    if(open){
+      panel.style.display = 'block'; btn.classList.add('on');
+      if($('filterPanel')){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); }
+      if($('statsPanel')) $('statsPanel').style.display='none';
+      if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+      S.treePath = []; renderTreePanel(); syncTreeBoard(S.treePath);
+    } else {
+      closeTree();
+    }
+  };
+})();
+
+
+(function initStudyTimer(){
+  sessionDayKey = localDayKey();
+  sessionLastActiveAt = Date.now();
+  let lastTouch = Date.now(), unsavedTicks = 0;
+  const touch = () => {
+    const now = Date.now();
+    maybeResetSession(now);
+    lastTouch = now;
+    sessionLastActiveAt = now;
+  };
+  ['pointerdown','touchstart','keydown','click','change'].forEach(ev=>{
+    document.addEventListener(ev, touch, {passive:true});
+  });
+  const flush = () => {
+    if(unsavedTicks > 0){
+      // Prune days older than 30 days to keep localStorage compact
+      const keys = Object.keys(STUDY_TIME.days || {}).sort();
+      while(keys.length > 30){ delete STUDY_TIME.days[keys.shift()]; }
+      saveStudyTime();
+      unsavedTicks = 0;
+    }
+  };
+  window.__flushStudyTime = flush;
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState==='hidden'){
+      flush();
+      if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = Date.now();
+      if(S.lineT0 && !S.lineHiddenAt) S.lineHiddenAt = Date.now();
+    } else {
+      touch();
+      if(S.moveHiddenAt){ S.movePausedMs = (S.movePausedMs||0) + (Date.now() - S.moveHiddenAt); S.moveHiddenAt = 0; }
+      if(S.lineHiddenAt){ S.linePausedMs = (S.linePausedMs||0) + (Date.now() - S.lineHiddenAt); S.lineHiddenAt = 0; }
+    }
+  });
+  window.addEventListener('pagehide', flush);
+  window.addEventListener('beforeunload', flush);
+  renderStudyTime();
+  setInterval(()=>{
+    if(document.visibilityState !== 'visible') return;
+    if(Date.now() - lastTouch > 35000) return;
+    const modalOpen = ['profileModal','repModal','helpModal','statsPanel','treePanel'].some(id=>{ const el=$(id); return el && el.style.display!=='none'; });
+    const drawerOpen = !!(document.querySelector && document.querySelector('.drawer.open'));
+    if(modalOpen || drawerOpen) return;
+    const nowTick = Date.now();
+    maybeResetSession(nowTick);
+    sessionLastActiveAt = nowTick;
+    const dk = localDayKey(new Date(nowTick));
+    if(!STUDY_TIME.days || typeof STUDY_TIME.days !== 'object') STUDY_TIME.days = {};
+    STUDY_TIME.days[dk] = (STUDY_TIME.days[dk] || 0) + 1;
+    STUDY_TIME.totalSec = (STUDY_TIME.totalSec || 0) + 1;
+    sessionSec += 1;
+    unsavedTicks += 1;
+    renderStudyTime();
+    if(unsavedTicks >= 10) flush();
+  }, 1000);
+})();
+
+// ======================= STATS & SETTINGS PANEL (v15) =======================
+(function initStatsPanel(){
+  const btn = $('statsTogBtn'), panel = $('statsPanel');
+  if(!btn || !panel) return;
+  let subTab = 'progress', scope = 'tab', showFixed = false, showAllGrp = false;
+
+  function collectMistakes(lines){
+    const now = Date.now(), seen = new Map();
+    lines.forEach(l=>{
+      if(!l.keys) return;
+      const wt = (l.side==='w') ? 0 : 1;
+      for(let k=wt; k<l.sans.length; k+=2){
+        const pk = l.keys[k], pe = pk && POS_ERR[pk];
+        if(!pe || !pe.moves) continue;
+        const st = posErrStatus(pe, now);
+        if(!st || (!showFixed && st.tier==='fixed')) continue;
+        const mEntries = Object.entries(pe.moves).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
+        if(!mEntries.length) continue;
+        const [badSan, info] = mEntries[0];
+        const totalCnt = mEntries.reduce((s,[,v])=>s+(v.cnt||0), 0);
+        const mapK = pk + '|' + l.sans[k];
+        if(!seen.has(mapK)) seen.set(mapK, { l, ply:k, expected:l.sans[k], badSan, topCnt:info.cnt||0, totalCnt, st, pe });
+      }
+    });
+    return [...seen.values()].sort((a,b)=> (b.st.weight - a.st.weight) || (b.totalCnt - a.totalCnt));
+  }
+
+  function renderStatsPanel(){
+    const tb = TABS[S.tab];
+    const activeLines = ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off');
+    const coreLines = activeLines.filter(l=>tierOf(l)==='core');
+    const scopeLines = (scope==='all' || !tb || tb.isDueTab || S.tab===TABS.length-1) ? activeLines : tb.lines;
+    const now = Date.now();
+    const dueRevOnly = coreLines.filter(l=>!isNew(l) && !isLearning(recOf(l)) && isDue(l,now)).length;
+    const relearnCnt = coreLines.filter(l=>!isNew(l) && recOf(l).state==='relearning').length;
+    const learnCnt = coreLines.filter(l=>!isNew(l) && isNewLearning(recOf(l))).length;
+    const locked = activeLines.filter(l=>!isLearning(recOf(l)) && (recOf(l).ivl||0)>=1).length;
+    const mast = activeLines.filter(isMastered).length;
+    const dp = dailyProgress();
+    const cap = getDailyNewCap(), effCap = effectiveNewCap(), newUsed = getNewToday();
+    const dueTot = queueDueReviews(now).length;
+    const throttleNote = effCap < cap ? (effCap===0 ? (' (paused: '+dueTot+' due)') : (' (throttled: '+dueTot+' due)')) : '';
+    const activePosKeys = new Set();
+    activeLines.forEach(l=>(l.keys||[]).forEach(k=>activePosKeys.add(k)));
+    const autoCnt = Object.keys(POS_M).filter(pk=>activePosKeys.has(pk) && isAutoPos(pk, now)).length;
+    const rl30 = (REVLOG||[]).filter(e=>e && e.ts >= now - 30*DAY && !e.flag && !e.ovr && !e.abandoned && e.st==='review');
+    const retTxt = rl30.length >= 10 ? (' · 30d Clean: ' + Math.round(100 * rl30.filter(e=>e.q==='good').length / rl30.length) + '%') : '';
+    const mistakes = collectMistakes(scopeLines);
+
+    const header = '<div class="tree-hd"><span>'+escHtml(currentProfile().icon+' '+currentProfile().name)+' · Stats &amp; Settings</span><button id="stCloseBtn">✕</button></div>' +
+      '<div class="st-tabs">' +
+        '<button class="st-tab '+(subTab==='progress'?'on':'')+'" data-stab="progress">📊 Progress</button>' +
+        '<button class="st-tab '+(subTab==='settings'?'on':'')+'" data-stab="settings">⚙️ Settings</button>' +
+      '</div>';
+
+    if(subTab === 'settings'){
+      panel.innerHTML = header +
+        '<div class="set-row"><div><div class="set-lbl">Drill Start Mode</div><div class="set-sub">Smart skips mastered moves &amp; retries near slips</div></div>' +
+          '<select id="setStart"><option value="smart" '+(S.startMode==='smart'?'selected':'')+'>Smart</option><option value="full" '+(S.startMode==='full'?'selected':'')+'>Full (move 1)</option><option value="branch" '+(S.startMode==='branch'?'selected':'')+'>Branch point</option></select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">New Lines / Day (max)</div><div class="set-sub">Used today: '+newUsed+' / '+effCap+(getTodayNewBonus()?' (+'+getTodayNewBonus()+' bonus)':'')+throttleNote+'</div></div>' +
+          '<select id="stNewCap">'+[3,5,8,10,15].map(v=>'<option value="'+v+'" '+(cap===v?'selected':'')+'>'+v+'/d</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Daily Time Budget</div><div class="set-sub">Today: '+Math.floor(todaySec()/60)+' / '+S.budgetMin+' min</div></div>' +
+          '<select id="stBudget">'+[15,20,25,30,45,60].map(v=>'<option value="'+v+'" '+(S.budgetMin===v?'selected':'')+'>'+v+' min</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Max Reviews / Day</div><div class="set-sub">Hard ceiling on daily reviews (Auto uses time budget)</div></div>' +
+          '<select id="stMaxRev">'+[[0,'Auto'],[15,'15/d'],[20,'20/d'],[25,'25/d'],[35,'35/d'],[50,'50/d']].map(([v,lbl])=>'<option value="'+v+'" '+(S.maxRevDay===v?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Spar Difficulty (Stockfish)</div><div class="set-sub">Sandbox analysis always stays full strength</div></div>' +
+          '<select id="setSpar">'+Object.entries(SPAR_LEVELS).map(([k,v])=>'<option value="'+k+'" '+(S.sparDiff===k?'selected':'')+'>'+v.label+'</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Hide Line Name in Drill</div><div class="set-sub">Avoids spoiling the tactic before you play</div></div>' +
+          '<button id="setHide">'+((S.hideName)?'ON':'OFF')+'</button></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Auto-Next on Clean Lines</div><div class="set-sub">Advances automatically after known clean lines</div></div>' +
+          '<button id="setAutoNext">'+((S.autoNext)?'ON':'OFF')+'</button></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Show Plan Card After Line</div><div class="set-sub">Always visible vs one tap to expand</div></div>' +
+          '<button id="stPlans">'+(S.showPlans?'Shown':'Collapsed')+'</button></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Target Retention (FSRS)</div><div class="set-sub">Controls spacing between reviews (90% balanced)</div></div>' +
+          '<select id="setFsrsRet">'+[[0.85,'85% · Light'],[0.90,'90% · Balanced'],[0.93,'93% · Sharp']].map(([v,lbl])=>'<option value="'+v+'" '+(Math.abs(ankiCfg().fsrsRet-v)<0.01?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Lock-In Step</div><div class="set-sub">Short-term lock-in check (full pass from move 1)</div></div>' +
+          '<select id="setAnkiSteps">'+[['10','10m'],['15','15m'],['1,10','1m, 10m']].map(([v,lbl])=>'<option value="'+v+'" '+((ankiCfg().learnSteps.join(',')===v)?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Hesitation Nudge (≥12s)</div><div class="set-sub">Softly downgrade mature clean lines after a long freeze</div></div>' +
+          '<button id="setHesNudge">'+(ankiCfg().hesitationNudge?'ON':'Display Only')+'</button></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Core &amp; Sidelines</div><div class="set-sub">Pick openings &amp; individual lines for '+escHtml(currentProfile().name)+'</div></div>' +
+          '<button id="setCustomizeBtn">✏️ Customize</button></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Advanced Tools</div><div class="set-sub">Show PGN Study &amp; Share/Backup drawers</div></div>' +
+          '<button id="setAdvTools">'+(S.advTools?'ON':'OFF')+'</button></div>';
+      $('stCloseBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); };
+      panel.querySelectorAll('[data-stab]').forEach(b=>b.onclick=()=>{ subTab=b.dataset.stab; renderStatsPanel(); });
+      $('setStart').onchange = e=>{ S.startMode=e.target.value; savePrefs(); renderStatsPanel(); render(); };
+      $('stNewCap').onchange = e=>{ setDailyNewCap(+e.target.value); refreshDailySnap(); buildTabs(); renderStatsPanel(); };
+      $('stBudget').onchange = e=>{ S.budgetMin=+e.target.value; savePrefs(); refreshDailySnap(); buildTabs(); renderStatsPanel(); render(); };
+      $('stMaxRev').onchange = e=>{ S.maxRevDay=+e.target.value; savePrefs(); refreshDailySnap(); buildTabs(); renderStatsPanel(); render(); };
+      $('setSpar').onchange = e=>{ S.sparDiff=e.target.value; savePrefs(); SF_FEN=''; renderStatsPanel(); render(); };
+      $('setHide').onclick = ()=>{ S.hideName=!S.hideName; savePrefs(); renderStatsPanel(); render(); };
+      $('setAutoNext').onclick = ()=>{ S.autoNext=!S.autoNext; savePrefs(); renderStatsPanel(); render(); };
+      $('stPlans').onclick = ()=>{ S.showPlans=!S.showPlans; savePrefs(); renderStatsPanel(); render(); };
+      $('setFsrsRet').onchange = e=>{ S.anki.fsrsRet=+e.target.value; savePrefs(); renderStatsPanel(); render(); };
+      $('setAnkiSteps').onchange = e=>{ const arr=e.target.value.split(',').map(Number).filter(n=>n>0); S.anki.learnSteps=arr; S.anki.relearnSteps=[arr[arr.length-1]]; savePrefs(); renderStatsPanel(); };
+      $('setHesNudge').onclick = ()=>{ S.anki.hesitationNudge=!ankiCfg().hesitationNudge; savePrefs(); renderStatsPanel(); };
+      $('setCustomizeBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); openRepCustomizer(false); };
+      $('setAdvTools').onclick = ()=>{ S.advTools=!S.advTools; savePrefs(); applyAdvToolsUI(); renderStatsPanel(); };
+      return;
+    }
+
+    const tierBadge = st => {
+      if(st.tier==='fixed') return '<span class="pe-b fixed">✓ Fixed</span>';
+      if(st.tier==='fresh') return '<span class="pe-b fresh">'+fmtRelDate(st.latest)+'</span>';
+      if(st.tier==='cooling') return '<span class="pe-b cooling">'+fmtRelDate(st.latest)+'</span>';
+      return '<span class="pe-b old">'+fmtRelDate(st.latest)+' · old</span>';
+    };
+    const mHtml = mistakes.length ? mistakes.slice(0, 25).map((m, idx)=>{
+      const mn = Math.floor(m.ply/2)+1;
+      const mvLbl = (m.ply%2===0)?(mn+'.'+m.expected):(mn+'...'+m.expected);
+      return '<div class="st-row"><div class="st-info">' +
+        '<div class="st-mv">'+escHtml(m.l.group)+' · <b>'+escHtml(mvLbl)+'</b> → <span style="color:var(--bad)">'+escHtml(m.badSan)+'</span> ('+m.topCnt+'×) '+tierBadge(m.st)+'</div>' +
+        '<div class="st-sub">'+escHtml(m.l.n)+'</div></div>' +
+        '<div class="st-btns"><button data-st-learn="'+idx+'" title="Learn">📖</button><button data-st-drill="'+idx+'" title="Spot drill">⚡</button></div></div>';
+    }).join('') : '<div style="color:var(--mute);padding:6px 0">No '+(showFixed?'':'active ')+'wrong moves logged in this view yet.</div>';
+
+    const groupsToShow = showAllGrp ? allGroups() : allGroups().filter(g=>S.activeGids.includes(g.id));
+    const grpRows = groupsToShow.map(g=>{
+      const gl = (g.ok || []).filter(l=>tierOf(l)!=='off'); if(!gl.length) return '';
+      const gm = gl.filter(isMastered).length;
+      const glk = gl.filter(l=>!isLearning(recOf(l)) && (recOf(l).ivl||0)>=1).length;
+      const gd = gl.filter(l=>tierOf(l)==='core' && !isNew(l) && isDue(l,now)).length;
+      const pct = Math.round(100*gm/gl.length);
+      return '<div class="st-row" data-st-gid="'+escHtml(g.id)+'" style="cursor:pointer">' +
+        '<div class="st-info"><div class="st-mv">'+(g.side==='w'?'♙':'♟')+' '+escHtml(g.name)+'</div>' +
+        '<div class="st-sub">'+gm+' mastered · '+glk+' locked ≥1d · '+gd+' due ('+gl.length+' lines)</div>' +
+        '<div class="st-prog"><div class="st-prog-fill '+(pct>=70?'':'mid')+'" style="width:'+pct+'%"></div></div></div>' +
+        '<span style="color:var(--mute);font-size:11px">Open ▶</span></div>';
+    }).join('');
+
+    panel.innerHTML = header +
+      '<div class="st-grid">' +
+        '<div class="st-box"><div class="k">Mastered (≥3d) / Locked (≥1d)</div><div class="v">'+mast+' / '+locked+' <span style="color:var(--mute);font-weight:400;font-size:11px">of '+activeLines.length+'</span></div></div>' +
+        '<div class="st-box"><div class="k">Learning / Relearning / Due</div><div class="v">'+learnCnt+' lrn · '+relearnCnt+' rel · '+dueRevOnly+' rev due'+retTxt+'</div></div>' +
+        '<div class="st-box"><div class="k">Today\'s Goal &amp; Streak</div><div class="v">'+dp.done+'/'+dp.target+' · 🔥 '+activeStreak()+'d</div></div>' +
+        '<div class="st-box"><div class="k">Study Time (Today / Total)</div><div class="v">'+formatStudyDur(todaySec())+' / '+formatStudyDur(STUDY_TIME.totalSec||0)+'</div></div>' +
+        '<div class="st-box"><div class="k">Automatic Positions</div><div class="v">'+autoCnt+' mastered</div></div>' +
+        '<div class="st-box"><div class="k">Blitz Best</div><div class="v">'+BLITZ_REC.bestScore+' (🔥 '+BLITZ_REC.bestStreak+')</div></div>' +
+      '</div>' +
+      '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span style="display:flex;gap:4px">' +
+        (mistakes.length?'<button id="stSpotAllBtn" class="st-sel" style="color:var(--acc);border-color:var(--acc)">⚡ Spot Drill</button>':'') +
+        '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +
+        '<button id="stFixBtn" class="st-sel">'+(showFixed?'Incl. Fixed':'Active Only')+'</button>' +
+      '</span></div>' + mHtml +
+      '<div class="st-sec"><span>By Opening</span><button id="stGrpTogBtn" class="st-sel">'+(showAllGrp?'All':'Active Only')+'</button></div>' + grpRows;
+
+    $('stCloseBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); };
+    panel.querySelectorAll('[data-stab]').forEach(b=>b.onclick=()=>{ subTab=b.dataset.stab; renderStatsPanel(); });
+    if($('stSpotAllBtn')) $('stSpotAllBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); toggleSpotDrill(true, scope==='all'?'all':'tab'); };
+    $('stScopeBtn').onclick = ()=>{ scope=(scope==='all')?'tab':'all'; renderStatsPanel(); };
+    $('stFixBtn').onclick = ()=>{ showFixed=!showFixed; renderStatsPanel(); };
+    $('stGrpTogBtn').onclick = ()=>{ showAllGrp=!showAllGrp; renderStatsPanel(); };
+    panel.querySelectorAll('button[data-st-learn]').forEach(b=>{
+      b.onclick = ()=>{ const m=mistakes[+b.dataset.stLearn]; if(m){ panel.style.display='none'; btn.classList.remove('on'); openLineInLearn(m.l, m.ply); } };
+    });
+    panel.querySelectorAll('button[data-st-drill]').forEach(b=>{
+      b.onclick = ()=>{ const m=mistakes[+b.dataset.stDrill]; if(m){
+        panel.style.display='none'; btn.classList.remove('on');
+        exitSandbox(true); cancelBlitzRun();
+        S.spotDrill=true; S.spotQueue=[{line:m.l, ply:m.ply, key:m.l.keys[m.ply], weight:m.st.weight}]; S.spotTotal=1; S.spotCleared=0;
+        S.mode='drill'; document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
+        $('blitzHud').style.display='none';
+        startLine(true);
+      }};
+    });
+    panel.querySelectorAll('[data-st-gid]').forEach(el=>{
+      el.onclick = ()=>{
+        penalizeIfDirty(); exitSpotDrill();
+        const gid=el.dataset.stGid;
+        if(!S.activeGids.includes(gid) && !S.showAllTabs){ S.showAllTabs=true; savePrefs(); rebuildRepertoire(); }
+        S.tab=tabIndexForGid(gid); S.sel='random';
+        panel.style.display='none'; btn.classList.remove('on');
+        buildTabs(); buildStructSel(); buildSel(); startLine(true);
+      };
+    });
+  }
+
+  btn.addEventListener('click', ()=>{
+    const open = panel.style.display === 'none';
+    panel.style.display = open ? 'block' : 'none';
+    btn.classList.toggle('on', open);
+    if(open){
+      if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree();
+      if($('filterPanel')){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); }
+      renderStatsPanel();
+    }
+  });
+})();
+
+
+renderActiveMixChips();
+
+(function initGamesDrawer(){
+  const user=$('gmUser'); if(!user) return;
+  try{ user.value=localStorage.getItem(pKey('gmUser'))||''; }catch(e){}
+  user.addEventListener('change', ()=>{ try{ localStorage.setItem(pKey('gmUser'), user.value.trim()); }catch(e){} });
+  if($('gmFetchBtn')) $('gmFetchBtn').addEventListener('click', async ()=>{
+    const u=(user.value||'').trim();
+    const o=$('gmOut'); o.style.display='block';
+    if(!u){ o.innerHTML='<div class="pv-err">Enter a Lichess username first.</div>'; user.focus(); return; }
+    try{ localStorage.setItem(pKey('gmUser'), u); }catch(e){}
+    const btn=$('gmFetchBtn'); btn.disabled=true; btn.textContent='Fetching…';
+    o.innerHTML='<div style="color:var(--mute)">Loading last 40 games for <b>'+escHtml(u)+'</b> from Lichess…</div>';
+    const reqPid = PROFILE_ID;
+    const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const tId = ac ? setTimeout(()=>{ try{ ac.abort(); }catch(e){} }, 15000) : 0;
+    try{
+      const res=await fetch('https://lichess.org/api/games/user/'+encodeURIComponent(u)+'?max=40&opening=true',{headers:{Accept:'application/x-chess-pgn'}, signal:ac?ac.signal:undefined});
+      if(res.status===404) throw new Error('User "'+u+'" not found on Lichess.');
+      if(!res.ok) throw new Error('Lichess returned HTTP '+res.status+'.');
+      const pgn=await res.text();
+      if(PROFILE_ID !== reqPid) return;
+      if(!pgn.trim()) throw new Error('No public games found for "'+u+'".');
+      $('gmText').value=pgn;
+      GAME_SCAN=analyzeGames(pgn, u);
+      renderGameScan();
+    }catch(err){
+      if(PROFILE_ID !== reqPid) return;
+      const msg = (err && err.name==='AbortError') ? 'Request timed out (15s)' : (err.message||'network error');
+      o.innerHTML='<div class="pv-err">Could not fetch games (offline or error): '+escHtml(msg)+'</div>';
+    }finally{
+      if(tId) clearTimeout(tId);
+      btn.disabled=false; btn.textContent='🌐 Fetch Lichess';
+    }
+  });
+  $('gmLoadBtn').addEventListener('click', ()=>$('gmFile').click());
+  $('gmFile').addEventListener('change', e=>{
+    const f=e.target.files && e.target.files[0]; if(!f) return;
+    const rd=new FileReader();
+    rd.onload=()=>{ $('gmText').value=String(rd.result||''); $('gmAnalyzeBtn').click(); };
+    rd.readAsText(f); e.target.value='';
+  });
+  $('gmAnalyzeBtn').addEventListener('click', ()=>{
+    const raw=($('gmText').value||'').trim();
+    if(!raw){ const o=$('gmOut'); o.style.display='block'; o.innerHTML='<div class="pv-err">Load a .pgn file, fetch from Lichess, or paste games first.</div>'; return; }
+    try{ localStorage.setItem(pKey('gmUser'), user.value.trim()); }catch(e){}
+    GAME_SCAN=analyzeGames(raw, user.value);
+    renderGameScan();
+  });
+  if($('sbSaveBtn')) $('sbSaveBtn').addEventListener('click', sbSaveLine);
+})();
+
+
+(function initProfileUI(){
+  updateProfileBtn(); applyAdvToolsUI();
+  const modal=$('profileModal');
+  if($('profileBtn')) $('profileBtn').onclick=()=>{ renderProfileModal(false); modal.style.display='flex'; };
+  if($('profCloseBtn')) $('profCloseBtn').onclick=()=>{ modal.style.display='none'; };
+  if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{ modal.style.display='none'; openRepCustomizer(false); };
+  if(modal) modal.onclick=e=>{ if(e.target===modal && !SHOW_FIRST_LAUNCH) modal.style.display='none'; };
+  if($('addProfBtn')) $('addProfBtn').onclick=()=>{
+    const name=($('newProfName').value||'').trim();
+    if(!name) return;
+    const slug=name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16)||('p'+Date.now().toString(36));
+    if(PROFILES.list.some(p=>p.id===slug)){ switchProfile(slug); modal.style.display='none'; SHOW_FIRST_LAUNCH=false; return; }
+    PROFILES.list.push({id:slug, name, icon:'♟', preset:'custom'});
+    saveProfiles(); $('newProfName').value='';
+    switchProfile(slug); modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+    openRepCustomizer(true);
+  };
+  if(SHOW_FIRST_LAUNCH && modal){ renderProfileModal(true); modal.style.display='flex'; }
+})();
+
+

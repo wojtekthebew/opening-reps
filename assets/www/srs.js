@@ -1,0 +1,1111 @@
+// ======================= OPENING REPS v32 — FSRS-5, SRS, QUEUE & GRADING =======================
+function posErrStatus(entry, now){
+  if(!entry || !entry.moves) return null;
+  const vals = Object.values(entry.moves);
+  if(!vals.length) return null;
+  let cnt = 0, latest = 0;
+  vals.forEach(v=>{ cnt += (v.cnt||0); if((v.last||0) > latest) latest = v.last; });
+  if(!cnt) return null;
+  const t = now || Date.now();
+  const streak = entry.streak || 0;
+  if(streak >= 3 && (!latest || latest <= (entry.lastOk || 0))) return { tier:'fixed', cnt, latest, streak, weight:0, label:'✓ Fixed' };
+  if(!latest) return { tier:'old', cnt, latest:0, streak, weight:0.25 * cnt, label:'old' };
+  const ageDays = Math.max(0, (t - latest) / DAY);
+  const decay = Math.pow(0.5, ageDays / 10);
+  if(ageDays < 4) return { tier:'fresh', cnt, latest, streak, weight:cnt * decay, label:fmtRelDate(latest) };
+  if(ageDays < 14) return { tier:'cooling', cnt, latest, streak, weight:cnt * decay, label:fmtRelDate(latest) };
+  return { tier:'old', cnt, latest, streak, weight:cnt * Math.max(0.15, decay), label:fmtRelDate(latest) + ' · old' };
+}
+function migrateLineWmToPosErr(){
+  let changed = false;
+  if(!POS_ERR._migrated){
+    ALL.forEach(l=>{
+      const r = ST[l.id];
+      if(!r || !r.wm || !l.keys) return;
+      Object.keys(r.wm).forEach(pk=>{
+        const ply = +pk;
+        const posK = l.keys[ply];
+        if(!posK) return;
+        const cur = POS_ERR[posK] || (POS_ERR[posK] = {streak:0, lastOk:0, moves:{}});
+        Object.keys(r.wm[pk]||{}).forEach(san=>{
+          const c = r.wm[pk][san] || 0;
+          if(c > 0 && !cur.moves[san]){
+            cur.moves[san] = { cnt: c, last: 0, first: 0 };
+            changed = true;
+          }
+        });
+      });
+    });
+    POS_ERR._migrated = 1; changed = true;
+  }
+  if(changed) savePosErr();
+}
+
+
+function fuzzIvl(days){ if(days<3) return days; const j=0.9+Math.random()*0.2; return Math.max(3, Math.round(days*j*10)/10); }
+
+const recOf=l=>ST[l.id]||{reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0};
+const isNew=l=>{const r=recOf(l); return r.reps===0 && !(r.lapses>0) && !r.seen;};
+const isLearning=r=>r.state ? (r.state==='learning'||r.state==='relearning') : (((r.reps||0)>0||(r.lapses||0)>0||!!r.seen) && (r.reps||0)<2 && (r.ivl||0)<1);
+const isNewLearning=r=>r.state ? (r.state==='learning') : (((r.reps||0)>0||(r.lapses||0)>0||!!r.seen) && (r.reps||0)<2 && (r.ivl||0)<1);
+function ankiCfg(){
+  const c = (S && S.anki) ? S.anki : ANKI_DEFAULTS;
+  const ret = +c.fsrsRet;
+  return {
+    learnSteps: (Array.isArray(c.learnSteps)&&c.learnSteps.length) ? c.learnSteps : [10],
+    relearnSteps: (Array.isArray(c.relearnSteps)&&c.relearnSteps.length) ? c.relearnSteps : [10],
+    gradIvl: Math.max(1, +c.gradIvl || 1),
+    easyIvl: Math.max(2, +c.easyIvl || 4),
+    lapseMult: Math.max(0.2, Math.min(0.9, +c.lapseMult || 0.5)),
+    maxIvl: Math.max(30, +c.maxIvl || 180),
+    leechAt: Math.max(4, +c.leechAt || 8),
+    fsrsRet: [0.85, 0.90, 0.93].includes(ret) ? ret : 0.90,
+    hesitationNudge: c.hesitationNudge !== false
+  };
+}
+function migrateSt15(){
+  const now = Date.now();
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object') return;
+    if(!r.m13){
+      if((r.reps||0)<=1 && (r.ease||2.5)<2.5) r.ease=2.5;
+      if((r.lapses||0)>0 || (r.reps||0)>0) r.seen=1;
+      r.m13=1; ch=true;
+    }
+    if(!r.m15){
+      if((r.ivl||0) > 0 && r.ivl < 0.005){ r.ivl = 0; r.due = Math.min(r.due||now, now); }
+      if((r.reps||0) === 1 && (r.s||0) >= 2){ r.reps = 2; r.ivl = 1; r.due = now + DAY; }
+      if((r.lapses||0) > 4){ r.lapses = 4; }
+      r.m15 = 1; ch = true;
+    }
+  });
+  if(ch) save();
+}
+function migrateSt16(){
+  const cfg = ankiCfg();
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object' || r.m16) return;
+    if((r.ivl||0) >= 1){ r.state = 'review'; r.step = 0; }
+    else if((r.reps||0) === 1 || r.seen){ r.state = 'learning'; r.step = 0; }
+    else { r.state = 'new'; r.step = 0; }
+    r.leech = (r.lapses||0) >= cfg.leechAt ? 1 : 0;
+    r.m16 = 1; ch = true;
+  });
+  if(ch) save();
+}
+// v17: FSRS-5 math primitives (default FSRS-5 weights)
+const FSRS_W = [0.40255, 1.18385, 3.173, 15.69105, 7.1949, 0.5345, 1.4604, 0.0046, 1.54575, 0.1192, 1.01925, 1.9395, 0.11, 0.29605, 2.2698, 0.2315, 2.9898, 0.51655, 0.6621];
+const FSRS_FACTOR = 19 / 81;
+function fsrsClamp(x, lo, hi){ return Math.max(lo, Math.min(hi, x)); }
+function fsrsR(elapsedDays, S){
+  if(!S || S <= 0) return 0;
+  if(elapsedDays <= 0) return 1;
+  return Math.pow(1 + FSRS_FACTOR * elapsedDays / S, -0.5);
+}
+function fsrsIvl(S, ret, maxIvl){
+  const r = fsrsClamp(ret || 0.90, 0.75, 0.97);
+  const raw = (Math.max(0.5, S) / FSRS_FACTOR) * (Math.pow(r, -2) - 1);
+  return fsrsClamp(Math.round(raw * 10) / 10, 1, maxIvl || 180);
+}
+function fsrsInitD(g){ return Math.round(fsrsClamp(FSRS_W[4] - Math.exp(FSRS_W[5] * (g - 1)) + 1, 1, 10) * 100) / 100; }
+function fsrsNextD(D, g){
+  const d0 = fsrsInitD(4);
+  const delta = -FSRS_W[6] * (g - 3);
+  const dPrime = D + delta * (10 - D) / 9;
+  return Math.round(fsrsClamp(FSRS_W[7] * d0 + (1 - FSRS_W[7]) * dPrime, 1, 10) * 100) / 100;
+}
+function fsrsSameDayS(S, g){
+  return Math.max(0.5, Math.round(Math.max(0.5, S) * Math.exp(FSRS_W[17] * (g - 3 + FSRS_W[18])) * 100) / 100);
+}
+function fsrsNextRecallS(D, S, R, g, isSameStudyDay){
+  if(isSameStudyDay === true) return fsrsSameDayS(S, g);
+  const hp = (g === 2) ? FSRS_W[15] : 1;
+  const eb = (g === 4) ? FSRS_W[16] : 1;
+  const next = S * (1 + Math.exp(FSRS_W[8]) * (11 - D) * Math.pow(Math.max(0.1, S), -FSRS_W[9]) * (Math.exp(FSRS_W[10] * (1 - R)) - 1) * hp * eb);
+  return Math.max(S + 0.1, Math.round(next * 100) / 100);
+}
+function fsrsNextForgetS(D, S, R){
+  const next = FSRS_W[11] * Math.pow(D, -FSRS_W[12]) * (Math.pow(Math.max(0.1, S) + 1, FSRS_W[13]) - 1) * Math.exp(FSRS_W[14] * (1 - R));
+  return Math.max(0.5, Math.min(S, Math.round(next * 100) / 100));
+}
+function mirrorEaseFromD(D){
+  return Math.round(fsrsClamp(3.0 - (fsrsClamp(D || 5, 1, 10) - 1) * 0.19, 1.3, 3.0) * 100) / 100;
+}
+function migrateSt17(){
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object' || r.m17) return;
+    if(!r.state){
+      if((r.ivl||0) >= 1){ r.state = 'review'; r.step = 0; }
+      else if((r.reps||0) === 1 || r.seen){ r.state = 'learning'; r.step = 0; }
+      else { r.state = 'new'; r.step = 0; }
+    }
+    if(!(r.S > 0)){
+      r.S = (r.ivl||0) >= 1 ? Math.max(1, Math.round((r.ivl||1) * 100) / 100) : 0;
+    }
+    if(!(r.D >= 1 && r.D <= 10)){
+      const baseD = 5.0 + (2.5 - (r.ease || 2.5)) * 3.0 + Math.min(4, r.lapses || 0) * 0.45;
+      r.D = Math.round(fsrsClamp(baseD, 1.5, 9.5) * 100) / 100;
+    }
+    if(!r.lastRev && r.state === 'review' && r.due > 0){
+      r.lastRev = Math.max(0, r.due - Math.max(1, r.ivl || 1) * DAY);
+    }
+    r.m17 = 1; ch = true;
+  });
+  if(ch) save();
+}
+// v18: Heal legacy v14 learning cards stuck at reps===0 and soften retry-inflated D on learning cards
+function migrateSt18(){
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object' || r.m18) return;
+    if(r.state === 'learning' && r.seen && (r.reps || 0) === 0){
+      r.reps = 1;
+    }
+    if(r.state === 'learning' && (r.lapses || 0) <= 2 && (r.D || 5) > 6.5){
+      r.D = 6.0;
+      r.ease = mirrorEaseFromD(r.D);
+    }
+    r.m18 = 1; ch = true;
+  });
+  if(ch) save();
+}
+// v23: Heal learning cards whose D spiraled >6.5 from repeated same-day 10m retries
+function migrateSt23(){
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object' || r.m23) return;
+    if(r.state === 'learning' && (r.D || 5) > 6.5){
+      r.D = (r.lapses || 0) <= 2 ? 6.0 : 6.5;
+      r.ease = mirrorEaseFromD(r.D);
+    } else if(r.state === 'review' && (r.reps || 0) <= 2 && (r.lapses || 0) <= 2 && (r.D || 5) > 7.5){
+      r.D = 6.5;
+      r.ease = mirrorEaseFromD(r.D);
+    }
+    r.m23 = 1; ch = true;
+  });
+  if(ch) save();
+}
+// v19: Extension-aware SRS sync (pure tail extend -> guided mini-intro keeping S/D; mid-edit -> soft relearn without lapse)
+function parseMoveTokens(mStr){
+  return String(mStr||'').replace(/\d+\.(\.\.)?/g,'').trim().split(/\s+/).filter(Boolean).map(s=>s.replace(/[+#!?]/g,''));
+}
+function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
+  const r = ST[id];
+  if(!r || (r.reps===0 && !(r.lapses>0) && !r.seen)) return 'new';
+  if(forceReset){ delete ST[id]; refreshDailySnap(); save(); return 'reset'; }
+  const oldT = parseMoveTokens(oldM), newT = parseMoveTokens(newM);
+  if(oldT.length === newT.length && oldT.every((t,i)=>t===newT[i])) return 'same';
+  const isPureExtend = oldT.length > 0 && newT.length > oldT.length && oldT.every((t,i)=>t===newT[i]);
+  const now = Date.now();
+  if(isPureExtend){
+    r.extFromPly = ((r.extPending || r.extFromPly > 0) && r.extFromPly > 0) ? Math.min(r.extFromPly, oldT.length) : oldT.length;
+    if(r.state === 'review'){
+      r.extPending = 1;
+    } else if(r.state === 'learning' || r.state === 'relearning'){
+      delete r.extPending;
+      r.step = 0;
+    }
+    r.due = Math.min(r.due || now, now);
+    r.modTs = now;
+    refreshDailySnap(); save();
+    return 'extended';
+  }
+  r.pm = {};
+  delete r.extFromPly; delete r.extPending;
+  r.partialRun = 0; delete r.hardRun; delete r.partialTs; delete r.pendingS; delete r.warmupPending; r.s = 0;
+  if(r.state === 'review'){
+    r.prevIvl = Math.max(1, r.ivl || 1);
+    r.postRelearnS = Math.max(1, Math.round((r.S || r.ivl || 1) * 0.7 * 100) / 100);
+    r.S = r.postRelearnS;
+    r.state = 'relearning'; r.step = 0; r.reps = Math.max(1, r.reps||1);
+    r.ivl = ankiCfg().relearnSteps[0] / 1440;
+  } else if(r.state === 'learning' || r.state === 'relearning'){
+    r.step = 0;
+    r.ivl = (r.state === 'relearning' ? ankiCfg().relearnSteps[0] : ankiCfg().learnSteps[0]) / 1440;
+  }
+  r.due = now; r.modTs = now;
+  refreshDailySnap(); save();
+  return 'edited';
+}
+const isDue=(l,now=Date.now())=>{const r=recOf(l); return isNew(l) || r.due<=now;};
+const isHard=l=>{const r=recOf(l); return (r.D||5)>=6.8 || ((r.lapses||0)>0 && (r.s||0)<3);};
+const isMastered=l=>{const r=recOf(l); return !isLearning(r) && ((r.ivl||0)>=3 || (r.S||0)>=3);};
+
+// v26: Authoritative FSRS-5 state machine with 4 outcomes (good/hard/partial/again), 4 AM study-day check, one-time warmupPending
+function gradeAnki(l, quality, opts){
+  opts = opts || {};
+  const now = opts.now || Date.now();
+  const cfg = ankiCfg();
+  const wasNew = isNew(l);
+  const zone = opts.zone || '';
+  const q = (quality===true||quality==='clean'||quality==='good') ? 'good'
+    : (quality==='partial' ? 'partial'
+      : ((quality===false||quality==='fail'||quality==='again') ? 'again' : 'hard'));
+  const r = ST[l.id] || (ST[l.id] = {reps:0, ivl:0, S:0, D:5.0, ease:2.5, due:0, lastRev:0, lapses:0, s:0, state:'new', step:0, leech:0});
+  if(!r.state){
+    r.state = (r.ivl>=1) ? 'review' : ((r.reps>=1||r.seen) ? 'learning' : 'new');
+  }
+  if(!(r.D >= 1 && r.D <= 10)) r.D = 5.0;
+  const before = {
+    state: r.state, ivl: r.ivl||0, S: r.S||0, D: r.D||5.0, ease: r.ease||2.5,
+    lastRev: r.lastRev||0, reps: r.reps||0, lapses: r.lapses||0, prevIvl: r.prevIvl||0,
+    postRelearnS: r.postRelearnS||0, step: r.step||0, due: r.due||0, s: r.s||0, leech: r.leech||0,
+    hardRun: r.hardRun||0, partialRun: r.partialRun||0, dDay: r.dDay||'', dDayBump: r.dDayBump||0,
+    warmupPending: r.warmupPending?1:0, learnTs: r.learnTs||0, partialTs: r.partialTs||0, pendingS: r.pendingS||0,
+    extPending: r.extPending?1:0, extFromPly: r.extFromPly||0, modTs: r.modTs||0
+  };
+  if(wasNew) bumpNewToday(l.id);
+  r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+  const dk = localDayKey(new Date(now));
+  const acc = typeof opts.acc === 'number' ? opts.acc : (zone === 'tail' ? 1 : 0);
+  const isHighAcc = acc >= 0.85;
+  const bumpLearningD = (g, mild) => {
+    const curD = r.D || fsrsInitD(g);
+    if(r.dDay !== dk){
+      r.D = mild ? Math.round(fsrsClamp(curD + 0.15, 1, 10) * 100) / 100 : fsrsNextD(curD, g);
+      r.dDay = dk; r.dDayBump = 0;
+    } else {
+      const MAX_SD_BUMP = 0.30;
+      const used = r.dDayBump || 0;
+      const rawDlt = g === 1 ? 0.10 : (mild ? 0.03 : 0.05);
+      const dlt = Math.max(0, Math.min(rawDlt, MAX_SD_BUMP - used));
+      if(dlt > 0){
+        r.D = Math.round(fsrsClamp(curD + dlt, 1, 10) * 100) / 100;
+        r.dDayBump = Math.round((used + dlt) * 100) / 100;
+      }
+    }
+  };
+  let warmup = false, retryCleared = false, early = false, sameDayRepeat = false, partialConfirm = false, leechHit = false, tailGrad = false, provGrad = false, R = 1;
+
+  if(r.state === 'new' || r.state === 'learning'){
+    const steps = cfg.learnSteps;
+    const curStep = Math.min(r.step||0, steps.length - 1);
+    const earlyTol = Math.min(5 * MIN, steps[curStep] * MIN * 0.5);
+    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < earlyTol)));
+    delete r.warmupPending;
+    const isEarly = r.due > now && (r.due - now) > earlyTol;
+    if(q === 'good'){
+      r.partialRun = 0; delete r.hardRun;
+      if(r.state === 'new'){
+        r.state = 'learning'; r.step = 0; r.reps = 1;
+        r.D = fsrsInitD(3); r.partialRun = 0; delete r.hardRun; delete r.dDay; delete r.dDayBump;
+        r.ivl = steps[0] / 1440; r.due = now + steps[0] * MIN;
+        r.s = (r.s||0) + 1;
+      } else {
+        if(isWarm){
+          r.due = now + steps[curStep] * MIN; warmup = true;
+        } else if(opts.fromRetry){
+          r.due = now + steps[curStep] * MIN; retryCleared = true;
+        } else if(isEarly){
+          early = true;
+        } else {
+          const nextStep = (r.step||0) + 1;
+          if(nextStep < steps.length){
+            r.state = 'learning'; r.step = nextStep;
+            r.ivl = steps[nextStep] / 1440; r.due = now + steps[nextStep] * MIN;
+            r.s = (r.s||0) + 1;
+          } else {
+            r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
+            r.S = Math.max(1.0, Math.min(FSRS_W[2], cfg.gradIvl * 1.2));
+            r.D = r.D > 0 ? fsrsNextD(r.D, 3) : fsrsInitD(3);
+            delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.warmupPending; delete r.extPending; delete r.extFromPly;
+            r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            r.due = snapToStudyDay(now, r.ivl);
+            r.lastRev = now; r.s = (r.s||0) + 1;
+          }
+        }
+      }
+    } else if(q === 'partial' || q === 'hard'){
+      const isRealPartial = q === 'partial' && !isWarm && !opts.fromRetry && !isEarly;
+      const mild = (zone === 'tail') || isHighAcc;
+      const nextPartialRun = isRealPartial ? ((r.partialRun || r.hardRun || 0) + 1) : (r.partialRun || r.hardRun || 0);
+      const canTailGrad = !opts.abandoned && (r.state === 'learning') && (zone === 'tail') && isRealPartial && ((r.step || 0) + 1 >= steps.length);
+      const canProvGrad = !opts.abandoned && (r.state === 'learning') && isRealPartial && nextPartialRun >= 2;
+      if(canTailGrad || canProvGrad){
+        r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
+        r.S = 1.0; r.ivl = 1; r.due = snapToStudyDay(now, 1); r.lastRev = now; r.s = 0;
+        bumpLearningD(2, mild);
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+        if(canTailGrad) tailGrad = true;
+        else provGrad = true;
+      } else {
+        r.s = 0; r.state = 'learning'; r.step = curStep;
+        r.reps = Math.max(1, r.reps || 0);
+        if(isRealPartial){ r.partialRun = nextPartialRun; delete r.hardRun; }
+        bumpLearningD(2, mild);
+        r.ivl = steps[curStep] / 1440;
+        r.due = now + steps[curStep] * MIN;
+      }
+    } else {
+      r.s = 0; r.state = 'learning'; r.step = 0;
+      r.reps = Math.max(1, r.reps || 0);
+      r.partialRun = 0; delete r.hardRun;
+      bumpLearningD(1, false);
+      r.ivl = steps[0] / 1440; r.due = now + steps[0] * MIN;
+    }
+  } else if(r.state === 'relearning'){
+    const rSteps = cfg.relearnSteps;
+    const curStep = Math.min(r.step||0, rSteps.length - 1);
+    const earlyTol = Math.min(5 * MIN, rSteps[curStep] * MIN * 0.5);
+    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < earlyTol)));
+    delete r.warmupPending;
+    const isEarly = r.due > now && (r.due - now) > earlyTol;
+    if(q === 'good'){
+      r.partialRun = 0; delete r.hardRun;
+      if(isWarm){
+        r.due = now + rSteps[curStep] * MIN; warmup = true;
+      } else if(opts.fromRetry){
+        r.due = now + rSteps[curStep] * MIN; retryCleared = true;
+      } else if(isEarly){
+        early = true;
+      } else {
+        const nextStep = (r.step||0) + 1;
+        if(nextStep < rSteps.length){
+          r.state = 'relearning'; r.step = nextStep;
+          r.ivl = rSteps[nextStep] / 1440; r.due = now + rSteps[nextStep] * MIN;
+          r.s = (r.s||0) + 1;
+        } else {
+          r.state = 'review'; r.step = 0;
+          r.S = Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100));
+          r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+          if(r.ivl >= 3) r.ivl = fuzzIvl(r.ivl);
+          r.due = snapToStudyDay(now, r.ivl);
+          r.lastRev = now; r.s = (r.s||0) + 1;
+          delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+        }
+      }
+    } else if(q === 'partial' || q === 'hard'){
+      const isRealPartial = q === 'partial' && !isWarm && !opts.fromRetry && !isEarly;
+      const mild = (zone === 'tail') || isHighAcc;
+      const nextPartialRun = isRealPartial ? ((r.partialRun || r.hardRun || 0) + 1) : (r.partialRun || r.hardRun || 0);
+      const onLastStep = (r.step || 0) + 1 >= rSteps.length;
+      const canTailGrad = !opts.abandoned && (zone === 'tail') && isRealPartial && onLastStep;
+      const canProvGrad = !opts.abandoned && isRealPartial && nextPartialRun >= 2 && onLastStep;
+      if(canTailGrad || canProvGrad){
+        r.state = 'review'; r.step = 0;
+        r.S = Math.max(1.0, Math.round((r.postRelearnS || Math.max(1, (r.prevIvl || 1) * cfg.lapseMult)) * 0.85 * 100) / 100);
+        r.ivl = Math.max(1, Math.min(3, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
+        bumpLearningD(2, mild);
+        r.due = snapToStudyDay(now, r.ivl); r.lastRev = now; r.s = 0;
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.postRelearnS; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+        if(canTailGrad) tailGrad = true;
+        else provGrad = true;
+      } else {
+        r.s = 0; r.step = curStep;
+        if(isRealPartial){ r.partialRun = nextPartialRun; delete r.hardRun; }
+        bumpLearningD(2, mild);
+        r.ivl = rSteps[curStep] / 1440; r.due = now + rSteps[curStep] * MIN;
+      }
+    } else {
+      r.s = 0; r.step = 0; r.partialRun = 0; delete r.hardRun;
+      bumpLearningD(1, false);
+      r.ivl = rSteps[0] / 1440; r.due = now + rSteps[0] * MIN;
+    }
+  } else {
+    // state === 'review' — Two-Phase Pending-Hard FSRS-5
+    const prevS = Math.max(1, r.S || r.ivl || 1);
+    const prevD = fsrsClamp(r.D || 5.0, 1, 10);
+    const prevDue = r.due || 0;
+    const revAnchor = r.lastRev || 0;
+    const sameDayAnchor = Math.max(revAnchor, r.partialTs || 0);
+    const refIvl = (r.ivl && r.ivl >= 1) ? r.ivl : prevS;
+    const elapsedDays = revAnchor
+      ? Math.max(0, (now - revAnchor) / DAY)
+      : (prevDue ? Math.max(0, (now - (prevDue - refIvl * DAY)) / DAY) : refIvl);
+    const isSameStudyDay = !!(sameDayAnchor && localDayKey(new Date(sameDayAnchor)) === dk);
+    const wasDue = !prevDue || prevDue <= now;
+    R = fsrsR(elapsedDays, prevS);
+    const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
+    const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < extTol)));
+    const isReviewWarm = !!(r.learnTs && (now - r.learnTs) < 5 * MIN);
+    delete r.warmupPending;
+    const awaitingPartialConfirm = !!(r.partialTs && !isSameStudyDay);
+
+    if(q === 'good'){
+      if(r.extPending && isExtWarm){
+        r.due = now + cfg.learnSteps[0] * MIN; warmup = true;
+      } else if(r.extPending && opts.fromRetry){
+        r.due = now + cfg.learnSteps[0] * MIN; retryCleared = true;
+      } else if(r.extPending){
+        delete r.extPending;
+        r.S = Math.max(1, prevS);
+        r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+        r.due = snapToStudyDay(now, r.ivl);
+        r.lastRev = now; delete r.partialTs; delete r.pendingS; r.s = (r.s||0) + 1;
+      } else if(isReviewWarm){
+        warmup = true;
+        if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
+      } else if(isSameStudyDay){
+        sameDayRepeat = true; early = true;
+      } else if(awaitingPartialConfirm){
+        const targetS = (r.pendingS && r.pendingS > 0)
+          ? r.pendingS
+          : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
+        r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
+        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        r.ivl = nextIvl;
+        r.due = snapToStudyDay(now, nextIvl);
+        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+      } else {
+        r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 3, false));
+        r.D = fsrsNextD(prevD, 3);
+        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        const calcDue = snapToStudyDay(now, nextIvl);
+        if(!wasDue && prevDue > calcDue){
+          r.due = prevDue;
+          r.ivl = Math.max(nextIvl, Math.max(1, Math.round((studyDayStart(prevDue) - studyDayStart(now)) / DAY)));
+        } else {
+          r.due = calcDue;
+          r.ivl = nextIvl;
+        }
+        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+        if(!wasDue) early = true;
+        if(r.s >= 3 && (r.lapses||0) > 0){
+          r.lapses--;
+          if(r.lapses < cfg.leechAt) r.leech = 0;
+        }
+      }
+    } else if(q === 'hard'){
+      if(r.extPending && isExtWarm){
+        r.due = now + cfg.learnSteps[0] * MIN; warmup = true;
+      } else if(r.extPending && opts.fromRetry){
+        r.due = now + cfg.learnSteps[0] * MIN; retryCleared = true;
+      } else if(r.extPending){
+        delete r.extPending;
+        if(isReviewWarm){
+          warmup = true;
+          if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
+        } else {
+          r.S = Math.max(1, prevS);
+          r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+          r.due = snapToStudyDay(now, r.ivl);
+          r.lastRev = now; delete r.partialTs; delete r.pendingS; r.s = (r.s||0) + 1;
+        }
+      } else if(isReviewWarm){
+        warmup = true;
+        if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
+      } else if(isSameStudyDay){
+        sameDayRepeat = true; early = true;
+      } else if(awaitingPartialConfirm){
+        const basePending = (r.pendingS && r.pendingS > 0) ? r.pendingS : prevS;
+        r.D = fsrsNextD(prevD, 2);
+        r.S = Math.max(1, Math.round(basePending * 0.92 * 100) / 100);
+        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        r.ivl = nextIvl;
+        r.due = snapToStudyDay(now, nextIvl);
+        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+      } else {
+        r.D = fsrsNextD(prevD, 2);
+        r.S = Math.max(1, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
+        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        const calcDue = snapToStudyDay(now, nextIvl);
+        if(!wasDue && prevDue > calcDue){
+          r.due = prevDue;
+          r.ivl = Math.max(nextIvl, Math.max(1, Math.round((studyDayStart(prevDue) - studyDayStart(now)) / DAY)));
+        } else {
+          r.due = calcDue;
+          r.ivl = nextIvl;
+        }
+        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+        if(!wasDue) early = true;
+      }
+    } else if(q === 'partial'){
+      if(r.extPending){
+        r.s = 0; r.due = now + cfg.learnSteps[0] * MIN;
+      } else if(awaitingPartialConfirm){
+        delete r.extPending; delete r.partialTs; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+        r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
+        r.postRelearnS = Math.max(1, fsrsNextForgetS(prevD, prevS, R));
+        r.D = fsrsNextD(prevD, 1);
+        r.S = r.postRelearnS;
+        r.state = 'relearning'; r.step = 0;
+        r.lapses = (r.lapses||0) + 1;
+        r.ivl = cfg.relearnSteps[0] / 1440;
+        r.due = now + cfg.relearnSteps[0] * MIN; r.lastRev = now;
+        if(r.lapses >= cfg.leechAt){ r.leech = 1; leechHit = true; }
+      } else if(isReviewWarm){
+        warmup = true;
+        if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
+      } else if(wasDue){
+        r.D = fsrsNextD(prevD, 2);
+        r.pendingS = opts.abandoned
+          ? prevS
+          : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
+        r.partialTs = now;
+        r.due = snapToStudyDay(now, 1);
+        r.s = 0; partialConfirm = true;
+      } else {
+        early = true;
+      }
+    } else {
+      delete r.extPending; delete r.partialTs; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+      r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
+      r.postRelearnS = Math.max(1, fsrsNextForgetS(prevD, prevS, R));
+      r.D = fsrsNextD(prevD, 1);
+      r.S = r.postRelearnS;
+      r.state = 'relearning'; r.step = 0;
+      r.lapses = (r.lapses||0) + 1;
+      r.ivl = cfg.relearnSteps[0] / 1440;
+      r.due = now + cfg.relearnSteps[0] * MIN; r.lastRev = now;
+      if(r.lapses >= cfg.leechAt){ r.leech = 1; leechHit = true; }
+    }
+  }
+  r.modTs = now;
+  r.ease = mirrorEaseFromD(r.D);
+  save();
+  return { ...r, before, grade: q, R, warmup, retryCleared, early, sameDayRepeat, partialConfirm, leechHit, tailGrad, provGrad, hardGrad: provGrad, isHesitation: !!opts.isHesitation };
+}
+function gradeSRS(l, quality, opts){ return gradeAnki(l, quality, opts); }
+
+function easyPreviewIvl(before, now, cfg){
+  const b = before || {};
+  const t = now || Date.now();
+  const c = cfg || ankiCfg();
+  if(b.state === 'review' && ((b.S||0) >= 1 || (b.ivl||0) >= 1)){
+    const prevS = Math.max(1, b.S || b.ivl || 1);
+    const prevD = fsrsClamp(b.D || 5.0, 1, 10);
+    const revAnchor = b.lastRev || 0;
+    const sameDayAnchor = Math.max(revAnchor, b.partialTs || 0);
+    const refIvl = (b.ivl && b.ivl >= 1) ? b.ivl : prevS;
+    const elapsed = revAnchor ? Math.max(0, (t - revAnchor) / DAY) : refIvl;
+    const isSameDay = !!(sameDayAnchor && localDayKey(new Date(sameDayAnchor)) === localDayKey(new Date(t)));
+    const easyS = Math.min(c.maxIvl * 2, fsrsNextRecallS(prevD, prevS, fsrsR(elapsed, prevS), 4, isSameDay));
+    const easyD = fsrsNextD(prevD, 4);
+    const rawIvl = Math.max(c.easyIvl, fsrsIvl(easyS, c.fsrsRet, c.maxIvl));
+    const calcDue = snapToStudyDay(t, rawIvl);
+    const ivl = ((b.due || 0) > calcDue)
+      ? Math.max(rawIvl, Math.max(1, Math.round((studyDayStart(b.due) - studyDayStart(t)) / DAY)))
+      : rawIvl;
+    return { S: easyS, D: easyD, ivl };
+  }
+  if(b.state === 'relearning'){
+    const baseS = Math.max(1, b.postRelearnS || b.S || Math.max(1, (b.prevIvl || 1) * c.lapseMult));
+    const baseD = fsrsClamp(b.D || 5.0, 1, 10);
+    const easyS = Math.min(c.maxIvl * 2, Math.max(baseS, fsrsSameDayS(baseS, 4)));
+    const easyD = fsrsNextD(baseD, 4);
+    return { S: easyS, D: easyD, ivl: Math.max(c.easyIvl, fsrsIvl(easyS, c.fsrsRet, c.maxIvl)) };
+  }
+  const S0 = Math.max(4, c.easyIvl);
+  const D0 = fsrsInitD(4);
+  return { S: S0, D: D0, ivl: Math.max(c.easyIvl, fsrsIvl(S0, c.fsrsRet, c.maxIvl)) };
+}
+
+function overrideLastGrade(mode, opts){
+  cancelAutoNext();
+  const lf = S.lastFinish;
+  if(!lf || lf.mode !== 'drill' || !lf.line || !lf.before) return;
+  const now = (opts && opts.now) || Date.now(), cfg = ankiCfg();
+  const b = lf.before;
+  const r = ST[lf.line.id] || (ST[lf.line.id] = {});
+  Object.assign(r, {
+    state: b.state, ivl: b.ivl, S: b.S, D: b.D, ease: b.ease, lastRev: b.lastRev,
+    reps: b.reps, lapses: b.lapses, prevIvl: b.prevIvl, step: b.step, due: b.due, s: b.s, leech: b.leech
+  });
+  if(b.postRelearnS) r.postRelearnS = b.postRelearnS; else delete r.postRelearnS;
+  if(b.hardRun) r.hardRun = b.hardRun; else delete r.hardRun;
+  if(b.partialRun) r.partialRun = b.partialRun; else delete r.partialRun;
+  if(b.dDay) r.dDay = b.dDay; else delete r.dDay;
+  if(b.dDayBump) r.dDayBump = b.dDayBump; else delete r.dDayBump;
+  if(b.warmupPending) r.warmupPending = 1; else delete r.warmupPending;
+  if(b.learnTs) r.learnTs = b.learnTs; else delete r.learnTs;
+  if(b.partialTs) r.partialTs = b.partialTs; else delete r.partialTs;
+  if(b.pendingS) r.pendingS = b.pendingS; else delete r.pendingS;
+  if(b.extPending) r.extPending = 1; else delete r.extPending;
+  if(b.extFromPly) r.extFromPly = b.extFromPly; else delete r.extFromPly;
+  if(b.modTs) r.modTs = b.modTs; else delete r.modTs;
+  if(mode === 'easy'){
+    const ep = easyPreviewIvl(b, now, cfg);
+    r.state = 'review'; r.step = 0;
+    r.reps = (b.state === 'review' || b.state === 'relearning') ? Math.max(2, (b.reps||0) + 1) : Math.max(2, b.reps||0);
+    r.S = ep.S; r.D = ep.D; r.ivl = ep.ivl;
+    r.ease = mirrorEaseFromD(r.D);
+    const calcDue = snapToStudyDay(now, r.ivl);
+    if(b.state === 'review' && (b.due || 0) > calcDue){
+      r.due = b.due;
+      r.ivl = Math.max(ep.ivl, Math.max(1, Math.round((studyDayStart(b.due) - studyDayStart(now)) / DAY)));
+    } else {
+      r.due = calcDue;
+    }
+    r.lastRev = now; r.modTs = now;
+    r.s = Math.max(1, (b.s||0) + 1);
+    delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.pendingS; delete r.extPending; delete r.extFromPly;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+    S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
+    delete S.retryPly[lf.line.id];
+    delete S.retryLeft[lf.line.id];
+    S.spotOnly.delete(lf.line.id);
+    S.planCollapsed = true;
+    lf.overridden = 'easy';
+    lf.res = { ...r, before: b, grade: 'easy', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
+    if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
+      Object.assign(REVLOG[lf.revlogIdx], { q:'easy', ovr:'easy', S:r.S, D:r.D, ivl:r.ivl });
+      saveRevlog();
+    }
+    showToast('Adjusted: ' + lf.line.n + ' → ' + fmtInterval(r.ivl));
+  } else if(mode === 'shaky'){
+    let waitMin = cfg.learnSteps[0];
+    if(b.state === 'review' && b.extPending){
+      r.state = 'review'; r.extPending = 1; r.S = b.S; r.ivl = b.ivl;
+      waitMin = cfg.learnSteps[0];
+      r.due = now + waitMin * MIN;
+    } else if(b.state === 'relearning'){
+      r.state = 'relearning';
+      r.prevIvl = Math.max(1, b.prevIvl || 1);
+      r.postRelearnS = Math.max(1, b.postRelearnS || b.S || 1);
+      r.S = r.postRelearnS;
+      waitMin = cfg.relearnSteps[0];
+      r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
+    } else if(b.state === 'review' || (b.ivl||0) >= 1){
+      r.state = 'relearning';
+      r.prevIvl = Math.max(1, b.ivl || 1);
+      r.postRelearnS = Math.max(1, Math.round((b.S || b.ivl || 1) * 0.5 * 100) / 100);
+      r.S = r.postRelearnS;
+      waitMin = cfg.relearnSteps[0];
+      r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
+    } else {
+      r.state = 'learning';
+      waitMin = cfg.learnSteps[0];
+      r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
+    }
+    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.pendingS; r.modTs = now;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+    r.ease = mirrorEaseFromD(r.D);
+    S.planCollapsed = false;
+    lf.overridden = 'shaky';
+    lf.res = { ...r, before: b, grade: 'shaky', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
+    if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
+      Object.assign(REVLOG[lf.revlogIdx], { q:'shaky', ovr:'shaky', S:r.S||0, D:r.D||5, ivl:r.ivl });
+      saveRevlog();
+    }
+    showToast('Adjusted: ' + lf.line.n + ' → ' + waitMin + 'm check');
+  }
+  save(); buildTabs(); buildSel(); render();
+}
+function fmtStateLabel(state, ivl){
+  const st = state || (ivl >= 1 ? 'review' : 'new');
+  if(st === 'review') return 'Review · ' + fmtInterval(ivl || 1);
+  if(st === 'relearning') return 'Relearn · ' + fmtInterval(Math.max(ivl || (10/1440), 1/1440));
+  if(st === 'learning') return 'Learning · ' + fmtInterval(Math.max(ivl || (10/1440), 1/1440));
+  return 'New';
+}
+function fmtInterval(days){
+  if(days<=0) return 'now';
+  const mins=Math.round(days*1440);
+  if(mins<60) return mins+'m';
+  const hrs=Math.round(days*24);
+  if(hrs<24) return hrs+'h';
+  return Math.round(days)+'d';
+}
+function fmtDueOffset(due,now=Date.now(),state=''){
+  if(!due || due<=now) return 'now';
+  const remMs = due - now;
+  if(state==='review' && remMs > 2*60*MIN){
+    const dDays = Math.round((studyDayStart(due) - studyDayStart(now)) / DAY);
+    if(dDays === 1) return 'tomorrow';
+    if(dDays >= 2) return dDays + 'd';
+  }
+  return fmtInterval(remMs / DAY);
+}
+function fmtDue(l,now=Date.now()){
+  const r=recOf(l);
+  if(isNew(l)) return '🔴 New';
+  if(r.due<=now) return '🔴 Due';
+  return (r.ivl>=3?'🟢 ':'🟡 ')+fmtDueOffset(r.due, now, r.state);
+}
+
+
+function posStability(e){
+  if(!e) return 0;
+  if(e.S > 0) return e.S;
+  const ok = e.ok || 0;
+  return ok >= 5 ? 25 : ok >= 4 ? 12 : ok >= 3 ? 6 : ok >= 2 ? 2.5 : ok >= 1 ? 1 : 0;
+}
+function posR(e, now){
+  if(!e || !e.last) return 0;
+  const s = posStability(e);
+  if(s <= 0) return 0;
+  const dt = Math.max(0, ((now || Date.now()) - e.last) / DAY);
+  return fsrsR(dt, s);
+}
+function isAutoPos(pk, now){
+  const e = pk && POS_M[pk];
+  if(!e || (e.ok || 0) < 3) return false;
+  const t = now || Date.now();
+  if(e.bad && (!e.last || e.bad >= e.last)) return false;
+  const pe = POS_ERR[pk];
+  if(pe){
+    const st = posErrStatus(pe, t);
+    if(st && st.tier !== 'fixed' && st.weight >= 1.5) return false;
+  }
+  return posR(e, t) >= 0.93;
+}
+function seedPosM(){
+  let ch = false;
+  const now = Date.now();
+  Object.keys(POS_ERR).forEach(pk=>{
+    const e = POS_ERR[pk];
+    if(pk !== '_migrated' && e && (e.streak||0) >= 3 && !POS_M[pk]){
+      const s0 = e.streak >= 5 ? 25 : e.streak >= 4 ? 12 : 6;
+      POS_M[pk] = { ok:e.streak, last:e.lastOk || now, bad:0, S:s0 };
+      ch = true;
+    }
+  });
+  Object.keys(POS_M).forEach(pk=>{
+    const e = POS_M[pk];
+    if(!e || typeof e !== 'object') return;
+    if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
+    if(!e.last && (e.ok||0) >= 3){ e.last = now; ch = true; }
+  });
+  if(ch) savePosM();
+}
+function mergePosM(inc){
+  Object.keys(inc||{}).forEach(pk=>{
+    const a=inc[pk]; if(!a || typeof a!=='object') return;
+    const c=POS_M[pk];
+    if(!c){ POS_M[pk]={ok:a.ok||0, last:a.last||0, bad:a.bad||0, S:a.S||posStability(a)}; return; }
+    const prevOk = c.ok || 0;
+    const prevS = c.S || 0;
+    const aLast = a.last || 0, cLast = c.last || 0;
+    const aBad = a.bad || 0, cBad = c.bad || 0;
+    const aFailedLatest = !!(aBad && aBad >= aLast);
+    const cFailedLatest = !!(cBad && cBad >= cLast);
+    if(aLast > cLast){
+      c.ok = a.ok || 0;
+      c.last = aLast;
+      const aS = a.S || posStability(a);
+      c.S = aFailedLatest ? (a.S || 0.5) : ((c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
+    } else if(aLast === cLast){
+      if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = a.S || 0.5; }
+      else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
+      else { c.ok = Math.max(prevOk, a.ok || 0); c.S = Math.max(prevS, a.S || posStability(a)); }
+    }
+    c.bad = Math.max(cBad, aBad);
+  });
+  savePosM();
+}
+function migratePosKeysForLegalEp(){
+  let chM = false, chE = false;
+  ALL.forEach(l => {
+    if(!l.keys) return;
+    l.keys.forEach(fullK => {
+      const parts = fullK.split(' ');
+      if(parts.length === 4){
+        const legacy3 = parts.slice(0, 3).join(' ');
+        if(POS_M[legacy3] && !POS_M[fullK]){ POS_M[fullK] = POS_M[legacy3]; delete POS_M[legacy3]; chM = true; }
+        if(POS_ERR[legacy3] && !POS_ERR[fullK]){ POS_ERR[fullK] = POS_ERR[legacy3]; delete POS_ERR[legacy3]; chE = true; }
+      }
+    });
+  });
+  if(chM) savePosM();
+  if(chE) savePosErr();
+}
+
+function queueDueReviews(now){ return ALL.filter(l=>isQueueLine(l)&&!isNew(l)&&isDue(l,now)); }
+function effectiveNewCap(){
+  const base=getDailyNewCap(), dueRev=queueDueReviews(Date.now()).length;
+  const auto = dueRev>30 ? 0 : (dueRev>15 ? Math.ceil(base/2) : base);
+  return auto + getTodayNewBonus();
+}
+function budgetSec(){ return (S.budgetMin||25)*60; }
+function todaySec(){ return (STUDY_TIME.days && STUDY_TIME.days[localDayKey()]) || 0; }
+function isBudgetHit(){ return todaySec() >= budgetSec(); }
+function overBudget(){ return isBudgetHit() && DAILY_STAT.bypassDay !== localDayKey(); }
+function reviewPriority(l, now){
+  const t = now || Date.now(), r = recOf(l);
+  if(r.state === 'relearning' && r.due <= t){
+    const prog = ((r.step || 0) > 0 || (r.partialRun || 0) > 0) ? 8 : 0;
+    const dBoost = Math.min(5, Math.max(0, (r.D || 5) - 5)) * 0.5;
+    const ageBoost = Math.min(5, Math.max(0, (t - r.due) / DAY));
+    return 115 + prog + dBoost + ageBoost;
+  }
+  if(isNewLearning(r) && r.due <= t){
+    const prog = ((r.step || 0) > 0 || (r.partialRun || 0) > 0) ? 10 : 0;
+    const dBoost = Math.max(0, 10 - (r.D || 5)) * 0.5;
+    const lBoost = Math.max(0, 4 - (r.lapses || 0)) * 0.3;
+    const ageBoost = Math.min(5, Math.max(0, (t - r.due) / DAY));
+    return 100 + prog + dBoost + lBoost + ageBoost;
+  }
+  if(r.partialTs && r.due <= t){
+    return 95 + Math.min(4, Math.max(0, (t - r.due) / DAY));
+  }
+  const curS = Math.max(0.5, r.S || r.ivl || 1);
+  const anchorTs = r.lastRev || 0;
+  const refIvl = (r.ivl && r.ivl >= 1) ? r.ivl : curS;
+  const elapsed = anchorTs
+    ? Math.max(0, (t - anchorTs) / DAY)
+    : (r.due ? Math.max(0, (t - (r.due - refIvl * DAY)) / DAY) : refIvl);
+  const R = fsrsR(elapsed, curS);
+  let gameBoost = 0;
+  if(GAME_SCAN && GAME_SCAN.gaps && GAME_SCAN.gaps.size){
+    for(const gp of GAME_SCAN.gaps.values()){
+      if(!gp || gp.gid !== l.gid || GAP_SKIP.has(gp.key)) continue;
+      const rawKey = String(gp.key || '').replace(/^[wb]\|/, '');
+      if(l.keys && rawKey && l.keys.includes(rawKey)){ gameBoost = 1.5; break; }
+      gameBoost = Math.max(gameBoost, 0.4);
+    }
+  }
+  return (1 - R) * 10 + Math.min(4, r.lapses || 0) * 0.6 + ((r.D || 5) - 5) * 0.25 + gameBoost;
+}
+function effLineSec(){
+  const base = Math.max(30, Math.min(120, DAILY_STAT.avgSec || 50));
+  return Math.max(55, Math.round(base * 1.45));
+}
+
+function snapLineCostSec(l, eff){
+  const r = recOf(l);
+  return isLearning(r) ? Math.round(eff * 2.5) : eff;
+}
+function ensureDailySnap(){
+  const dk=localDayKey();
+  if(DAILY_STAT.day===dk && DAILY_STAT.snap && DAILY_STAT.snap.v===6) return DAILY_STAT.snap;
+  if(!ALL.length) return null;
+  const now=Date.now();
+  const newAllow=Math.min(effectiveNewCap(), getNewToday() + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
+  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
+  const allDue=queueDueReviews(now);
+  const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
+  const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
+  const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
+  const pickedRev=dueRev.slice(0, hardMax);
+  const ws=learningWorkingSet(allDue, now, 6);
+  const pickedLearn=dueLearn.filter(l=>ws.wsIds.has(l.id));
+  const picked=dueRelearn.concat(pickedRev, pickedLearn);
+  const revIds=[...new Set(pickedRev.map(l=>l.id))];
+  const rolledRev=Math.max(0, dueRev.length - pickedRev.length);
+  const rolledLearn=Math.max(0, dueLearn.length - pickedLearn.length);
+  DAILY_STAT.day=dk;
+  DAILY_STAT.snap={v:6, ids:[...new Set(picked.map(l=>l.id))], revIds, newIds:[], newAllow, rolled:rolledRev+rolledLearn, rolledRev, rolledLearn};
+  saveDailyStat();
+  return DAILY_STAT.snap;
+}
+function refreshDailySnap(){
+  const dk=localDayKey(), now=Date.now(), rollover=nextStudyDayStart(now);
+  if(!DAILY_STAT.snap || DAILY_STAT.day!==dk || DAILY_STAT.snap.v!==6 || !ALL.length){
+    DAILY_STAT.snap=null; saveDailyStat(); return;
+  }
+  const byId=new Map(ALL.map(l=>[l.id,l]));
+  const oldNewIds=[...new Set(DAILY_STAT.snap.newIds||[])].filter(id=>{
+    const l=byId.get(id);
+    return l && isQueueLine(l);
+  });
+  const oldNewSet=new Set(oldNewIds);
+  const oldIds=(DAILY_STAT.snap.ids||[]).filter(id=>!oldNewSet.has(id));
+  const oldRevSet=new Set(DAILY_STAT.snap.revIds||[]);
+  const doneIds=oldIds.filter(id=>{
+    const l=byId.get(id); if(!l || !isQueueLine(l)) return false;
+    const r=recOf(l);
+    return !isNew(l) && !isLearning(r) && !r.extPending && r.due >= rollover;
+  });
+  const pendingIds=[...new Set(oldIds.concat(ALL.filter(l=>isQueueLine(l) && recOf(l).extPending).map(l=>l.id)))].filter(id=>{
+    if(oldNewSet.has(id)) return false;
+    const l=byId.get(id); if(!l || !isQueueLine(l) || doneIds.includes(id)) return false;
+    const r=recOf(l);
+    return !isNew(l) && r.due > now && (r.due < rollover || !!r.extPending);
+  });
+  const doneRevCount=doneIds.filter(id=>oldRevSet.has(id)).length;
+  const pendingRevIds=pendingIds.filter(id=>oldRevSet.has(id) || !!recOf(byId.get(id)).extPending);
+  const newAllow=Math.min(effectiveNewCap(), getNewToday() + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
+  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
+  const allDue=queueDueReviews(now).filter(l=>!oldNewSet.has(l.id));
+  const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
+  const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
+  const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
+  const remRevCap=hardMax===999 ? 999 : Math.max(0, hardMax - doneRevCount - pendingRevIds.length);
+  const pickedRev=dueRev.filter(l=>!pendingRevIds.includes(l.id)).slice(0, remRevCap);
+  const ws=learningWorkingSet(allDue, now, 6);
+  const pickedLearn=dueLearn.filter(l=>ws.wsIds.has(l.id));
+  const ids=[...new Set([...doneIds, ...pendingIds, ...dueRelearn.map(l=>l.id), ...pickedRev.map(l=>l.id), ...pickedLearn.map(l=>l.id)])];
+  const revIds=[...new Set([...doneIds.filter(id=>oldRevSet.has(id)), ...pendingRevIds, ...pickedRev.map(l=>l.id)])];
+  const newIds=oldNewIds;
+  const rolledRev=Math.max(0, dueRev.filter(l=>!pendingRevIds.includes(l.id)).length - pickedRev.length);
+  const rolledLearn=Math.max(0, dueLearn.length - pickedLearn.length);
+  DAILY_STAT.snap={v:6, ids, revIds, newIds, newAllow, rolled:rolledRev+rolledLearn, rolledRev, rolledLearn};
+  saveDailyStat();
+}
+function dailyProgress(nowOpt){
+  const sn=ensureDailySnap(); if(!sn) return {done:0,target:0,left:0,rolled:0,estSec:0};
+  const now=nowOpt||Date.now(), eff=effLineSec(), rollover=nextStudyDayStart(now), byId=new Map(ALL.map(l=>[l.id,l]));
+  const idSet=new Set();
+  let done=0, tgt=0, estSec=0;
+  (sn.ids||[]).forEach(id=>{
+    const l=byId.get(id); if(!l || idSet.has(id)) return;
+    idSet.add(id);
+    tgt++;
+    const r=recOf(l);
+    if(!isNew(l) && !isLearning(r) && !r.extPending && r.due >= rollover) done++;
+    else estSec += snapLineCostSec(l, eff);
+  });
+  const trackedNew=(sn.newIds||[]).filter(id=>{ const l=byId.get(id); return l && isQueueLine(l) && !idSet.has(id); });
+  let newDone=0;
+  trackedNew.forEach(id=>{
+    const l=byId.get(id), r=recOf(l);
+    if(!isNew(l) && !isLearning(r) && !r.extPending && r.due >= rollover) newDone++;
+    else estSec += snapLineCostSec(l, eff);
+  });
+  const newTarget=Math.max(sn.newAllow||0, trackedNew.length);
+  const untrackedStarted=Math.max(0, Math.min(getNewToday(), sn.newAllow||0) - trackedNew.length);
+  const totalNewDone=Math.min(newTarget, newDone + untrackedStarted);
+  estSec += Math.max(0, newTarget - trackedNew.length - untrackedStarted) * eff * 2;
+  const totalDone=done + totalNewDone;
+  const totalTgt=tgt + newTarget;
+  return {done:totalDone, target:totalTgt, left:Math.max(0, totalTgt - totalDone), rolled:sn.rolled||0, rolledRev:sn.rolledRev||0, rolledLearn:sn.rolledLearn||0, estSec};
+}
+function noteLineTime(sec){
+  const s=Math.max(15, Math.min(180, sec||0));
+  const cur=Math.max(30, Math.min(120, DAILY_STAT.avgSec || 50));
+  DAILY_STAT.avgSec=Math.max(30, Math.min(120, Math.round((cur*0.8 + s*0.2)*10)/10));
+}
+function checkDailyGoal(){
+  const dk=localDayKey(), p=dailyProgress();
+  let newlyHit=false;
+  if((p.left===0 || isBudgetHit()) && DAILY_STAT.lastGoalDay!==dk){
+    const yk=localDayKey(new Date(Date.now()-DAY));
+    DAILY_STAT.streak=(DAILY_STAT.lastGoalDay===yk)?((DAILY_STAT.streak||0)+1):1;
+    DAILY_STAT.lastGoalDay=dk;
+    newlyHit=true;
+  }
+  saveDailyStat();
+  return newlyHit;
+}
+
+function fmtPlySan(line, ply){
+  if(!line || !line.sans || ply < 0 || ply >= line.sans.length) return '';
+  return (Math.floor(ply/2)+1) + (ply%2 ? '...' : '.') + line.sans[ply];
+}
+function hubFanout(line, ply){
+  if(!line || !line.keys || ply < 0 || ply >= line.keys.length) return 0;
+  const idx = ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[line.side];
+  if(!idx) return 0;
+  const arr = idx.get(line.keys[ply]);
+  if(!arr) return 0;
+  const ids = new Set();
+  arr.forEach(e=>(e.lines||[]).forEach(x=>{ if(x.l && isActiveLine(x.l) && tierOf(x.l)==='core') ids.add(x.l.id); }));
+  return ids.size;
+}
+function classifyErrorZone(line, ply, userPlies){
+  const tier = tierOf(line);
+  const lastUserPly = userPlies.length ? userPlies[userPlies.length - 1] : ply;
+  const uIdx = userPlies.indexOf(ply);
+  const totalUser = userPlies.length;
+  if((line.k === 'p' || tier === 'trap') && ply >= lastUserPly - 2){
+    return { zone:'trap_punchline', label:'Trap punchline', weight:2.5, forceAgain:true };
+  }
+  const fan = hubFanout(line, ply);
+  if(ply < 6 || fan >= 4){
+    return { zone:'trunk', label:(fan >= 4 ? 'Shared hub ('+fan+' lines)' : 'Opening trunk'), weight:1.50, forceAgain:true };
+  }
+  if(line.bp > 0 && ply >= line.bp && ply <= line.bp + 2){
+    return { zone:'branch', label:'Branch point', weight:1.40, forceAgain:true };
+  }
+  if(totalUser >= 9 && uIdx >= 0 && (uIdx / totalUser) >= 0.72 && (line.bp === 0 || ply > line.bp + 2) && line.k !== 'p' && tier !== 'trap'){
+    return { zone:'tail', label:'Late tail', weight:0.65, forceAgain:false };
+  }
+  return { zone:'mid', label:'Mid-line', weight:1.00, forceAgain:false };
+}
+function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, cfg, opts){
+  const c = cfg || ankiCfg();
+  const rb = recBefore || recOf(line);
+  const userPlies = getUserTurnPlies(line);
+  const totalUser = userPlies.length || 1;
+  const tier = tierOf(line);
+  let lineMult = 1.00, lineTag = 'core';
+  if(line.k === 'p' || tier === 'trap'){ lineMult = 1.30; lineTag = 'trap'; }
+  else if(line.k === 'g'){ lineMult = 1.25; lineTag = 'gambit'; }
+  else if(tier === 'extra' || tier === 'alt'){ lineMult = 0.85; lineTag = 'sideline'; }
+
+  const mSet = missedSet || new Set();
+  const hSet = hintedSet || new Set();
+  const touched = new Set([...mSet, ...hSet]);
+  if(touched.size === 0){
+    const canNudge = c.hesitationNudge && rb.state === 'review' && ((rb.S||0) >= 3 || (rb.ivl||0) >= 3);
+    const hesLimit = slowestMove ? (slowestMove.ply <= 6 ? 10 : (slowestMove.ply <= 13 ? 13 : 16)) : 12;
+    if(canNudge && slowestMove && !slowestMove.afk && slowestMove.sec >= hesLimit){
+      return {
+        q:'hard', isHesitation:true, zone:'hesitation',
+        reason:'Slow recall at '+fmtPlySan(line, slowestMove.ply)+' ('+slowestMove.sec.toFixed(1)+'s)',
+        score:0, ratio:0, primaryPly:slowestMove.ply, lineTag
+      };
+    }
+    return { q:'good', isHesitation:false, zone:'clean', reason:'', score:0, ratio:0, primaryPly:-1, lineTag };
+  }
+
+  let score = 0, forceAgain = false, maxFail = 0;
+  const items = [];
+  touched.forEach(ply=>{
+    const isHintOnly = !mSet.has(ply);
+    const z = classifyErrorZone(line, ply, userPlies);
+    let w = z.weight;
+    let repeat = false;
+    const pk = line.keys && line.keys[ply];
+    const pe = pk && POS_ERR[pk];
+    if(pe && pe.moves){
+      const st = posErrStatus(pe, Date.now());
+      if(st && st.tier !== 'fixed' && st.cnt >= (isHintOnly ? 2 : 3)){
+        w += 0.35; repeat = true;
+      }
+    }
+    const failCnt = (opts && opts.plyFailCnt && opts.plyFailCnt[ply]) || (mSet.has(ply) ? 1 : 0);
+    const hintLvl = (opts && opts.plyHintLevel && opts.plyHintLevel[ply]) || (isHintOnly ? 1 : 0);
+    if(failCnt > maxFail) maxFail = failCnt;
+    let blanked = false;
+    if(failCnt >= 3){
+      forceAgain = true; blanked = true;
+      w += 0.60;
+    } else if(failCnt === 2){
+      w += 0.20;
+      if(hintLvl >= 2){ forceAgain = true; blanked = true; }
+    } else if(hintLvl >= 2){
+      forceAgain = true; blanked = true;
+    }
+    if(isHintOnly) w *= 0.85;
+    w *= lineMult;
+    score += w;
+    if(z.forceAgain) forceAgain = true;
+    items.push({ ply, zone:z.zone, label:z.label, w, repeat, isHintOnly, forceAgain:z.forceAgain, failCnt, hintLvl, blanked });
+  });
+  items.sort((a,b)=>(b.forceAgain-a.forceAgain) || (b.blanked-a.blanked) || (b.w-a.w) || (a.ply-b.ply));
+  const primary = items[0];
+  const ratio = (opts && opts.attemptedCount > 0) ? (score / opts.attemptedCount) : (score / Math.max(4, totalUser));
+  const q = (!forceAgain && touched.size === 1 && score <= 1.85 && ratio <= 0.22) ? 'partial' : 'again';
+  const mv = fmtPlySan(line, primary.ply);
+  const extra = items.length > 1 ? (' (+'+(items.length-1)+' more)') : '';
+  const triesNote = primary.failCnt >= 2 ? (' ('+primary.failCnt+' tries)') : '';
+  let reason = '';
+  if(primary.zone === 'trap_punchline'){
+    reason = 'Trap punchline missed at ' + mv + triesNote;
+  } else if(primary.blanked && primary.failCnt >= 3){
+    reason = 'Blanked at ' + mv + ' (' + primary.failCnt + ' tries)' + extra;
+  } else if(primary.blanked && primary.hintLvl >= 2){
+    const mNote = primary.failCnt >= 1 ? (' (' + primary.failCnt + (primary.failCnt === 1 ? ' miss' : ' tries') + ')') : '';
+    reason = 'Move revealed at ' + mv + mNote + extra;
+  } else if(lineTag === 'gambit'){
+    reason = primary.label + (q==='partial'?' slip':' miss') + ' at ' + mv + ' (gambit)' + triesNote + extra;
+  } else if(primary.repeat){
+    reason = 'Repeat ' + primary.label.toLowerCase() + (q==='partial'?' slip':' miss') + ' at ' + mv + triesNote + extra;
+  } else {
+    const noun = primary.isHintOnly ? 'hint' : (q==='partial' ? 'slip' : 'miss');
+    reason = primary.label + ' ' + noun + ' at ' + mv + triesNote + extra;
+  }
+  return {
+    q, isHesitation:false, zone:primary.zone, reason,
+    score:Math.round(score*100)/100, ratio:Math.round(ratio*1000)/1000,
+    primaryPly:primary.ply, lineTag, maxFail
+  };
+}
+

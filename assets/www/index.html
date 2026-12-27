@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Opening Reps v32</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="hleft">
+      <h1>♞ Opening Reps</h1>
+      <span class="ver">v32</span>
+      <button id="profileBtn" class="prof-pill" title="Switch player profile">♞ Nara ▾</button>
+    </div>
+    <div class="hright">
+      <div id="status"></div>
+      <button id="flipBtn" class="iconBtn" title="Flip Board (F)">🔄</button>
+      <button id="themeBtn" class="iconBtn" title="Switch Board Theme (T)">🎨</button>
+      <button id="muteBtn" class="iconBtn" title="Toggle Sound">🔊</button>
+      <button id="helpBtn" class="iconBtn" title="Gestures">?</button>
+    </div>
+  </header>
+  <div id="tabs"></div>
+  <div class="row">
+    <select id="lineSel"></select>
+    <div class="seg" id="modeSeg">
+      <button data-mode="drill" class="on">Drill</button>
+      <button data-mode="learn">Learn</button>
+      <button data-mode="blitz">Blitz</button>
+    </div>
+  </div>
+  <div class="row" style="margin-top:4px;flex-wrap:wrap">
+    <button id="startModeBtn" class="pillTog" title="Start point in Drill: Smart / Full / Branch">Start: Smart</button>
+    <button id="spotDrillBtn" class="pillTog" title="Drill only your recurring wrong moves">⚡ Spot Drill</button>
+    <button id="sandboxBtn" class="pillTog" title="Free-play both sides offline from the current position">Sandbox</button>
+    <button id="treeTogBtn" class="pillTog" title="Browse opening move tree">Tree</button>
+    <button id="statsTogBtn" class="pillTog" title="Progress, wrong moves &amp; settings">Stats</button>
+    <button id="filterTogBtn" class="pillTog" title="Toggle search, filters &amp; active openings">Filter</button>
+    <div style="flex:1"></div>
+    <span id="diskBadge" style="display:none" title="Auto-saving progress.json and repertoire.js to disk">💾 Disk Sync</span>
+    <span id="patchBadge" style="font-size:11px;color:var(--acc);display:none"></span>
+  </div>
+  <div id="filterPanel" style="display:none">
+    <div class="row">
+      <div class="seg" id="filt">
+        <button data-f="core" class="on">Core</button>
+        <button data-f="extra">Extra</button>
+        <button data-f="trap">Traps</button>
+        <button data-f="hard">Hard</button>
+        <button data-f="all">All</button>
+      </div>
+      <select id="structSel" title="Filter by middlegame pawn structure"></select>
+    </div>
+    <div class="row"><input id="q" type="search" placeholder="Search moves, name, or structure..." autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div id="results"></div>
+    <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
+      <button id="hideNameBtn" class="pillTog" title="Hide line name until finished">Hide Name: OFF</button>
+      <button id="autoNextBtn" class="pillTog" title="Auto-advance after a clean Drill line">Auto-Next: OFF</button>
+    </div>
+    <div id="activeMixBox" class="act-mix"></div>
+  </div>
+  <div id="treePanel" style="display:none"></div>
+  <div id="statsPanel" style="display:none"></div>
+
+  <!-- Blitz Survival HUD -->
+  <div id="blitzHud">
+    <div class="bh-top">
+      <div class="bh-stats">
+        <span id="bhLives">❤️❤️❤️</span>
+        <span id="bhScore">Score: 0</span>
+        <span id="bhStreak" style="color:var(--ok)">🔥 0</span>
+      </div>
+      <span id="bhTime" class="bh-time">90s</span>
+    </div>
+    <div class="bh-ctl">
+      <select id="bhDur">
+        <option value="60">60s +5s</option>
+        <option value="90">90s +5s</option>
+        <option value="180" selected>3m +5s</option>
+        <option value="300">5m +5s</option>
+        <option value="0">∞ 3-Lives</option>
+        <option value="-1">∞ Endless</option>
+      </select>
+      <select id="bhPool">
+        <option value="learned" selected>Learned lines</option>
+        <option value="active">Core lines</option>
+        <option value="traps">Traps &amp; Extras</option>
+        <option value="all">All lines</option>
+      </select>
+      <button id="bhStartBtn" class="go">▶ Start Run</button>
+      <span id="bhBest" style="font-size:11.5px;color:var(--mute);margin-left:auto"></span>
+    </div>
+    <div id="blitzOver"></div>
+  </div>
+
+  <!-- Offline Sandbox Banner -->
+  <div id="sbBar">
+    <span id="sbTurn">Sandbox · White to move</span>
+    <div class="sb-btns">
+      <select id="sbDiff" title="Stockfish Spar difficulty">
+        <option value="beginner">Beginner (~800)</option>
+        <option value="casual">Casual (~1100)</option>
+        <option value="club" selected>Club (~1400)</option>
+        <option value="strong">Strong (~1700)</option>
+        <option value="master">Master (Full)</option>
+      </select>
+      <button id="sbEngBtn">Engine: ON</button>
+      <button id="sbSparBtn">Spar: OFF</button>
+      <button id="sbSaveBtn" title="Save or extend the moves on the board">➕ Save line</button>
+    </div>
+  </div>
+
+  <div id="title"></div>
+  <div id="submeta"></div>
+  <div id="msg"></div>
+  <div id="mvNoteBox" class="mv-note" style="display:none"></div>
+  <div id="altBranchBar"></div>
+  <div id="dailyBar" style="display:none"></div>
+  <div id="startHintBar" style="display:none"></div>
+  <div id="turnProg" style="display:none"></div>
+  <div id="boardWrap">
+    <div id="board"></div>
+    <svg id="planSvg" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+  <div class="btns" id="drillBtns">
+    <button id="hintBtn">Hint</button>
+    <button id="checkWrongBtn" style="display:none" title="Inspect your wrong move with offline Stockfish">Check</button>
+    <button id="restartBtn">↺ Restart</button>
+    <button id="nextBtn" class="pri">Next ▶</button>
+  </div>
+  <div class="btns" id="learnBtns" style="display:none;margin-top:-4px">
+    <button id="prevPlyBtn">◀ Step</button>
+    <button id="nextPlyBtn">Step ▶</button>
+    <button id="learnBranchBtn" style="display:none" title="Jump to opponent's defining branch move">Branch</button>
+    <button id="sparBtn2">⚔️ Spar</button>
+  </div>
+  <div id="sbEngine"><div class="eng-top"><span class="eng-score" id="engScore">0.0</span><div class="eng-bar"><div class="eng-fill" id="engFill"></div></div><span id="engDepth" style="font-size:11px;color:var(--mute)">d0</span></div><div class="eng-pv" id="engPv">Engine ready...</div></div>
+  <div class="btns" id="sbBtnsBelow" style="display:none">
+    <button id="sbUndoBtn2">↩ Undo</button>
+    <button id="sbRedoBtn2">↪ Redo</button>
+    <button id="sbResetBtn2">↺ Reset</button>
+    <button id="sbExitBtn2">✕ Exit</button>
+  </div>
+  <div id="moves"></div>
+  <div id="bookBar"></div>
+  <div id="idea"></div>
+  <div id="stats"></div>
+  <div id="timeStat"></div>
+
+  <!-- Tools: From Games, AI Sync, PGN Study Importer, Share & Backup -->
+  <div class="toolbox">
+    <div class="tb-tabs">
+      <button data-dr="games">📥 From Games</button>
+      <button data-dr="ai">AI Sync</button>
+      <button data-dr="pgn" data-adv="1">PGN Study</button>
+      <button data-dr="bak" data-adv="1">Share &amp; Backup</button>
+      <button id="tbAdvBtn" class="tb-adv" title="Show or hide PGN Study and Share &amp; Backup">⋯ Advanced</button>
+    </div>
+
+    <!-- Drawer 0: Expand from my games -->
+    <div id="dr-games" class="drawer">
+      <div style="font-size:12px;color:var(--mute)">Load your recent games (<code>.pgn</code> or fetch from Lichess). Lists where <b>opponents left your book</b> and where <b>you</b> left it, most frequent first.</div>
+      <div class="drow">
+        <input id="gmUser" type="text" placeholder="Lichess username" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:110px">
+        <button id="gmFetchBtn" class="pri">🌐 Fetch Lichess</button>
+        <button id="gmLoadBtn">📂 Load .pgn</button>
+        <input type="file" id="gmFile" accept=".pgn,.txt,text/plain" style="display:none">
+      </div>
+      <textarea id="gmText" placeholder="…or paste games here (one or many)"></textarea>
+      <div class="drow"><button id="gmAnalyzeBtn" class="pri">🔍 Find gaps</button></div>
+      <div id="gmOut" class="preview-box" style="display:none"></div>
+    </div>
+
+    <!-- Drawer 1: AI Sync -->
+    <div id="dr-ai" class="drawer">
+      <div style="font-size:12px;color:var(--mute)">Export lines as <code>.txt</code> or clipboard, then load or paste a JSON patch below.</div>
+      <div class="chk-row">
+        <label><input type="checkbox" id="aiIncBp"> Include recaps &amp; 4-box blueprints</label>
+        <label><input type="checkbox" id="aiIncCoach" checked> Include weak spots &amp; game gaps</label>
+      </div>
+      <div class="drow">
+        <button id="aiDlTabBtn" class="pri">⬇ Tab .txt (AI)</button>
+        <button id="aiDlAllBtn" class="pri">⬇ Full .txt (AI)</button>
+      </div>
+      <div class="drow">
+        <button id="aiCopyTabBtn">📋 Copy Tab</button>
+        <button id="aiCopyAllBtn">📋 Copy Full</button>
+      </div>
+      <div class="drow">
+        <button id="aiCopyBlurbBtn" class="pri">🤖 Copy AI Blurb</button>
+        <button id="aiDlJsonTabBtn">⬇ Tab .json</button>
+        <button id="aiDlJsonAllBtn">⬇ Full .json</button>
+      </div>
+      <div id="aiOutWrap" style="display:none;margin-top:7px">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--mute);margin-bottom:3px">
+          <span id="aiOutInfo">Full export</span>
+          <div style="display:flex;gap:5px">
+            <button id="aiSelOutBtn" style="background:#2a3038;color:var(--acc);border:1px solid #3b424d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">Select All</button>
+            <button id="aiCloseOutBtn" style="background:#2a3038;color:var(--mute);border:1px solid #3b424d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">Hide</button>
+          </div>
+        </div>
+        <textarea id="aiOutText" readonly style="height:100px"></textarea>
+      </div>
+      <label>Apply AI JSON Patch (upload .json or paste below)</label>
+      <div class="drow" style="margin-top:0;margin-bottom:5px">
+        <button id="aiUploadPatchBtn">📂 Load Patch .json</button>
+        <input type="file" id="aiPatchFile" accept=".json,.txt,application/json,text/plain" style="display:none">
+      </div>
+      <textarea id="aiPatchText" placeholder='Paste JSON patch from AI here, e.g. {"add":[{"gid":"sc","id":"sc_new","n":"...","m":"1.e4 ...","i":"..."}]}'></textarea>
+      <div class="drow">
+        <button id="aiCheckBtn">🔍 Validate &amp; Audit Patch</button>
+        <button id="aiApplyBtn" class="okbtn" disabled>✅ Apply Patch</button>
+      </div>
+      <div id="aiPreview" class="preview-box" style="display:none"></div>
+    </div>
+
+    <!-- Drawer 2: PGN Study Importer -->
+    <div id="dr-pgn" class="drawer">
+      <div style="font-size:12px;color:var(--mute)">Upload a multi-chapter Lichess Study <code>.pgn</code> or paste moves. Extracts opponent branches, comments, per-move notes, and Lichess arrows automatically.</div>
+      <label>Target Opening Tab</label>
+      <select id="pgnGrp"></select>
+      <div class="drow">
+        <button id="pgnUploadBtn" class="pri">📂 Load .pgn File</button>
+        <input type="file" id="pgnFile" accept=".pgn,.txt,text/plain" style="display:none">
+        <span style="font-size:11.5px;color:var(--mute)">Max plies (0=∞):</span>
+        <input id="pgnMaxPly" type="number" value="24" min="0" max="80" style="width:60px">
+      </div>
+      <div class="chk-row">
+        <label><input type="checkbox" id="pgnOppOnly" checked> Opponent branches only</label>
+        <label><input type="checkbox" id="pgnSkipBad" checked> Skip ?/?? on my moves</label>
+        <label><input type="checkbox" id="pgnTrimOpp" checked> End on my move</label>
+      </div>
+      <label>PGN Text</label>
+      <textarea id="pgnText" placeholder='Paste PGN / Study here, e.g. 1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 (4... Qf6 5. Nb5 Bc5 6. Qe2) 5. Nb3 Bb6'></textarea>
+      <div class="drow">
+        <button id="pgnParseBtn" class="pri">🔍 Parse &amp; Preview Lines</button>
+        <button id="pgnImportBtn" class="okbtn" disabled>➕ Import Selected</button>
+      </div>
+      <div id="pgnPreview" class="preview-box" style="display:none"></div>
+    </div>
+
+    <!-- Drawer 3: Share Repertoire & Sync Progress -->
+    <div id="dr-bak" class="drawer">
+      <div class="bak-status" id="bakStatus"><span>💾 Backup status...</span><button id="quickBakBtn" class="pri" style="padding:3px 9px;font-size:11.5px;border-radius:6px;cursor:pointer">💾 Quick Backup</button></div>
+      <div class="drow" style="margin-bottom:8px">
+        <button id="auditTabBtn">🔍 Audit Current Tab</button>
+        <button id="auditAllBtn">🔍 Audit All Tabs</button>
+      </div>
+      <div id="auditOut" class="preview-box" style="display:none;margin-bottom:10px"></div>
+      <div class="sec-lbl">Share Repertoire (Moves &amp; Plans)</div>
+      <div style="font-size:12px;color:var(--mute)">Export or import opening packs without personal SRS or notes.</div>
+      <div class="drow">
+        <button id="expPackTabBtn" class="pri">⬇ Tab Pack (.json)</button>
+        <button id="expPackProfBtn" class="pri">⬇ Profile Pack (.json)</button>
+        <button id="expPackAllBtn" class="pri">⬇ Full Pack (.json)</button>
+      </div>
+      <div class="drow">
+        <button id="impPackBtn" class="okbtn">⬆ Import Pack</button>
+        <input type="file" id="impPackFile" accept=".json,application/json" style="display:none">
+        <button id="dlRepJsBtn">⬇ repertoire.js</button>
+      </div>
+      <div class="sec-lbl" style="margin-top:10px">Export PGN (Lichess Study / ChessBase)</div>
+      <div class="drow">
+        <select id="pgnExpFmt" title="PGN export format">
+          <option value="tree">🌳 Lichess Tree ()</option>
+          <option value="flat">📄 Flat (1 chapter/line)</option>
+        </select>
+        <select id="pgnExpScope" title="PGN export scope"></select>
+      </div>
+      <div class="drow">
+        <button id="expPgnTabBtn" class="pri">♟️ Export .pgn</button>
+        <button id="expPgnAllBtn">♟️ Full .pgn</button>
+      </div>
+
+      <div class="sec-lbl" style="margin-top:12px">Progress &amp; Notes (Active Profile)</div>
+      <div style="font-size:12px;color:var(--mute)">Back up or restore this profile's SRS stats, notes, and history as <code>.json</code>.</div>
+      <div class="drow">
+        <button id="exportJsonBtn">⬇ Export Progress .json</button>
+        <button id="importJsonBtn">⬆ Import Progress .json</button>
+        <input type="file" id="importFile" accept=".json,application/json" style="display:none">
+      </div>
+      <div class="drow">
+        <button id="copyCodeBtn">📋 Copy Save Code</button>
+        <button id="pasteCodeBtn">📥 Paste Save Code</button>
+        <button id="clearPatchBtn" style="color:#ff9b9b">🗑 Revert Local Edits</button>
+      </div>
+      <div id="syncBox" style="display:none;margin-top:8px">
+        <textarea id="syncText" placeholder="Paste REPS_V4:... / NARA_REPS_V3:... / NARA_REPS_V2:... save code here"></textarea>
+        <div class="drow">
+          <button id="applyPasteBtn" class="pri">Load Code</button>
+          <button id="closeSyncBtn">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gestures & Tips Modal -->
+  <div id="helpModal" class="modal-bg" style="display:none">
+    <div class="modal-card">
+      <div class="modal-hd"><span>Gestures &amp; Tips</span><button id="helpCloseBtn" class="iconBtn">✕</button></div>
+      <ul class="modal-list">
+        <li><b>Move pieces:</b> Drag or tap a piece, then tap a target square.</li>
+        <li><b>Profiles:</b> Tap the player pill at the top to switch between Nara, Yatta, or custom profiles with separate SRS and openings.</li>
+        <li><b>Start mode:</b> <b>Smart</b> skips moves you've mastered and jumps near slips on retries; <b>Full</b> always starts at move 1; <b>Branch</b> jumps to the branch move.</li>
+        <li><b>Spot Drill:</b> Rapid-fires only your unresolved weak positions (3 clean in a row clears a spot).</li>
+        <li><b>Learn / Review:</b> Swipe left or right on empty squares to step through moves.</li>
+        <li><b>Sandbox &amp; Spar:</b> Swipe right to undo, left to redo. Pick Stockfish difficulty right in the Sandbox bar.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Profile Switcher / First-Launch Picker Modal -->
+  <div id="profileModal" class="modal-bg" style="display:none">
+    <div class="modal-card">
+      <div class="modal-hd"><span id="profModalTitle">Switch Profile</span><button id="profCloseBtn" class="iconBtn">✕</button></div>
+      <div style="font-size:12.5px;color:var(--mute);margin-bottom:10px">Each profile keeps its own active openings, SRS intervals, mistakes, notes, and study time.</div>
+      <div id="profList" class="prof-list"></div>
+      <button id="profCustomizeBtn" class="ext-btn" style="width:100%;margin-top:8px">✏️ Pick Core &amp; Sidelines</button>
+      <div class="prof-add">
+        <input id="newProfName" type="text" placeholder="+ New profile name..." maxlength="18">
+        <button id="addProfBtn" class="pri">+ Add</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- v16: 2-Level Core & Sidelines Repertoire Customizer Modal -->
+  <div id="repModal" class="modal-bg" style="display:none">
+    <div class="modal-card rep-card">
+      <div class="modal-hd"><span id="repModalTitle">Core &amp; Sidelines</span><button id="repCloseBtn" class="iconBtn">✕</button></div>
+      <div id="repSummary" class="rep-summary"></div>
+      <div id="repPresets" class="rep-presets"></div>
+      <div id="repWarn" class="act-warn" style="display:none"></div>
+      <div id="repBody" class="rep-body"></div>
+      <div class="drow" style="margin-top:4px">
+        <button id="repDoneBtn" class="pri" style="width:100%">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="milestoneToast" class="m-toast" aria-live="polite"></div>
+</div>
+
+<script src="repertoire.js"></script>
+<script src="chess.js"></script>
+<script src="storage.js"></script>
+<script src="srs.js"></script>
+<script src="repertoire_mgr.js"></script>
+<script src="engine.js"></script>
+<script src="drill.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

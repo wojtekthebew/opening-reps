@@ -1,0 +1,22 @@
+# Keystores & secrets (never commit!)
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Build artifacts & archives
+*.apk
+*.aab
+*.idsig
+*.zip
+build/
+dist/
+out/
+
+# Local tooling & temp files
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+scratch/
+*.log

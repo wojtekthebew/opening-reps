@@ -1,0 +1,410 @@
+// ======================= OPENING REPS v32 — SANDBOX & OFFLINE STOCKFISH =======================
+// ======================= SANDBOX HELPERS =======================
+function isSparEngineTurn(){
+  if(!S.sandbox || !S.sbSpar) return false;
+  const u = S.sbSide || (S.line ? S.line.side : 'w');
+  return sbCurrentPos().turn !== u;
+}
+
+function enterSandbox(sparMode, opts){
+  if(!S.line) return; S.altBranch=null;
+  if(S.mode==='blitz' && S.blitz.active) cancelBlitzRun();
+  if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = Date.now();
+  if(S.lineT0 && !S.lineHiddenAt) S.lineHiddenAt = Date.now();
+  S.token++;
+  S.sandbox=true; S.sbFromExplore=false;
+  S.sbPrefix=null; S.sbPrefixMoves=null; S.sbSide=null; S.sbGid=null;
+  S.sbSpar=!!sparMode;
+  if(S.sbSpar || (opts && opts.playMove)) S.sbEngineOn=true;
+  const basePos = (opts && opts.pos) ? clonePos(opts.pos) : clonePos(S.pos);
+  const basePly = (opts && typeof opts.ply === 'number') ? opts.ply : S.ply;
+  S.sbBasePos=basePos;
+  S.sbBasePly=basePly;
+  S.sbOrigBasePos=clonePos(basePos);
+  S.sbOrigBasePly=basePly;
+  S.sbHist=[];
+  S.sbPly=0;
+  S.sbSelSq=-1;
+  S.selSq=-1;
+  SF_FEN='';
+  if(opts && opts.playMove){
+    const cur=sbCurrentPos();
+    const san=moveToSAN(cur, opts.playMove);
+    const posAfter=makeMove(cur, opts.playMove);
+    S.sbHist.push({m:opts.playMove, san, posAfter});
+    S.sbPly=1;
+  }
+  setMsg((opts && opts.msg) ? opts.msg : (S.sbSpar ? '⚔️ Spar mode: play against offline Stockfish!' : '🧪 Sandbox active — drag or tap pieces for either side.'),'info');
+  render();
+}
+function exitSandbox(silent){
+  if(!S.sandbox) return;
+  const wasSpar = S.sbSpar;
+  stopSandboxEngine();
+  S.sandbox=false; S.sbSpar=false; S.sbFromExplore=false;
+  S.sbPrefix=null; S.sbPrefixMoves=null; S.sbSide=null; S.sbGid=null;
+  S.sbSelSq=-1;
+  if(S.moveHiddenAt){ S.movePausedMs=(S.movePausedMs||0)+(Date.now()-S.moveHiddenAt); S.moveHiddenAt=0; }
+  if(S.lineHiddenAt){ S.linePausedMs=(S.linePausedMs||0)+(Date.now()-S.lineHiddenAt); S.lineHiddenAt=0; }
+  if(silent === true) return;
+  setMsg(wasSpar ? 'Exited Spar.' : 'Exited Sandbox.','');
+  if((S.mode==='drill' || S.mode==='learn') && S.line && !S.done && !S.graded && (!userTurn() || S.ply < S.autoTo)) step();
+  else render();
+}
+function sbCurrentPos(){
+  return S.sbPly>0 ? S.sbHist[S.sbPly-1].posAfter : S.sbBasePos;
+}
+function sbPlayMove(m){
+  const cur=sbCurrentPos();
+  const san=moveToSAN(cur,m);
+  const posAfter=makeMove(cur,m);
+  if(S.sbPly < S.sbHist.length) S.sbHist = S.sbHist.slice(0, S.sbPly);
+  S.sbHist.push({m, san, posAfter});
+  S.sbPly = S.sbHist.length;
+  S.sbSelSq=-1;
+  beep('move');
+  render();
+}
+function sbJumpTo(targetSbPly){
+  if(!S.sandbox) return;
+  S.sbPly = Math.max(0, Math.min(S.sbHist.length, targetSbPly));
+  S.sbSelSq = -1;
+  render();
+}
+function sbJumpToBook(targetPly){
+  if(!S.sandbox || !S.line) return;
+  const srcMoves = S.sbPrefixMoves || S.line.moves;
+  targetPly = Math.max(0, Math.min(srcMoves.length, targetPly));
+  let pos = startPos();
+  for(let k=0; k<targetPly; k++) pos = makeMove(pos, srcMoves[k]);
+  S.sbBasePos = pos;
+  S.sbBasePly = targetPly;
+  S.sbHist = [];
+  S.sbPly = 0;
+  S.sbSelSq = -1;
+  render();
+}
+function sbUndo(){
+  if(!S.sandbox) return;
+  const userSide = S.sbSide || (S.line ? S.line.side : 'w');
+  if(S.sbSpar && sbCurrentPos().turn===userSide){
+    if(S.sbPly>=2){ sbJumpTo(S.sbPly-2); return; }
+    if(S.sbPly===1){
+      if(S.sbBasePly>=1) sbJumpToBook(S.sbBasePly-1);
+      else { S.sbSpar=false; sbJumpTo(0); }
+      return;
+    }
+    if(S.sbBasePly>=2){ sbJumpToBook(S.sbBasePly-2); return; }
+    if(S.sbBasePly===1){ S.sbSpar=false; sbJumpToBook(0); return; }
+    return;
+  }
+  if(S.sbPly > 0) sbJumpTo(Math.max(0, S.sbPly - 1));
+  else if(S.sbBasePly > 0) sbJumpToBook(S.sbBasePly - 1);
+}
+function sbRedo(){
+  if(!S.sandbox) return;
+  if(S.sbPly < S.sbHist.length) sbJumpTo(S.sbPly + 1);
+}
+function sbReset(){
+  if(!S.sandbox) return;
+  S.sbBasePos = clonePos(S.sbOrigBasePos || S.sbBasePos);
+  S.sbBasePly = (S.sbOrigBasePly != null) ? S.sbOrigBasePly : S.sbBasePly;
+  S.sbHist = [];
+  S.sbPly = 0;
+  S.sbSelSq = -1;
+  SF_FEN = '';
+  render();
+}
+
+
+// ======================= OFFLINE STOCKFISH (SANDBOX) =======================
+var SF_WORKER = null, SF_FEN = '', SF_TIMER = null;
+var SF_INLINE_LOADING = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null;
+function sendIsReady(w){
+  try{ SF_READY_PENDING++; w.postMessage('isready'); }
+  catch(e){ SF_READY_PENDING = Math.max(0, SF_READY_PENDING - 1); }
+}
+function loadStockfishInline(){
+  if(SF_WORKER) return SF_WORKER;
+  if(typeof window.STOCKFISH === 'function'){
+    try{
+      const sf = window.STOCKFISH();
+      sf.onmessage = line => { try{ onSfLine(String(line || '')); }catch(e){ console.warn('onSfLine err', e); } };
+      SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
+      SF_WORKER = { postMessage: m => sf.postMessage(m), _inline: true };
+      SF_WORKER.postMessage('uci');
+      sendIsReady(SF_WORKER);
+      SF_FEN = '';
+      if(S.sandbox && isSandboxEngineNeeded()) setTimeout(runSandboxEngine, 60);
+      return SF_WORKER;
+    }catch(e){
+      if($('engPv')) $('engPv').textContent = 'Engine unavailable: ' + e.message;
+      return null;
+    }
+  }
+  if(SF_INLINE_LOADING) return null;
+  SF_INLINE_LOADING = true;
+  if($('engPv')) $('engPv').textContent = 'Loading offline engine...';
+  const sc = document.createElement('script');
+  sc.src = 'stockfish.asm.js';
+  sc.onload = () => { SF_INLINE_LOADING = false; loadStockfishInline(); };
+  sc.onerror = () => { SF_INLINE_LOADING = false; if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device'; };
+  document.head.appendChild(sc);
+  return null;
+}
+function initStockfish(){
+  if(SF_WORKER) return SF_WORKER;
+  if(location.protocol === 'file:') return loadStockfishInline();
+  try{
+    const w = new Worker('stockfish.asm.js');
+    w.onmessage = e => { try{ onSfLine(String(e.data || '')); }catch(e){ console.warn('onSfLine err', e); } };
+    w.onerror = () => { SF_WORKER = null; loadStockfishInline(); };
+    SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
+    SF_WORKER = w;
+    w.postMessage('uci');
+    sendIsReady(w);
+    return w;
+  }catch(err){
+    return loadStockfishInline();
+  }
+}
+var SF_REAP_TIMER = null;
+function stopSandboxEngine(){
+  if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
+  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  SF_SEARCH_ID = (SF_SEARCH_ID || 0) + 1; SF_ACTIVE_ID = 0; SF_PENDING_GO = null; SF_FEN = ''; SF_PV_MAP = {}; SF_PV_DEPTH = 0;
+  if(SF_WORKER) try{ SF_WORKER.postMessage('stop'); }catch(e){}
+  if(SF_REAP_TIMER) clearTimeout(SF_REAP_TIMER);
+  SF_REAP_TIMER = setTimeout(()=>{
+    SF_REAP_TIMER = null;
+    if(!S.sandbox && SF_WORKER && !SF_WORKER._inline && typeof SF_WORKER.terminate === 'function'){
+      try{ SF_WORKER.terminate(); }catch(e){}
+      SF_WORKER = null;
+    }
+  }, 60000);
+}
+const SPAR_LEVELS = {
+  beginner: { label:'Beginner (~800)', skill:1,  depth:5,  movetime:250, multipv:4 },
+  casual:   { label:'Casual (~1100)',  skill:5,  depth:7,  movetime:320, multipv:3 },
+  club:     { label:'Club (~1400)',    skill:10, depth:9,  movetime:420, multipv:1 },
+  strong:   { label:'Strong (~1700)',  skill:15, depth:11, movetime:550, multipv:1 },
+  master:   { label:'Master (Full)',   skill:20, depth:12, movetime:750, multipv:1 }
+};
+var SF_PV_MAP = {}, SF_PV_DEPTH = 0;
+function isSandboxEngineNeeded(){
+  return !!(S.sandbox && (S.sbEngineOn || isSparEngineTurn()));
+}
+function runSandboxEngine(){
+  if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
+  if(!isSandboxEngineNeeded()) return;
+  const pos = sbCurrentPos();
+  if(!hasLegalMove(pos)) return;
+  const w = initStockfish();
+  if(!w) return;
+  const fen = toFEN(pos, S.sbBasePly + S.sbPly);
+  if(fen === SF_FEN) return;
+  if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
+  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  SF_FEN = fen; SF_PV_MAP = {}; SF_PV_DEPTH = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
+  const myId = ++SF_SEARCH_ID;
+  try{ w.postMessage('stop'); }catch(e){}
+  if(S.sbEngineOn){
+    if($('engDepth')) $('engDepth').textContent = 'thinking...';
+    if($('engPv')) $('engPv').textContent = 'Calculating...';
+  }
+  SF_TIMER = setTimeout(()=>{
+    SF_TIMER = null;
+    if(!isSandboxEngineNeeded() || myId !== SF_SEARCH_ID) return;
+    try{
+      const uSide = S.sbSide || (S.line ? S.line.side : 'w');
+      const sparSide = uSide==='w'?'b':'w';
+      const isSparTurn = S.sbSpar && pos.turn===sparSide;
+      const lvl = SPAR_LEVELS[S.sparDiff] || SPAR_LEVELS.club;
+      if(isSparTurn){
+        w.postMessage('setoption name Skill Level value ' + lvl.skill);
+        w.postMessage('setoption name MultiPV value ' + lvl.multipv);
+      } else {
+        w.postMessage('setoption name Skill Level value 20');
+        w.postMessage('setoption name MultiPV value 1');
+      }
+      const goCmd = isSparTurn
+        ? (w._inline ? ('go depth ' + Math.min(lvl.depth, 9)) : ('go movetime ' + lvl.movetime))
+        : (w._inline ? 'go depth 10' : 'go depth 12');
+      SF_PENDING_GO = { id: myId, fen, goCmd };
+      sendIsReady(w);
+    }catch(e){}
+  }, 120);
+}
+function uciToMove(pos, uci){
+  if(!uci || uci.length < 4) return null;
+  const f = sqi(uci.slice(0,2)), t = sqi(uci.slice(2,4)), pr = uci[4] || '';
+  const m = userMove(pos, f, t);
+  if(!m) return null;
+  if(pr && m.promo) m.promo = pr.toUpperCase();
+  return m;
+}
+function pickSparMove(bestUci){
+  const lvl = SPAR_LEVELS[S.sparDiff] || SPAR_LEVELS.club;
+  if(lvl.multipv <= 1) return bestUci;
+  const cands = Object.values(SF_PV_MAP).filter(x => x && x.uci);
+  if(cands.length <= 1) return bestUci;
+  // Filter out mate-against if a non-mate move exists
+  const safe = cands.filter(c => !(c.kind === 'mate' && c.val < 0));
+  const pool = safe.length ? safe : cands;
+  pool.sort((a,b) => a.mpv - b.mpv);
+  // Weighted random pick favoring softer moves slightly on Beginner/Casual
+  const r = Math.random();
+  if(S.sparDiff === 'beginner'){
+    return pool[Math.min(pool.length - 1, Math.floor(r * pool.length))].uci;
+  }
+  if(r < 0.45) return pool[0].uci;
+  if(r < 0.80 && pool[1]) return pool[1].uci;
+  return (pool[2] || pool[pool.length - 1]).uci;
+}
+function onSfLine(line){
+  if(line.trim() === 'readyok'){
+    SF_READY_PENDING = Math.max(0, SF_READY_PENDING - 1);
+    if(SF_READY_PENDING === 0 && SF_PENDING_GO && SF_PENDING_GO.id === SF_SEARCH_ID && isSandboxEngineNeeded() && SF_WORKER){
+      const job = SF_PENDING_GO; SF_PENDING_GO = null;
+      SF_ACTIVE_ID = job.id;
+      try{
+        SF_WORKER.postMessage('position fen ' + job.fen);
+        SF_WORKER.postMessage(job.goCmd);
+      }catch(e){}
+    }
+    return;
+  }
+  if(!isSandboxEngineNeeded() || SF_ACTIVE_ID !== SF_SEARCH_ID) return;
+  const uSide = S.sbSide || (S.line ? S.line.side : 'w');
+  const sparSide = uSide==='w'?'b':'w';
+  if(line.startsWith('bestmove ')){
+    const bm = line.split(/\s+/)[1];
+    const pos = sbCurrentPos();
+    const expectedFen = SF_FEN, expectedId = SF_SEARCH_ID;
+    if(S.sbSpar && bm && bm !== '(none)' && pos.turn === sparSide && toFEN(pos, S.sbBasePly + S.sbPly) === expectedFen){
+      const chosen = pickSparMove(bm);
+      const mv = uciToMove(pos, chosen);
+      if(mv){
+        if(SF_PLAY_TIMER) clearTimeout(SF_PLAY_TIMER);
+        SF_PLAY_TIMER = setTimeout(()=>{
+          SF_PLAY_TIMER = null;
+          if(expectedId !== SF_SEARCH_ID || !S.sandbox || !S.sbSpar) return;
+          const cur = sbCurrentPos();
+          if(cur.turn === sparSide && toFEN(cur, S.sbBasePly + S.sbPly) === expectedFen) sbPlayMove(mv);
+        }, 180);
+      }
+    }
+    return;
+  }
+  if(!line.startsWith('info ') || line.indexOf(' pv ') === -1) return;
+  const dm = line.match(/\bdepth (\d+)/);
+  const cm = line.match(/\bscore (cp|mate) (-?\d+)/);
+  const pm = line.match(/\bpv (.+)$/);
+  const mm = line.match(/\bmultipv (\d+)/);
+  if(!cm || !pm) return;
+  const depth = dm ? +dm[1] : 0;
+  const mpv = mm ? +mm[1] : 1;
+  const ucis = pm[1].trim().split(/\s+/).slice(0, 6);
+  const pos = sbCurrentPos();
+  if(toFEN(pos, S.sbBasePly + S.sbPly) !== SF_FEN) return;
+  if(!uciToMove(pos, ucis[0])) return;
+  if(depth >= SF_PV_DEPTH){
+    if(depth > SF_PV_DEPTH){ SF_PV_MAP = {}; SF_PV_DEPTH = depth; }
+    SF_PV_MAP[mpv] = { mpv, uci: ucis[0], kind: cm[1], val: +cm[2] };
+  }
+  if(mpv > 1 || !S.sbEngineOn) return;
+  const sign = pos.turn === 'w' ? 1 : -1;
+  let scoreText = '0.0', pct = 50;
+  if(cm[1] === 'mate'){
+    const m = (+cm[2]) * sign;
+    scoreText = (m > 0 ? '+M' : '-M') + Math.abs(m);
+    pct = m > 0 ? 96 : 4;
+  } else {
+    const cp = (+cm[2]) * sign;
+    scoreText = (cp >= 0 ? '+' : '') + (cp / 100).toFixed(2);
+    pct = Math.max(5, Math.min(95, 50 + (cp / 12)));
+  }
+  if($('engScore')) $('engScore').textContent = scoreText;
+  if($('engFill')) $('engFill').style.width = pct + '%';
+  if($('engDepth')) $('engDepth').textContent = 'd' + depth;
+  let cur = pos, sans = [], firstMove = null;
+  for(let idx = 0; idx < ucis.length; idx++){
+    const mv = uciToMove(cur, ucis[idx]);
+    if(!mv) break;
+    if(idx === 0) firstMove = mv;
+    sans.push(moveToSAN(cur, mv));
+    cur = makeMove(cur, mv);
+  }
+  const pvBox = $('engPv');
+  if(pvBox){
+    if(firstMove && sans.length){
+      const pvFen = SF_FEN;
+      pvBox.innerHTML = `<button class="eng-best" id="engBestBtn">▶ ${escHtml(sans[0])}</button><span>${escHtml(sans.slice(1).join(' '))}</span>`;
+      $('engBestBtn').onclick = () => {
+        if(!S.sandbox || isSparEngineTurn()) return;
+        if(toFEN(sbCurrentPos(), S.sbBasePly + S.sbPly) !== pvFen) return;
+        sbPlayMove(firstMove);
+      };
+    } else {
+      pvBox.textContent = ucis.join(' ');
+    }
+  }
+}
+
+
+function exploreGap(prefix, side, gid){
+  const anchor=ALL.find(l=>l.gid===gid && tierOf(l)==='core') || ALL.find(l=>l.side===side);
+  if(!anchor) return;
+  cancelBlitzRun();
+  if(S.mode==='blitz'){ S.mode='drill'; document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); }); }
+  S.token++; S.line=anchor; S.done=true; S.graded=true;
+  let aPos=startPos(), aLast=null;
+  for(const mv of anchor.moves){ aPos=makeMove(aPos,mv); aLast=mv; }
+  S.pos=aPos; S.ply=anchor.moves.length; S.last=aLast;
+  let pos=startPos(); const mvs=[];
+  for(const s of prefix){ const m=parseSAN(pos,s); if(!m) break; mvs.push(m); pos=makeMove(pos,m); }
+  Object.assign(S, {sandbox:true, sbSpar:false, sbFromExplore:true, sbEngineOn:true, sbBasePos:pos, sbBasePly:mvs.length, sbOrigBasePos:clonePos(pos), sbOrigBasePly:mvs.length, sbHist:[], sbPly:0, sbSelSq:-1, selSq:-1,
+    sbPrefix:prefix.slice(0,mvs.length), sbPrefixMoves:mvs, sbSide:side, sbGid:gid});
+  setMsg('\ud83e\uddea Find your answer: play it on the board (engine is on), then tap \u2795 Save line.','info');
+  render();
+  try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+}
+
+function sbSaveLine(){
+  if(!S.sandbox || !S.line) return;
+  const side=S.sbSide || S.line.side, gid=S.sbGid || S.line.gid;
+  const base=(S.sbPrefix || S.line.sans).slice(0, S.sbBasePly);
+  let sans=base.concat(S.sbHist.slice(0, S.sbPly).map(h=>h.san));
+  while(sans.length && ((sans.length%2===1)?'w':'b')!==side) sans.pop();
+  if(sans.length<=base.length){ setMsg('Play your move on the board first, then tap ➕ Save line.','bad'); render(); return; }
+  const clean=s=>s.replace(/[+#!?]/g,'');
+  const origSans=S.line.sans||[];
+  const extendsOrig = !S.sbPrefix && sans.length > origSans.length && origSans.every((s,i)=>clean(s)===clean(sans[i]));
+  if(extendsOrig && confirm('Extend existing line "'+S.line.n+'" in place (mini-intro new moves, keeps FSRS)?\n\nOK = Extend existing line\nCancel = Save as a new line')){
+    const newM = formatMovesStr(sans);
+    const id = S.line.id;
+    const oldM = S.line.m;
+    const inAdd = (PATCHES.added||[]).find(a=>a.id===id);
+    if(inAdd) inAdd.m = newM;
+    else PATCHES.updated[id] = Object.assign({}, PATCHES.updated[id]||{}, {m:newM});
+    const syncRes = syncSrsOnLineMoveChange(id, oldM, newM, false);
+    reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); persistRepertoireToDisk();
+    const fresh = ALL.find(x=>x.id===id);
+    if(fresh){
+      S.line = fresh;
+      let fPos=startPos(), fLast=null;
+      for(const mv of fresh.moves){ fPos=makeMove(fPos,mv); fLast=mv; }
+      if(S.done){ S.pos=fPos; S.ply=fresh.moves.length; S.last=fLast; }
+      S.sbBasePos=clonePos(fPos); S.sbBasePly=fresh.moves.length;
+      S.sbOrigBasePos=clonePos(fPos); S.sbOrigBasePly=fresh.moves.length;
+      S.sbHist=[]; S.sbPly=0; SF_FEN='';
+    }
+    buildTabs(); buildSel();
+    setMsg('✅ Extended "'+S.line.n+'" to '+sans.length+' plies'+(syncRes==='extended'?' — new moves queued for mini-intro!':'!'),'ok'); render(); return;
+  }
+  const from=base.length;
+  const name='From games: '+plyLabel(from, sans[from])+(sans.length>from+1?' …':'');
+  saveNewLine(gid, sans, name, 'Added from my games / sandbox.');
+}
+
+
