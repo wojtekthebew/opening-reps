@@ -389,17 +389,27 @@ function render(){
       ab.innerHTML=`<button id="switchBranchBtn">Switch to "${escHtml(S.altBranch.line.n)}"</button>`;
       $('switchBranchBtn').onclick=()=>{
         const b=S.altBranch; S.altBranch=null;
-        S.line=b.line; S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
+        S.line=b.line; if(S.sel!=='random') S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
         S.isFromRetry=false;
         S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
-        S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
-        S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
-        if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; }
-        else {
-          const nf = {}, nh = {};
-          Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < b.nextPly-1) nf[k] = S.plyFailCnt[k]; });
-          Object.keys(S.plyHintLevel||{}).forEach(k=>{ if(+k < b.nextPly-1) nh[k] = S.plyHintLevel[k]; });
-          S.plyFailCnt = nf; S.plyHintLevel = nh;
+        if(isNew(b.line)){
+          S.intro=true; S.extIntro=false;
+          S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
+          S.moveTimes=[]; S.plyTimeRecorded=new Set();
+          S.mistakes=0; S.usedHint=false;
+        } else {
+          S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
+          S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
+          if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.plyTimeRecorded = new Set(); }
+          else {
+            const nf = {}, nh = {};
+            Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < b.nextPly-1) nf[k] = S.plyFailCnt[k]; });
+            Object.keys(S.plyHintLevel||{}).forEach(k=>{ if(+k < b.nextPly-1) nh[k] = S.plyHintLevel[k]; });
+            S.plyFailCnt = nf; S.plyHintLevel = nh;
+            S.moveTimes = (S.moveTimes||[]).filter(t=>t.ply < b.nextPly-1);
+            S.plyTimeRecorded = new Set([...(S.plyTimeRecorded||[])].filter(p=>p < b.nextPly-1));
+          }
+          S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
         S.runUndo={ lineId:b.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[b.line.id] };
         buildSel();
@@ -1064,14 +1074,16 @@ function renderGameScan(syncNote){
   '</div>';
 
   // Top-level Spot Drill Live Mistakes action bar
-  if(lapses.length > 0 || hesitations.length > 0){
+  const unresLapses = lapses.filter(e => !e.resolved);
+  const unresHes = hesitations.filter(x => !x.resolved);
+  if(unresLapses.length > 0 || unresHes.length > 0){
     const incHes = !!getGmFilter().spotIncludeHes;
-    const effIncHes = incHes || lapses.length === 0;
-    const spotCnt = lapses.length + (effIncHes ? hesitations.length : 0);
+    const effIncHes = incHes || unresLapses.length === 0;
+    const spotCnt = unresLapses.length + (effIncHes ? unresHes.length : 0);
     h += '<div class="gm-spotbar">' +
       '<button type="button" id="gmSpotLiveBtn">🎯 Spot Drill Live Mistakes (' + spotCnt + ')</button>' +
-      (hesitations.length > 0
-        ? '<label for="gmSpotHesChk"><input type="checkbox" id="gmSpotHesChk"' + (incHes ? ' checked' : '') + '> + Hesitations (' + hesitations.length + ')</label>'
+      (unresHes.length > 0
+        ? '<label for="gmSpotHesChk"><input type="checkbox" id="gmSpotHesChk"' + (incHes ? ' checked' : '') + '> + Hesitations (' + unresHes.length + ')</label>'
         : '') +
     '</div>';
   }
@@ -1089,7 +1101,7 @@ function renderGameScan(syncNote){
       const subPrefix = canonicalSubtreePrefix(e.prefix, e.line, e.pk);
       return '<div class="pv-item">' +
         '<div><b>' + e.count + '×</b> at <b>' + escHtml(mv) + '</b>: played <span style="color:var(--bad)">' + played + '</span>, book <b style="color:var(--ok)">' + bookStr + '</b>' +
-          (sc ? '<span class="gm-tag urg">' + escHtml(sc) + '</span>' : '') + '</div>' +
+          (e.resolved ? '<span class="gm-tag ok">✓ Fixed in drill</span>' : (sc ? '<span class="gm-tag urg">' + escHtml(sc) + '</span>' : '')) + '</div>' +
         (grp ? '<div class="gm-sub">' + escHtml(grp) + (e.line ? ' · ' + escHtml(e.line.n) : '') + '</div>' : '') +
         (e.prefix && e.prefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(e.prefix)) + '</div>' : '') +
         '<div class="drow">' +
@@ -1196,7 +1208,8 @@ function renderGameScan(syncNote){
       return '<div class="pv-item">' +
         '<div><b>' + x.count + '×</b> on <b>' + escHtml(mvLbl) + '</b>' +
           '<span class="gm-tag hes">avg ' + avgS + 's · max ' + maxS + 's</span>' +
-          (x.speed ? '<span class="gm-tag">' + escHtml(x.speed) + '</span>' : '') + '</div>' +
+          (x.speed ? '<span class="gm-tag">' + escHtml(x.speed) + '</span>' : '') +
+          (x.resolved ? '<span class="gm-tag ok">✓ Fixed in drill</span>' : '') + '</div>' +
         (grp ? '<div class="gm-sub">' + escHtml(grp) + (x.line ? ' · ' + escHtml(x.line.n) : '') + '</div>' : '') +
         (x.prefix && x.prefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(x.prefix)) + '</div>' : '') +
         '<div class="drow">' +
@@ -1251,7 +1264,7 @@ function renderGameScan(syncNote){
   // Wire top-level Spot Drill Live Mistakes bar
   if($('gmSpotLiveBtn')){
     $('gmSpotLiveBtn').onclick = () => {
-      const effIncHes = !!getGmFilter().spotIncludeHes || lapses.length === 0;
+      const effIncHes = !!getGmFilter().spotIncludeHes || unresLapses.length === 0;
       toggleSpotDrill(true, effIncHes ? 'live+hes' : 'live');
       try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
     };
@@ -1573,9 +1586,10 @@ function buildFinishCardHtml(){
   const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
 
   const easyIvl = easyPreviewIvl(b, Date.now(), ankiCfg()).ivl;
+  const hideShaky = lf.overridden !== 'shaky' && (lf.q === 'again' || (r && r.grade === 'again'));
   const ovrHtml = '<div class="fc-ovr"><span>Adjust:</span>' +
     '<button id="fcEasyBtn" class="'+(lf.overridden==='easy'?'picked':'')+'">Too easy (→ '+fmtInterval(easyIvl)+')</button>' +
-    '<button id="fcShakyBtn" class="'+(lf.overridden==='shaky'?'picked':'')+'">Felt shaky (→ '+((b.state==='relearning'||(b.state==='review'&&!b.extPending))?ankiCfg().relearnSteps[0]:ankiCfg().learnSteps[0])+'m)</button>' +
+    (hideShaky ? '' : '<button id="fcShakyBtn" class="'+(lf.overridden==='shaky'?'picked':'')+'">Felt shaky (→ '+((b.state==='relearning'||(b.state==='review'&&!b.extPending))?ankiCfg().relearnSteps[0]:ankiCfg().learnSteps[0])+'m)</button>') +
     (lf.overridden ? '<span style="color:var(--ok)">Updated</span>' : '') +
   '</div>';
   return '<div class="fc-box">' +

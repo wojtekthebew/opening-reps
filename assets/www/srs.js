@@ -251,7 +251,7 @@ function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
   invalidateDivergingPosOnMoveChange(oldM, newM, false);
   r.pm = {};
   delete r.extFromPly; delete r.extPending;
-  r.partialRun = 0; delete r.hardRun; delete r.partialTs; delete r.pendingS; delete r.warmupPending; r.s = 0;
+  r.partialRun = 0; delete r.hardRun; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.warmupPending; r.s = 0;
   if(r.state === 'review'){
     r.prevIvl = Math.max(1, r.ivl || 1);
     r.postRelearnS = Math.max(1, Math.round((r.S || r.ivl || 1) * 0.7 * 100) / 100);
@@ -290,7 +290,7 @@ function gradeAnki(l, quality, opts){
     lastRev: r.lastRev||0, reps: r.reps||0, lapses: r.lapses||0, prevIvl: r.prevIvl||0,
     postRelearnS: r.postRelearnS||0, step: r.step||0, due: r.due||0, s: r.s||0, leech: r.leech||0,
     hardRun: r.hardRun||0, partialRun: r.partialRun||0, dDay: r.dDay||'', dDayBump: r.dDayBump||0,
-    warmupPending: r.warmupPending?1:0, learnTs: r.learnTs||0, partialTs: r.partialTs||0, pendingS: r.pendingS||0,
+    warmupPending: r.warmupPending?1:0, learnTs: r.learnTs||0, partialTs: r.partialTs||0, prePartialD: r.prePartialD||0, pendingS: r.pendingS||0,
     extPending: r.extPending?1:0, extFromPly: r.extFromPly||0, modTs: r.modTs||0
   };
   if(wasNew) bumpNewToday(l.id);
@@ -347,7 +347,7 @@ function gradeAnki(l, quality, opts){
             r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
             r.S = Math.max(1.0, Math.min(FSRS_W[2], cfg.gradIvl * 1.2));
             r.D = r.D > 0 ? fsrsNextD(r.D, 3) : fsrsInitD(3);
-            delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.warmupPending; delete r.extPending; delete r.extFromPly;
+            delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.warmupPending; delete r.extPending; delete r.extFromPly;
             r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
             r.due = snapToStudyDay(now, r.ivl);
             r.lastRev = now; r.s = (r.s||0) + 1;
@@ -364,7 +364,7 @@ function gradeAnki(l, quality, opts){
         r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
         r.S = 1.0; r.ivl = 1; r.due = snapToStudyDay(now, 1); r.lastRev = now; r.s = 0;
         bumpLearningD(2, mild);
-        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
         if(canTailGrad) tailGrad = true;
         else provGrad = true;
       } else {
@@ -410,7 +410,7 @@ function gradeAnki(l, quality, opts){
           if(r.ivl >= 3) r.ivl = fuzzIvl(r.ivl);
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; r.s = (r.s||0) + 1;
-          delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+          delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
         }
       }
     } else if(q === 'partial' || q === 'hard'){
@@ -426,7 +426,7 @@ function gradeAnki(l, quality, opts){
         r.ivl = Math.max(1, Math.min(3, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         bumpLearningD(2, mild);
         r.due = snapToStudyDay(now, r.ivl); r.lastRev = now; r.s = 0;
-        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.postRelearnS; delete r.partialTs; delete r.extPending; delete r.extFromPly;
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.postRelearnS; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
         if(canTailGrad) tailGrad = true;
         else provGrad = true;
       } else {
@@ -470,22 +470,25 @@ function gradeAnki(l, quality, opts){
         r.S = Math.max(1, prevS);
         r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
         r.due = snapToStudyDay(now, r.ivl);
-        r.lastRev = now; delete r.partialTs; delete r.pendingS; r.s = (r.s||0) + 1;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
       } else if(isReviewWarm){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(isSameStudyDay){
         sameDayRepeat = true; early = true;
       } else if(awaitingPartialConfirm){
-        const targetS = (r.pendingS && r.pendingS > 0)
+        const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
+        const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+        const baseTarget = (r.pendingS && r.pendingS > 0)
           ? r.pendingS
           : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
+        const targetS = Math.max(baseTarget, delayedS);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
-        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
       } else {
         r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 3, false));
@@ -500,7 +503,7 @@ function gradeAnki(l, quality, opts){
           r.due = calcDue;
           r.ivl = nextIvl;
         }
-        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
         if(!wasDue) early = true;
         if(r.s >= 3 && (r.lapses||0) > 0){
@@ -522,7 +525,7 @@ function gradeAnki(l, quality, opts){
           r.S = Math.max(1, prevS);
           r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
           r.due = snapToStudyDay(now, r.ivl);
-          r.lastRev = now; delete r.partialTs; delete r.pendingS; r.s = (r.s||0) + 1;
+          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
         }
       } else if(isReviewWarm){
         warmup = true;
@@ -530,14 +533,17 @@ function gradeAnki(l, quality, opts){
       } else if(isSameStudyDay){
         sameDayRepeat = true; early = true;
       } else if(awaitingPartialConfirm){
-        const basePending = (r.pendingS && r.pendingS > 0) ? r.pendingS : prevS;
-        r.D = fsrsNextD(prevD, 2);
-        r.S = Math.max(1, Math.round(basePending * 0.92 * 100) / 100);
+        const baseD = (r.prePartialD && r.prePartialD > 0) ? r.prePartialD : prevD;
+        const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
+        const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+        const basePending = Math.max((r.pendingS && r.pendingS > 0) ? r.pendingS : prevS, delayedS);
+        r.D = fsrsNextD(baseD, 2);
+        r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
-        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
       } else {
         r.D = fsrsNextD(prevD, 2);
@@ -552,7 +558,7 @@ function gradeAnki(l, quality, opts){
           r.due = calcDue;
           r.ivl = nextIvl;
         }
-        r.lastRev = now; delete r.partialTs; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
         if(!wasDue) early = true;
       }
@@ -560,10 +566,11 @@ function gradeAnki(l, quality, opts){
       if(r.extPending){
         r.s = 0; r.due = now + cfg.learnSteps[0] * MIN;
       } else if(awaitingPartialConfirm){
-        delete r.extPending; delete r.partialTs; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+        const forgetBaseD = (r.prePartialD && r.prePartialD > 0) ? r.prePartialD : prevD;
+        delete r.extPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
         r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
-        r.postRelearnS = Math.max(1, fsrsNextForgetS(prevD, prevS, R));
-        r.D = fsrsNextD(prevD, 1);
+        r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, R));
+        r.D = fsrsNextD(forgetBaseD, 1);
         r.S = r.postRelearnS;
         r.state = 'relearning'; r.step = 0;
         r.lapses = (r.lapses||0) + 1;
@@ -574,6 +581,7 @@ function gradeAnki(l, quality, opts){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(wasDue){
+        r.prePartialD = prevD;
         r.D = fsrsNextD(prevD, 2);
         r.pendingS = opts.abandoned
           ? prevS
@@ -585,10 +593,12 @@ function gradeAnki(l, quality, opts){
         early = true;
       }
     } else {
-      delete r.extPending; delete r.partialTs; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+      const forgetBaseD = (r.partialTs && r.prePartialD > 0) ? r.prePartialD : prevD;
+      const forgetR = (r.partialTs && isSameStudyDay) ? fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS) : R;
+      delete r.extPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
       r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
-      r.postRelearnS = Math.max(1, fsrsNextForgetS(prevD, prevS, R));
-      r.D = fsrsNextD(prevD, 1);
+      r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, forgetR));
+      r.D = fsrsNextD(forgetBaseD, 1);
       r.S = r.postRelearnS;
       r.state = 'relearning'; r.step = 0;
       r.lapses = (r.lapses||0) + 1;
@@ -641,6 +651,7 @@ function overrideLastGrade(mode, opts){
   cancelAutoNext();
   const lf = S.lastFinish;
   if(!lf || lf.mode !== 'drill' || !lf.line || !lf.before) return;
+  if(mode === 'shaky' && (lf.q === 'again' || (lf.res && lf.res.grade === 'again'))) return;
   const now = (opts && opts.now) || Date.now(), cfg = ankiCfg();
   const b = lf.before;
   const r = ST[lf.line.id] || (ST[lf.line.id] = {});
@@ -656,6 +667,7 @@ function overrideLastGrade(mode, opts){
   if(b.warmupPending) r.warmupPending = 1; else delete r.warmupPending;
   if(b.learnTs) r.learnTs = b.learnTs; else delete r.learnTs;
   if(b.partialTs) r.partialTs = b.partialTs; else delete r.partialTs;
+  if(b.prePartialD) r.prePartialD = b.prePartialD; else delete r.prePartialD;
   if(b.pendingS) r.pendingS = b.pendingS; else delete r.pendingS;
   if(b.extPending) r.extPending = 1; else delete r.extPending;
   if(b.extFromPly) r.extFromPly = b.extFromPly; else delete r.extFromPly;
@@ -675,7 +687,7 @@ function overrideLastGrade(mode, opts){
     }
     r.lastRev = now; r.modTs = now;
     r.s = Math.max(1, (b.s||0) + 1);
-    delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.pendingS; delete r.extPending; delete r.extFromPly;
+    delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.extPending; delete r.extFromPly;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
     delete S.retryPly[lf.line.id];
@@ -707,6 +719,7 @@ function overrideLastGrade(mode, opts){
       r.prevIvl = Math.max(1, b.ivl || 1);
       r.postRelearnS = Math.max(1, Math.round((b.S || b.ivl || 1) * 0.5 * 100) / 100);
       r.S = r.postRelearnS;
+      r.D = fsrsNextD(fsrsClamp(b.D || 5.0, 1, 10), 2);
       waitMin = cfg.relearnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     } else {
@@ -714,7 +727,7 @@ function overrideLastGrade(mode, opts){
       waitMin = cfg.learnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     }
-    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.pendingS; r.modTs = now;
+    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.modTs = now;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     r.ease = mirrorEaseFromD(r.D);
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
@@ -730,6 +743,7 @@ function overrideLastGrade(mode, opts){
     }
     showToast('Adjusted: ' + lf.line.n + ' → ' + waitMin + 'm check');
   }
+  refreshDailySnap();
   save(); buildTabs(); buildSel(); render();
 }
 function fmtStateLabel(state, ivl){
@@ -973,31 +987,28 @@ function reviewPriority(l, now){
       const cnt = (lapseHit && lapseHit.count) ? lapseHit.count : 1;
       lapseBoost = Math.min(4.0, 2.5 + cnt * 0.5);
     }
-    let maxPain = -1;
+    let bestHubBoost = 0;
     if(l.keys && GAME_SCAN.hubGapPks && GAME_SCAN.hubGapPks.size){
       const hasRealGaps = !!(GAME_SCAN.gaps && GAME_SCAN.gaps.size);
+      const evalPly = k => {
+        const pk = l.keys[k];
+        if(!GAME_SCAN.hubGapPks.has(pk)) return;
+        const pain = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
+        const raw = Math.min(1.8, 0.9 + Math.min(0.9, pain * 0.3));
+        const fan = hasRealGaps ? Math.max(1, hubFanout(l, k)) : 1;
+        const scale = fan <= 3 ? 1 : Math.sqrt(3 / fan);
+        const scaled = Math.max(0.4, Math.round(raw * scale * 1000) / 1000);
+        if(scaled > bestHubBoost) bestHubBoost = scaled;
+      };
       if(l.side === 'w' || l.side === 'b'){
-        const oppStart = l.side === 'w' ? 1 : 0;
-        for(let k = oppStart; k < l.keys.length; k += 2){
-          const pk = l.keys[k];
-          if(GAME_SCAN.hubGapPks.has(pk)){
-            const p = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
-            if(p > maxPain) maxPain = p;
-          }
-        }
+        for(let k = (l.side === 'w' ? 1 : 0); k < l.keys.length; k += 2) evalPly(k);
       }
-      if(maxPain < 0 && !hasRealGaps){
-        for(let k = 0; k < l.keys.length; k++){
-          const pk = l.keys[k];
-          if(GAME_SCAN.hubGapPks.has(pk)){
-            const p = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
-            if(p > maxPain) maxPain = p;
-          }
-        }
+      if(bestHubBoost === 0 && !hasRealGaps){
+        for(let k = 0; k < l.keys.length; k++) evalPly(k);
       }
     }
-    if(maxPain >= 0){
-      gapBoost = Math.min(1.8, 0.9 + Math.min(0.9, maxPain * 0.3));
+    if(bestHubBoost > 0){
+      gapBoost = bestHubBoost;
     } else if(GAME_SCAN.gaps && GAME_SCAN.gaps.size){
       for(const gp of GAME_SCAN.gaps.values()){
         if(!gp || gp.gid !== l.gid || GAP_SKIP.has(gp.key)) continue;

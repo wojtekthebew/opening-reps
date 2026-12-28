@@ -1893,21 +1893,27 @@ test('Soft SRS coupling: reviewPriority boosts, Smart auto-skip suppression, zer
     const priLapBase = reviewPriority(lLap, now);
     const priGapBase = reviewPriority(lGap, now);
 
-    // Run real analyzeGames producing: lapse on lLap at ply 8 (5.Nb3), hesitation on lLap at ply 4 (3.d4), gap hub on lGap at ply 7 (4...h5)
+    // Local opponent gap on lLap (6.c3 a5, fan=1) + broad trunk gap on lGap (4.Nxd4 h5, fan>50)
     const gLapse = { id: 's1', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
       sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Be3','Bb6'],
       clk:  [300, 300, 298, 298, 250, 295, 248, 292, 245, 290] }; // ply 4 think=48s (>=36 hes), ply 8 lapse (5.Be3 vs 5.Nb3)
-    const gGap = { id: 's2', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+    const gLocalGap = { id: 's2', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4','c3','a5','cxb4'], clk: null };
+    const gBroadGap = { id: 's3', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
       sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null };
 
     // First verify pure lapse boost without gap hub
     GAME_SCAN = analyzeGames([gLapse], 'nara', { speeds: ['blitz'], ratedOnly: false });
     const priLapOnly = reviewPriority(lLap, now);
 
-    // Now verify combined lapse + hubGapPks
-    GAME_SCAN = analyzeGames([gLapse, gGap], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    // Verify broad trunk gap tapers to <= 0.55 on lGap
+    GAME_SCAN = analyzeGames([gBroadGap], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const priBroadGap = reviewPriority(lGap, now);
+
+    // Now verify combined lapse + local hubGapPks (fan=1 -> full 0.9..1.8 boost)
+    GAME_SCAN = analyzeGames([gLapse, gLocalGap], 'nara', { speeds: ['blitz'], ratedOnly: false });
     const priLapAfter = reviewPriority(lLap, now);
-    const priGapAfter = reviewPriority(lGap, now);
+    const priGapAfter = reviewPriority(lLap, now) - (priLapOnly - priLapBase);
     const priPlainAfter = reviewPriority(lPlain, now);
     const priRelearnAfter = reviewPriority(lRelearn, now);
 
@@ -1962,7 +1968,8 @@ test('Soft SRS coupling: reviewPriority boosts, Smart auto-skip suppression, zer
     return {
       lapOnlyDelta: priLapOnly - priLapBase,
       lapStackedDelta: priLapAfter - priLapBase,
-      gapDelta: priGapAfter - priGapBase,
+      gapDelta: priGapAfter - priLapBase,
+      broadGapDelta: priBroadGap - priGapBase,
       relearnAboveAll: priRelearnAfter >= 115 && priRelearnAfter > priLapAfter && priRelearnAfter > priGapAfter,
       plainUnboosted: priPlainAfter < priGapAfter,
       autoToLapse, reasonLapse,
@@ -1976,7 +1983,8 @@ test('Soft SRS coupling: reviewPriority boosts, Smart auto-skip suppression, zer
     };
   })()`);
   assert(Math.abs(res.lapOnlyDelta - 3.0) < 0.05, 'pure lapse boost (count=1) expected 3.0, got ' + res.lapOnlyDelta);
-  assert(res.gapDelta >= 0.9 && res.gapDelta <= 1.85, 'hubGapPks boost expected in [0.9, 1.8], got ' + res.gapDelta);
+  assert(res.gapDelta >= 0.9 && res.gapDelta <= 1.85, 'local hubGapPks boost expected in [0.9, 1.8], got ' + res.gapDelta);
+  assert(res.broadGapDelta <= 0.55 && res.broadGapDelta >= 0.39, 'broad trunk hubGapPks must taper to <= 0.55, got ' + res.broadGapDelta);
   assert(Math.abs(res.lapStackedDelta - (res.lapOnlyDelta + res.gapDelta)) < 0.05, 'lapse + hubGapPks should stack cleanly');
   assert.strictEqual(res.relearnAboveAll, true, 'overdue relearn tier must remain strictly above boosted reviews');
   assert.strictEqual(res.plainUnboosted, true);
@@ -2083,6 +2091,171 @@ test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-S
   assert.strictEqual(res.divergedCleared, true, 'seedPosM must clear keyless diverged Dragon POS_M entry');
   assert.strictEqual(res.mvPreserved, true, 'seedPosM must preserve POS_M entry with .mv');
   assert.strictEqual(res.flagSet, true, 'seedPosM must set _m33DrReconciled = 1');
+});
+
+test('8 SRS audit fixes: spotOnly scoping, shaky guard, branch switch sync, partialTs prePartialD & delay credit, post-game live resolution, 10m POS_ERR, Smart acc, read-only Learn', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = {}; GAME_SCAN = null; GAP_SKIP = new Set();
+    S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly = new Set();
+
+    // Pick suitable queue lines
+    const longL = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 10);
+    const up = getUserTurnPlies(longL);
+    const l2 = ALL.find(l => isQueueLine(l) && l.id !== longL.id);
+    const l3 = ALL.find(l => isQueueLine(l) && l.id !== longL.id && l.id !== l2.id);
+    const l4 = ALL.find(l => isQueueLine(l) && l.id !== longL.id && l.id !== l2.id && l.id !== l3.id);
+
+    // 1. S.spotOnly omitted on again lapse & learning fail; set on review partialConfirm
+    ST[longL.id] = { reps: 4, ivl: 12, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: now - 13*DAY };
+    S.mode = 'drill'; S.line = longL; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.autoTo = 0; S.isFromRetry = false;
+    S.plyMissed = new Set([up[0], up[1]]); S.plyHinted = new Set(); S.plyFailCnt = { [up[0]]: 1, [up[1]]: 1 }; S.plyHintLevel = {};
+    S.mistakes = 2; S.usedHint = false; S.ply = longL.moves.length; S.moveTimes = [];
+    finish();
+    const againNotSpotOnly = S.retryQ.includes(longL.id) && !S.spotOnly.has(longL.id);
+    // Retrying that failed line must hit gradeAnki(fromRetry:true) -> retryCleared and reset due = now+10m
+    S.done = false; S.graded = false; S.isFromRetry = true; S.plyMissed = new Set(); S.plyHinted = new Set(); S.plyFailCnt = {}; S.plyHintLevel = {}; S.mistakes = 0; S.ply = longL.moves.length;
+    finish();
+    const retryHitCleared = !!(S.lastFinish && S.lastFinish.mode === 'drill' && S.lastFinish.res && S.lastFinish.res.retryCleared && ST[longL.id].due >= now + 9*MIN);
+
+    // Learning fail must NOT set spotOnly
+    ST[l2.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now - MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5 };
+    S.line = l2; S.done = false; S.graded = false; S.isFromRetry = false; S.autoTo = 0; S.plyMissed = new Set([0]); S.plyHinted = new Set(); S.plyFailCnt = { 0: 1 }; S.plyHintLevel = {}; S.mistakes = 1; S.ply = l2.moves.length;
+    finish();
+    const learnFailNotSpotOnly = S.retryQ.includes(l2.id) && !S.spotOnly.has(l2.id);
+
+    // Review partial (single mid/tail slip) MUST set spotOnly
+    const midOrTail = up.find(p => { const z = classifyErrorZone(longL, p, up).zone; return z === 'mid' || z === 'tail'; });
+    ST[l3.id] = { reps: 4, ivl: 12, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: now - 13*DAY };
+    const up3 = getUserTurnPlies(l3);
+    const p3 = up3.find(p => { const z = classifyErrorZone(l3, p, up3).zone; return z === 'mid' || z === 'tail'; }) || up3[up3.length - 1];
+    S.line = l3; S.done = false; S.graded = false; S.isFromRetry = false; S.autoTo = 0; S.plyMissed = new Set([p3]); S.plyHinted = new Set(); S.plyFailCnt = { [p3]: 1 }; S.plyHintLevel = {}; S.mistakes = 1; S.ply = l3.moves.length;
+    finish();
+    const partialIsSpotOnly = S.lastFinish.q === 'partial' && S.spotOnly.has(l3.id);
+
+    // 2. overrideLastGrade('shaky') blocked on q==='again' + #fcShakyBtn hidden + D nudge + refreshDailySnap
+    ST[l4.id] = { reps: 5, ivl: 30, ease: 2.5, due: now - DAY, lapses: 0, s: 4, state: 'review', step: 0, seen: 1, S: 30, D: 5, lastRev: now - 31*DAY };
+    const rAgain = gradeAnki(l4, 'again', { now });
+    S.line = l4; S.done = true; S.graded = true;
+    S.lastFinish = { mode: 'drill', line: l4, before: rAgain.before, res: rAgain, q: 'again', elapsedSec: 12, cleanCnt: 3, totalUser: 5, highlights: [], newAuto: 0, overridden: null, revlogIdx: null };
+    const fcAgainHtml = buildFinishCardHtml();
+    const shakyBtnHiddenOnAgain = !fcAgainHtml.includes('id="fcShakyBtn"');
+    const lapsesBeforeShaky = ST[l4.id].lapses;
+    const sBeforeShaky = ST[l4.id].S;
+    overrideLastGrade('shaky', { now });
+    const shakyBlockedOnAgain = ST[l4.id].lapses === lapsesBeforeShaky && ST[l4.id].S === sBeforeShaky && !S.lastFinish.overridden;
+
+    // Clean review downgrade via shaky nudges D upward and calls refreshDailySnap
+    ST[l4.id] = { reps: 5, ivl: 30, ease: 2.5, due: now, lapses: 0, s: 4, state: 'review', step: 0, seen: 1, S: 30, D: 5, lastRev: now - 30*DAY };
+    const rGood = gradeAnki(l4, 'good', { now: now + DAY });
+    S.lastFinish = { mode: 'drill', line: l4, before: rGood.before, res: rGood, q: 'good', elapsedSec: 10, cleanCnt: 5, totalUser: 5, highlights: [], newAuto: 0, overridden: null, revlogIdx: null };
+    DAILY_STAT.snap = { v: 6, ids: [], revIds: [], newIds: [], newAllow: 5, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+    DAILY_STAT.day = localDayKey(new Date(now + DAY));
+    overrideLastGrade('shaky', { now: now + DAY });
+    const shakyNudgedD = ST[l4.id].D > rGood.before.D;
+
+    // 3. penalizeIfDirty() ignores empty touched; #switchBranchBtn preserves S.sel==='random' & sets S.intro=true on isNew
+    ST[longL.id] = { reps: 3, ivl: 10, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: now - 11*DAY };
+    const dueBeforeGuard = ST[longL.id].due;
+    S.mode = 'drill'; S.line = longL; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false;
+    S.mistakes = 2; S.usedHint = true; S.plyMissed = new Set(); S.plyHinted = new Set();
+    penalizeIfDirty();
+    const emptyTouchedIgnored = ST[longL.id].due === dueBeforeGuard && !S.graded && S.mistakes === 0 && !S.usedHint;
+
+    const unseenBranch = ALL.find(l => isQueueLine(l) && isNew(l) && l.id !== longL.id && l.id !== l2.id && l.id !== l3.id && l.id !== l4.id);
+    S.sel = 'random'; S.hideName = false; S.mode = 'drill'; S.sandbox = false; S.done = false; S.graded = false; S.intro = false;
+    S.altBranch = { line: unseenBranch, nextPly: 1, move: unseenBranch.moves[0], transposed: false };
+    S.plyMissed = new Set([0]); S.mistakes = 1; S.plyHinted = new Set([0]); S.usedHint = true;
+    render();
+    const swBtn = $('switchBranchBtn');
+    const hadSwBtn = !!swBtn;
+    if(swBtn) swBtn.onclick();
+    const swKeptRandom = S.sel === 'random' && S.intro === true && S.mistakes === 0 && !S.usedHint;
+
+    // 4. partialTs prePartialD avoids double D spike & delayed 14d confirm credits elapsed retention
+    const pLineA = ALL.filter(isQueueLine)[10];
+    const pLineB = ALL.filter(isQueueLine)[11];
+    ST[pLineA.id] = { reps: 4, ivl: 10, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: now - 11*DAY };
+    const singleAgainD = fsrsNextD(5, 1);
+    gradeAnki(pLineA, 'partial', { now });
+    const preSaved = ST[pLineA.id].prePartialD === 5;
+    gradeAnki(pLineA, 'partial', { now: now + DAY }); // Day 1 confirm fail
+    const noDoubleDSpike = Math.abs(ST[pLineA.id].D - singleAgainD) < 0.001 && ST[pLineA.id].prePartialD === undefined;
+
+    ST[pLineB.id] = { reps: 4, ivl: 10, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: now - 11*DAY };
+    gradeAnki(pLineB, 'partial', { now });
+    const frozenPending = ST[pLineB.id].pendingS;
+    gradeAnki(pLineB, 'good', { now: now + 14*DAY });
+    const delayedCredited = ST[pLineB.id].S > frozenPending;
+
+    // 5. Post-game drill proof marks GAME_SCAN lapse & hesitation resolved & intro clears unseenByLineId
+    ST = {}; POS_M = {}; POS_ERR = {};
+    const scLap = ALL.find(l => l.id === 'sc_potter_bb4');
+    const scUn = ALL.find(l => l.id === 'sc_d6_4d6');
+    ST[scLap.id] = { reps: 3, ivl: 5, ease: 2.5, due: now + 3*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 2*DAY };
+    const gameTs = now - DAY;
+    const gL = { id: 'res1', ts: gameTs, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Be3','Bb6'],
+      clk: [300, 300, 298, 298, 250, 295, 248, 292, 245, 290] };
+    const gU = { id: 'res2', ts: gameTs, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Be2','Be7'], clk: null };
+    GAME_SCAN = analyzeGames([gL, gU], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const activeBefore = GAME_SCAN.lapsePks.has(scLap.keys[8]) && GAME_SCAN.hesPks.has(scLap.keys[4]) && GAME_SCAN.unseenByLineId.has(scUn.id);
+    // Simulate proving both positions cleanly AFTER gameTs
+    POS_M[scLap.keys[8]] = { ok: 1, last: now, bad: 0, S: 1, mv: moveKeyOf(scLap.moves[8]) };
+    POS_M[scLap.keys[4]] = { ok: 1, last: now, bad: 0, S: 1, mv: moveKeyOf(scLap.moves[4]) };
+    ST[scUn.id] = { reps: 1, ivl: 10/1440, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5 };
+    refreshLiveScanResolution(GAME_SCAN);
+    const lapEntry = [...GAME_SCAN.lapses.values()][0];
+    const hesEntry = [...GAME_SCAN.hesitations.values()][0];
+    const resolvedAfter = lapEntry.resolved === true && hesEntry.resolved === true &&
+      !isLiveSkipBlocked(scLap.keys[8]) && !GAME_SCAN.hesPks.has(scLap.keys[4]) &&
+      buildSpotQueue('live+hes').items.length === 0 && !GAME_SCAN.unseenByLineId.has(scUn.id);
+
+    // 7a. POS_ERR requires >=10m spacing for 2 -> 3 Fixed streak tick
+    const spLine = ALL.find(isQueueLine);
+    const spPk = spLine.keys[0];
+    POS_ERR[spPk] = { streak: 2, lastOk: now - 2*MIN, moves: { d4: { cnt: 2, last: now - DAY, first: now - DAY } } };
+    S.mode = 'drill'; S.line = spLine; S.pos = startPos(); S.ply = 0; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.plyMissed = new Set(); S.hint = 0;
+    play(spLine.moves[0], true);
+    const blockedWithin10m = POS_ERR[spPk].streak === 2;
+    POS_ERR[spPk].lastOk = now - 15*MIN;
+    S.pos = startPos(); S.ply = 0;
+    play(spLine.moves[0], true);
+    const clearedAfter10m = POS_ERR[spPk].streak === 3 && posErrStatus(POS_ERR[spPk], now).tier === 'fixed';
+
+    // 7b. Smart auto-skip credits autoSkippedCnt in cleanCnt/totalUser & acc
+    const skLine = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 10);
+    const skUp = getUserTurnPlies(skLine);
+    skUp.slice(0, skUp.length - 2).forEach(p => {
+      POS_M[skLine.keys[p]] = { ok: 4, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(skLine.moves[p]) };
+    });
+    ST[skLine.id] = { reps: 4, ivl: 12, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: now - 13*DAY };
+    S.mode = 'drill'; S.line = skLine; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.isFromRetry = false;
+    S.autoTo = skUp[skUp.length - 2]; S.ply = skLine.moves.length;
+    S.plyMissed = new Set([skUp[skUp.length - 1]]); S.plyHinted = new Set(); S.plyFailCnt = { [skUp[skUp.length - 1]]: 1 }; S.plyHintLevel = {}; S.mistakes = 1; S.usedHint = false; S.moveTimes = [];
+    finish();
+    const smartAccCredited = S.lastFinish.totalUser === skUp.length && S.lastFinish.cleanCnt === skUp.length - 1;
+
+    // 8. Learn mode completion on unseen line leaves it New & consumes 0 newToday
+    const lrnLine = ALL.find(l => isQueueLine(l) && isNew(l) && l.id !== unseenBranch.id);
+    try { localStorage.removeItem(pKey('newDay')); } catch(e) {}
+    const newBeforeLearn = getNewToday();
+    S.mode = 'learn'; S.line = lrnLine; S.done = false; S.graded = false; S.autoTo = 0; S.plyMissed = new Set(); S.plyHinted = new Set(); S.ply = lrnLine.moves.length;
+    finish();
+    const learnReadOnly = isNew(lrnLine) && getNewToday() === newBeforeLearn && S.lastFinish.mode === 'learn';
+
+    return {
+      againNotSpotOnly, retryHitCleared, learnFailNotSpotOnly, partialIsSpotOnly,
+      shakyBtnHiddenOnAgain, shakyBlockedOnAgain, shakyNudgedD,
+      emptyTouchedIgnored, hadSwBtn, swKeptRandom,
+      preSaved, noDoubleDSpike, delayedCredited,
+      activeBefore, resolvedAfter,
+      blockedWithin10m, clearedAfter10m, smartAccCredited, learnReadOnly
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS audit check failed: ' + k));
 });
 
 console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);

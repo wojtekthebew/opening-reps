@@ -1205,7 +1205,6 @@ function analyzeGames(rawOrGames, user, filterOpt){
         if(thinkSec > h.maxThink) h.maxThink = Math.round(thinkSec * 10) / 10;
         h.avgThink = Math.round((h.totalThink / h.count) * 10) / 10;
         if(gameTs > h.lastTs){ h.lastTs = gameTs; h.speed = g.speed; }
-        res.hesPks.add(pk);
       }
     }
 
@@ -1254,7 +1253,6 @@ function analyzeGames(rawOrGames, user, filterOpt){
         e.played[sans[k]] = (e.played[sans[k]] || 0) + 1;
         if(score !== null){ e.scored += score; e.scoreN++; }
         if(gameTs > e.lastTs) e.lastTs = gameTs;
-        res.lapsePks.add(pk);
       } else {
         const chosenLine = coreLines.find(l => l.keys && l.keys[k] === pk) || coreLines[0] || null;
         const gid = chosenLine ? chosenLine.gid : guessGid(side, keys, k);
@@ -1362,17 +1360,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
     });
   });
 
-  res.lapses.forEach(e => {
-    if(e.pk) res.lapsePks.add(e.pk);
-    (e.lines || []).forEach(l => {
-      if(lineIsNew(l)) return;
-      const cand = { count: e.count, lastTs: e.lastTs, pk: e.pk, k: e.k };
-      const prev = res.lapseByLineId.get(l.id);
-      if(!prev || cand.count > prev.count || (cand.count === prev.count && cand.lastTs > prev.lastTs)){
-        res.lapseByLineId.set(l.id, cand);
-      }
-    });
-  });
+  refreshLiveScanResolution(res);
 
   res.gaps.forEach(gp => {
     const winRate = gp.scoreN > 0 ? (gp.scored / gp.scoreN) : 0.5;
@@ -1390,6 +1378,64 @@ function analyzeGames(rawOrGames, user, filterOpt){
     .sort((a, b) => ((a.scored / a.scoreN) - (b.scored / b.scoreN)) || (b.count - a.count) || (b.lastTs - a.lastTs));
 
   return res;
+}
+
+function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
+  if(!pk || !(gameLastTs > 0)) return false;
+  let latestDrillErr = 0;
+  const pe = (typeof POS_ERR !== 'undefined' && POS_ERR) ? POS_ERR[pk] : null;
+  if(pe && pe.moves){
+    Object.values(pe.moves).forEach(mv => { if(mv && (mv.last || 0) > latestDrillErr) latestDrillErr = mv.last; });
+  }
+  const pm = (typeof POS_M !== 'undefined' && POS_M) ? POS_M[pk] : null;
+  const posProved = !!(pm && typeof pm === 'object' && (pm.last || 0) > gameLastTs && (pm.ok || 0) >= 1 && !(pm.bad && pm.bad >= pm.last) && latestDrillErr < pm.last);
+  if(posProved) return true;
+  if(Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && ST){
+    return lines.some(l => {
+      const r = l && ST[l.id];
+      return !!(r && (r.lastRev || 0) > gameLastTs && (r.s || 0) >= 1 && latestDrillErr < r.lastRev);
+    });
+  }
+  return false;
+}
+
+function refreshLiveScanResolution(scanObj){
+  const sc = scanObj || GAME_SCAN;
+  if(!sc) return;
+  sc.lapsePks = new Set();
+  sc.hesPks = new Set();
+  sc.lapseByLineId = new Map();
+  const lineIsNew = l => (typeof isNew === 'function') ? isNew(l) : !(ST[l.id] && ((ST[l.id].reps||0)>0 || (ST[l.id].lapses||0)>0 || ST[l.id].seen));
+  if(sc.lapses){
+    sc.lapses.forEach(e => {
+      if(!e) return;
+      e.resolved = isLiveSpotResolvedAfter(e.pk, e.lastTs, e.lines);
+      if(e.resolved) return;
+      if(e.pk) sc.lapsePks.add(e.pk);
+      (e.lines || []).forEach(l => {
+        if(!l || lineIsNew(l)) return;
+        const cand = { count: e.count, lastTs: e.lastTs, pk: e.pk, k: e.k };
+        const prev = sc.lapseByLineId.get(l.id);
+        if(!prev || cand.count > prev.count || (cand.count === prev.count && cand.lastTs > prev.lastTs)){
+          sc.lapseByLineId.set(l.id, cand);
+        }
+      });
+    });
+  }
+  if(sc.hesitations){
+    sc.hesitations.forEach(h => {
+      if(!h) return;
+      h.resolved = isLiveSpotResolvedAfter(h.pk, h.lastTs, h.line ? [h.line] : []);
+      if(!h.resolved && h.pk) sc.hesPks.add(h.pk);
+    });
+  }
+  if(sc.unseenByLineId && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+    const byId = new Map(ALL.map(l => [l.id, l]));
+    for(const lineId of [...sc.unseenByLineId.keys()]){
+      const l = byId.get(lineId);
+      if(!l || !lineIsNew(l)) sc.unseenByLineId.delete(lineId);
+    }
+  }
 }
 
 function recomputeGameScan(){
