@@ -9,6 +9,15 @@ function isSparEngineTurn(){
 function enterSandbox(sparMode, opts){
   if(!S.line) return; S.altBranch=null;
   if(S.mode==='blitz' && S.blitz.active) cancelBlitzRun();
+  if(!S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
+    const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);
+    if(peekPly >= 0 && peekPly < S.line.moves.length && ((peekPly % 2 === 0 ? 'w' : 'b') === S.line.side)){
+      S.usedHint = true;
+      if(S.plyHinted) S.plyHinted.add(peekPly);
+      S.plyHintLevel = S.plyHintLevel || {};
+      S.plyHintLevel[peekPly] = 2;
+    }
+  }
   if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = Date.now();
   if(S.lineT0 && !S.lineHiddenAt) S.lineHiddenAt = Date.now();
   S.token++;
@@ -44,8 +53,11 @@ function exitSandbox(silent){
   S.sandbox=false; S.sbSpar=false; S.sbFromExplore=false;
   S.sbPrefix=null; S.sbPrefixMoves=null; S.sbSide=null; S.sbGid=null;
   S.sbSelSq=-1;
-  if(S.moveHiddenAt){ S.movePausedMs=(S.movePausedMs||0)+(Date.now()-S.moveHiddenAt); S.moveHiddenAt=0; }
-  if(S.lineHiddenAt){ S.linePausedMs=(S.linePausedMs||0)+(Date.now()-S.lineHiddenAt); S.lineHiddenAt=0; }
+  if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+  else {
+    if(S.moveHiddenAt){ S.movePausedMs=(S.movePausedMs||0)+Math.max(0, Date.now()-S.moveHiddenAt); S.moveHiddenAt=0; }
+    if(S.lineHiddenAt){ S.linePausedMs=(S.linePausedMs||0)+Math.max(0, Date.now()-S.lineHiddenAt); S.lineHiddenAt=0; }
+  }
   if(silent === true) return;
   setMsg(wasSpar ? 'Exited Spar.' : 'Exited Sandbox.','');
   if((S.mode==='drill' || S.mode==='learn') && S.line && !S.done && !S.graded && (!userTurn() || S.ply < S.autoTo)) step();
@@ -355,9 +367,15 @@ function onSfLine(line){
 function exploreGap(prefix, side, gid){
   const anchor=ALL.find(l=>l.gid===gid && tierOf(l)==='core') || ALL.find(l=>l.side===side);
   if(!anchor) return;
+  if(typeof cancelAutoNext === 'function') cancelAutoNext();
+  if(typeof penalizeIfDirty === 'function') penalizeIfDirty();
+  if(typeof exitSpotDrill === 'function') exitSpotDrill();
+  if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
+  if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
   cancelBlitzRun();
+  if(typeof stopSandboxEngine === 'function') stopSandboxEngine();
   if(S.mode==='blitz'){ S.mode='drill'; document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); }); }
-  S.token++; S.line=anchor; S.done=true; S.graded=true;
+  S.token++; S.lastFinish=null; S.line=anchor; S.done=true; S.graded=true;
   let aPos=startPos(), aLast=null;
   for(const mv of anchor.moves){ aPos=makeMove(aPos,mv); aLast=mv; }
   S.pos=aPos; S.ply=anchor.moves.length; S.last=aLast;

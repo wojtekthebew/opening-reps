@@ -454,6 +454,75 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     page.click('button[data-dr="games"]')
     page.wait_for_timeout(100)
 
+    # 8d. Wave-2 regression checks: openLineInLearn pin, panel/drawer pause, raw PGN preservation, Space/Enter after step-back, chess.js fixes
+    w2_res = page.evaluate(
+        """() => {
+            // openLineInLearn -> #fcDrillBtn keeps random pin & clears incompatible subtreeFilter without changing S.filt
+            S.filt = 'core'; S.struct = 'all'; S.sel = 'random'; S._learnPinnedSel = false;
+            S.subtreeFilter = { path: ['c4'], label: 'c4', side: 'w' };
+            const target = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core');
+            openLineInLearn(target, 2);
+            const subCleared = S.subtreeFilter === null;
+            const filtKept = S.filt === 'core';
+            const pinned = S._learnPinnedSel === true && S.sel === target.id;
+            S.done = true; S.lastFinish = { mode: 'learn', line: target, elapsedSec: 4, totalUser: 4 };
+            render();
+            const fcBtn = document.getElementById('fcDrillBtn');
+            if (fcBtn) fcBtn.click();
+            const fcRestored = S.mode === 'drill' && S.sel === 'random' && !S._learnPinnedSel && S.line && S.line.id === target.id;
+
+            // Panel & drawer pause state protection
+            S.sandbox = false; S.moveT0 = Date.now() - 15000; S.movePausedMs = 0; S.moveHiddenAt = 0;
+            S.lineT0 = Date.now() - 15000; S.linePausedMs = 0; S.lineHiddenAt = 0;
+            document.getElementById('statsTogBtn').click();
+            const statsPaused = isDrillUiPaused() && S.moveHiddenAt > 0;
+            document.getElementById('statsTogBtn').click();
+            const statsResumed = !isDrillUiPaused() && S.moveHiddenAt === 0;
+            const gmBtn = document.querySelector('button[data-dr="games"]');
+            gmBtn.click();
+            const drPaused = isDrillUiPaused() && S.moveHiddenAt > 0;
+            gmBtn.click();
+            const drResumed = !isDrillUiPaused() && S.moveHiddenAt === 0;
+
+            // Raw PGN scan survives filter chip toggle even when GAME_CACHE is non-empty
+            const now = Date.now();
+            mergeGamesIntoCache([{ id: 'e2e_c1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null }], 'e2e_cache');
+            const rawPgn = '[Event "Rated Blitz game"]\\n[White "e2e_raw"]\\n[Black "opp"]\\n[Result "0-1"]\\n[TimeControl "300+0"]\\n\\n1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 5. Be3 Bb6 0-1';
+            document.getElementById('gmText').value = rawPgn;
+            document.getElementById('gmUser').value = 'e2e_raw';
+            document.getElementById('gmAnalyzeBtn').click();
+            const rawBefore = GAME_SCAN && GAME_SCAN.source === 'raw';
+            document.getElementById('gmRatedBtn').click();
+            const rawAfterChip = GAME_SCAN && GAME_SCAN.source === 'raw';
+            document.getElementById('gmRatedBtn').click();
+            clearGameCache();
+            document.getElementById('gmText').value = '';
+            document.getElementById('gmOut').style.display = 'none';
+            document.getElementById('gmOut').innerHTML = '';
+            syncGamesDrawerUI();
+
+            // Space/Enter advances when S.graded && !S.done (stepped back through moves)
+            S.mode = 'drill'; S.sel = 'random'; S.done = false; S.graded = true; S.sandbox = false;
+            const prevTok = S.token;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            const enterAdvanced = S.token !== prevTok;
+
+            // chess.js quick browser check
+            let pm = startPos();
+            ['f3','e5','g4'].forEach(s => { pm = makeMove(pm, parseSAN(pm, s)); });
+            const mateOk = moveToSAN(pm, parseSAN(pm, 'Qh4')) === 'Qh4#';
+            const rookOk = castleMove(parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1'), 'K') === null;
+            const promoOk = parseSAN(parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1'), 'e8=q').promo === 'Q';
+
+            return { subCleared, filtKept, pinned, fcRestored, statsPaused, statsResumed, drPaused, drResumed, rawBefore, rawAfterChip, enterAdvanced, mateOk, rookOk, promoOk };
+        }"""
+    )
+    check(
+        "Wave-2 regressions (learn pin, panel/drawer pause, raw PGN keep, graded Enter, chess.js)",
+        all(w2_res.values()),
+        str(w2_res),
+    )
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))

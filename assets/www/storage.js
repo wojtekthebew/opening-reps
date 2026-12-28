@@ -356,6 +356,22 @@ function loadPrefsForProfile(){
       if(typeof pr.gmFilter.pauseSkipOnHes==='boolean') S.gmFilter.pauseSkipOnHes = pr.gmFilter.pauseSkipOnHes;
       if(typeof pr.gmFilter.spotIncludeHes==='boolean') S.gmFilter.spotIncludeHes = pr.gmFilter.spotIncludeHes;
     }
+    if(pr.newRot && typeof pr.newRot==='object'){
+      const nr = pr.newRot;
+      const clampStreak = v => {
+        const n = Math.floor(Number(v));
+        return Number.isFinite(n) ? Math.max(0, Math.min(2, n)) : 0;
+      };
+      const fs = (nr.focusStreak && typeof nr.focusStreak==='object') ? nr.focusStreak : {};
+      S.newRot = {
+        lastSide: (nr.lastSide==='w' || nr.lastSide==='b' || nr.lastSide==='') ? nr.lastSide : '',
+        focusStreak: { w: clampStreak(fs.w), b: clampStreak(fs.b) },
+        recentNewGids: Array.isArray(nr.recentNewGids)
+          ? [...new Set(nr.recentNewGids.filter(x => typeof x === 'string' && x))].slice(0, 32)
+          : [],
+        lastLineId: typeof nr.lastLineId==='string' ? nr.lastLineId : ''
+      };
+    }
   }catch(e){}
   if(isNaraProf && !pr.v20){
     if(S.activeGids.includes('ck') && !S.activeGids.includes('dr')){
@@ -654,7 +670,7 @@ function snapToStudyDay(now, days){
 function activeStreak(nowOpt){
   const t = nowOpt || Date.now();
   const dk = localDayKey(new Date(t));
-  const yk = localDayKey(new Date(t - DAY));
+  const yk = prevStudyDayKey(t);
   return (DAILY_STAT && (DAILY_STAT.lastGoalDay === dk || DAILY_STAT.lastGoalDay === yk)) ? (DAILY_STAT.streak || 0) : 0;
 }
 
@@ -668,7 +684,12 @@ function fmtRelDate(ts){
 }
 
 function localDayKey(d){
-  const dt = new Date((d ? d.getTime() : Date.now()) - 4*3600000);
+  const dt = new Date(studyDayStart(d ? d.getTime() : Date.now()));
+  return dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
+}
+function prevStudyDayKey(ms){
+  const dt = new Date(studyDayStart(ms || Date.now()));
+  dt.setDate(dt.getDate() - 1);
   return dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
 }
 
@@ -677,16 +698,22 @@ function setDailyNewCap(v){ try{ localStorage.setItem(pKey('newCap'), String(v))
 function getNewToday(){ try{ const o=JSON.parse(localStorage.getItem(pKey('newDay'))||'{}'); return o.date===localDayKey()?(o.count||0):0; }catch(e){ return 0; } }
 function bumpNewToday(lineId){
   try{
+    const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
+    if(lineObj && typeof isQueueLine === 'function' && !isQueueLine(lineObj)) return;
     const d=localDayKey(), c=getNewToday()+1;
     localStorage.setItem(pKey('newDay'), JSON.stringify({date:d,count:c}));
-    const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL)) ? ALL.find(x => x.id === lineId) : null;
-    if(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj) && typeof ensureDailySnap === 'function'){
-      const sn = ensureDailySnap();
-      if(sn){
-        if(!Array.isArray(sn.newIds)) sn.newIds = [];
-        if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
-          sn.newIds.push(lineId);
-          saveDailyStat();
+    if(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj)){
+      if(typeof S !== 'undefined' && S && S.sel === 'random' && typeof noteNewLineRotation === 'function' && lineId !== (S.newRot && S.newRot.lastLineId)){
+        noteNewLineRotation(lineObj);
+      }
+      if(typeof ensureDailySnap === 'function'){
+        const sn = ensureDailySnap();
+        if(sn){
+          if(!Array.isArray(sn.newIds)) sn.newIds = [];
+          if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
+            sn.newIds.push(lineId);
+            saveDailyStat();
+          }
         }
       }
     }
@@ -734,7 +761,7 @@ function savePrefs(){
   try{localStorage.setItem(pKey('prefs'),JSON.stringify({
     filt:S.filt, showArrows:S.showArrows, recallMode:S.recallMode, muted:S.muted,
     startMode:S.startMode, hideName:S.hideName, autoNext:S.autoNext, activeGids:S.activeGids,
-    focusGids:S.focusGids, gmFilter:S.gmFilter,
+    focusGids:S.focusGids, gmFilter:S.gmFilter, newRot:S.newRot,
     theme:S.theme, budgetMin:S.budgetMin, maxRevDay:S.maxRevDay, showPlans:S.showPlans, showAllTabs:S.showAllTabs,
     sparDiff:S.sparDiff, advTools:S.advTools, pgnFmt:S.pgnFmt, anki:S.anki, v19:1, v20:1, v21:1, v22:1, v23:1, v24:1, v25:1, v26:1, v27:1, v28:1, v29:1, v30:1, v31:1, v32:1
   }));}catch(e){}
@@ -889,7 +916,14 @@ async function applySavePayload(raw){
       if(exIdx>=0) PATCHES.added[exIdx] = a;
       else PATCHES.added.push(a);
     });
-    Object.assign(PATCHES.updated, obj.patches.updated||{});
+    if(obj.patches.updated && typeof obj.patches.updated==='object'){
+      Object.keys(obj.patches.updated).forEach(id=>{
+        const u = obj.patches.updated[id];
+        if(u && typeof u==='object'){
+          PATCHES.updated[id] = Object.assign({}, PATCHES.updated[id]||{}, u);
+        }
+      });
+    }
     incRem.forEach(id=>{
       if(incAdded.some(a=>a && a.id===id)) return;
       PATCHES.added = PATCHES.added.filter(x=>x.id!==id);

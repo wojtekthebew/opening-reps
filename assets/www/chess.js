@@ -55,10 +55,12 @@ function castleMove(pos,side){
   if(!pos.cr[w?side:side.toLowerCase()]) return null;
   if(pos.b[e]!==(w?'K':'k')) return null;
   if(side==='K'){
+    if(pos.b[e+3]!==(w?'R':'r')) return null;
     if(pos.b[e+1]||pos.b[e+2]) return null;
     if(attacked(pos,e,opp)||attacked(pos,e+1,opp)||attacked(pos,e+2,opp)) return null;
     return {from:e,to:e+2};
   }
+  if(pos.b[e-4]!==(w?'R':'r')) return null;
   if(pos.b[e-1]||pos.b[e-2]||pos.b[e-3]) return null;
   if(attacked(pos,e,opp)||attacked(pos,e-1,opp)||attacked(pos,e-2,opp)) return null;
   return {from:e,to:e-2};
@@ -106,7 +108,7 @@ function userMove(pos,from,to,promoChoice){
 function moveToSAN(pos,m){
   const p=pos.b[m.from], t=p.toUpperCase();
   const next=makeMove(pos,m);
-  const chk=inCheck(next,next.turn)?'+':'';
+  const chk=inCheck(next,next.turn)?(hasLegalMove(next)?'+':'#'):'';
   if(t==='K'&&Math.abs(m.to-m.from)===2) return (m.to>m.from?'O-O':'O-O-O')+chk;
   const cap=!!pos.b[m.to]||(t==='P'&&m.to===pos.ep);
   if(t==='P'){
@@ -135,16 +137,17 @@ function parseSAN(pos,san){
   const s=san.replace(/[+#!?]/g,'');
   if(s==='O-O'||s==='0-0') return castleMove(pos,'K');
   if(s==='O-O-O'||s==='0-0-0') return castleMove(pos,'Q');
-  const mm=s.match(/^([NBRQK])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=?([NBRQ]))?$/);
+  const mm=s.match(/^([NBRQK])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=?([NBRQnbrq]))?$/);
   if(!mm) return null;
   const type=mm[1]||'P', to=sqi(mm[5]), c=[];
+  if(mm[6] && (type!=='P' || ((to>>3)!==7 && (to>>3)!==0))) return null;
   for(let i=0;i<64;i++){
     const p=pos.b[i]; if(!p||colorOf(p)!==pos.turn||p.toUpperCase()!==type) continue;
     if(mm[2]&&FILES[i&7]!==mm[2]) continue;
     if(mm[3]&&String((i>>3)+1)!==mm[3]) continue;
     if(!canMove(pos,i,to)) continue;
     const m={from:i,to};
-    if(mm[6]) m.promo=mm[6];
+    if(mm[6]) m.promo=mm[6].toUpperCase();
     else if(type==='P' && ((to>>3)===7 || (to>>3)===0)) m.promo='Q';
     if(mm[4]&&!pos.b[to]&&!(type==='P'&&to===pos.ep)) continue;
     if(legal(pos,m)) c.push(m);

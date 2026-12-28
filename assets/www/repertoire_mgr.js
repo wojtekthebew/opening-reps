@@ -135,6 +135,16 @@ function rebuildRepertoire(){
   }
   if(typeof migrateLineWmToPosErr==='function') migrateLineWmToPosErr();
   if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
+  if(typeof S!=='undefined' && S){
+    if(S.line && S.line.id){
+      const freshLine = ALL.find(x => x.id === S.line.id);
+      if(freshLine) S.line = freshLine;
+    }
+    if(S.spotCur && S.spotCur.line && S.spotCur.line.id){
+      const freshSpot = ALL.find(x => x.id === S.spotCur.line.id);
+      if(freshSpot) S.spotCur.line = freshSpot;
+    }
+  }
   if(typeof recomputeGameScan==='function') recomputeGameScan();
 }
 
@@ -231,8 +241,9 @@ function passSubtree(l){
   if(!sf || !sf.path || !sf.path.length) return true;
   if(sf.side && l.side !== sf.side) return false;
   if(!l.sans || l.sans.length < sf.path.length) return false;
+  const norm = s => String(s || '').replace(/[+#!?]/g, '');
   for(let i = 0; i < sf.path.length; i++){
-    if(l.sans[i] !== sf.path[i]) return false;
+    if(norm(l.sans[i]) !== norm(sf.path[i])) return false;
   }
   return true;
 }
@@ -266,6 +277,10 @@ function tabLines(t){
   if(L.length) return L;
   if(S.subtreeFilter){
     if(TABS[t]&&TABS[t].isDueTab){
+      if(S.struct!=='all'){
+        const actStructSub=ALL.filter(l=>isQueueLine(l)&&passStruct(l)&&passSubtree(l));
+        if(actStructSub.length) return actStructSub;
+      }
       const actSub=ALL.filter(l=>isQueueLine(l)&&passSubtree(l));
       if(actSub.length) return actSub;
       const anySub=ALL.filter(l=>isActiveLine(l)&&tierOf(l)!=='off'&&passSubtree(l));
@@ -273,13 +288,26 @@ function tabLines(t){
     } else {
       const byTypeSub=rawTabLines(t).filter(l=>passType(l)&&passSubtree(l));
       if(byTypeSub.length) return byTypeSub;
-      const anyTabSub=(TABS[t]?TABS[t].lines:ALL).filter(passSubtree);
+      const anyTabSub=(TABS[t]?TABS[t].lines:ALL).filter(l=>tierOf(l)!=='off'&&passSubtree(l));
       if(anyTabSub.length) return anyTabSub;
     }
   }
-  if(TABS[t]&&TABS[t].isDueTab){ const act=ALL.filter(isQueueLine); return act.length?act:(ALL.filter(isActiveLine).length?ALL.filter(isActiveLine):ALL); }
+  if(TABS[t]&&TABS[t].isDueTab){
+    if(S.struct!=='all'){
+      const actStruct=ALL.filter(l=>isQueueLine(l)&&passStruct(l));
+      if(actStruct.length) return actStruct;
+    }
+    const act=ALL.filter(isQueueLine);
+    if(act.length) return act;
+    const actNotOff=ALL.filter(l=>isActiveLine(l)&&tierOf(l)!=='off');
+    if(actNotOff.length) return actNotOff;
+    const anyNotOff=ALL.filter(l=>tierOf(l)!=='off');
+    return anyNotOff.length?anyNotOff:ALL;
+  }
   const byType=rawTabLines(t).filter(passType);
-  return byType.length?byType:(TABS[t]?TABS[t].lines:ALL);
+  if(byType.length) return byType;
+  const notOff=(TABS[t]?TABS[t].lines:ALL).filter(l=>tierOf(l)!=='off');
+  return notOff.length?notOff:(TABS[t]?TABS[t].lines:ALL);
 }
 
 
@@ -967,7 +995,8 @@ function findMatchingHorizonLine(side, keys, maxPly, leafMap){
       for(let i = 0; i < atMax.length; i++){
         const l = atMax[i];
         const len = l.moves.length;
-        if(len <= maxPly && l.keys[len] === keys[len]){
+        if(len > maxPly) continue;
+        if(l.keys[len] === keys[len]){
           let exact = true;
           for(let j = 1; j < len; j++){ if(l.keys[j] !== keys[j]){ exact = false; break; } }
           if(exact){
@@ -1046,6 +1075,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
     fully: 0,
     depthSum: 0,
     ts: now,
+    source: isRaw ? 'raw' : 'cache',
     unseenHits: new Map(),
     lapses,
     errs: lapses,
@@ -1303,13 +1333,21 @@ function analyzeGames(rawOrGames, user, filterOpt){
         }
       }
       const trGid = trLine ? trLine.gid : gid;
+      const trTurn = (trPly % 2 === 0) ? 'w' : 'b';
+      let trReturnSan = sans[trPly] || '';
+      if(trTurn === side){
+        const trIdx = (trLine && trLine.keys) ? trLine.keys.indexOf(keys[trPly]) : -1;
+        trReturnSan = (trIdx >= 0 && trLine.sans && trLine.sans[trIdx])
+          ? trLine.sans[trIdx]
+          : ((trEnts && trEnts[0] && trEnts[0].san) || sans[trPly] || '');
+      }
       let tr = res.transpositions.get(gapKey);
       if(!tr){
         tr = {
           key: gapKey, hubPk, returnPk: keys[trPly], returnPly: trPly,
           movesToReturn: Math.ceil((trPly - dev) / 2),
           side, dev, gapPly, prefix: sans.slice(0, gapPly), oppMove: sans[dev],
-          returnSan: sans[trPly] || '', gid: trGid, replies: {},
+          returnSan: trReturnSan, gid: trGid, replies: {},
           count: 0, scored: 0, scoreN: 0, lastTs: 0, line: trLine
         };
         res.transpositions.set(gapKey, tr);
@@ -1317,8 +1355,9 @@ function analyzeGames(rawOrGames, user, filterOpt){
         tr.returnPk = keys[trPly];
         tr.returnPly = trPly;
         tr.movesToReturn = Math.ceil((trPly - dev) / 2);
-        tr.returnSan = sans[trPly] || '';
+        tr.returnSan = trReturnSan;
         if(trLine) tr.line = trLine;
+        tr.gid = trGid;
       }
       tr.count++;
       if(score !== null){ tr.scored += score; tr.scoreN++; }

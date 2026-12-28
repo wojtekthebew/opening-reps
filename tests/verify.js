@@ -12,9 +12,21 @@ const SCRIPTS = ['repertoire.js', 'chess.js', 'storage.js', 'srs.js', 'repertoir
 const CODE_SCRIPTS = ['chess.js', 'storage.js', 'srs.js', 'repertoire_mgr.js', 'engine.js', 'drill.js', 'ui.js'];
 
 let passed = 0;
+const pendingTests = [];
 function test(name, fn) {
   try {
-    fn();
+    const out = fn();
+    if (out && typeof out.then === 'function') {
+      pendingTests.push(out.then(() => {
+        passed++;
+        console.log('  PASS:', name);
+      }).catch(err => {
+        console.error('  FAIL:', name);
+        console.error('   ', err && err.stack ? err.stack : err);
+        process.exitCode = 1;
+      }));
+      return;
+    }
     passed++;
     console.log('  PASS:', name);
   } catch (err) {
@@ -2258,6 +2270,509 @@ test('8 SRS audit fixes: spotOnly scoping, shaky guard, branch switch sync, part
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS audit check failed: ' + k));
 });
 
-console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
+test('Bug fixes #1 & #2: non-Core bumpNewToday isolation, S.newRot persistence/clamp, unplayed startLine & 3-day 5/day reload pacing', () => {
+  // Helper to run one session inside a fresh VM sharing serialized localStorage
+  let store = {};
+  const baseDay = new Date(2026, 11, 20, 12, 0, 0).getTime();
+
+  // 1. Non-Core bumpNewToday must not consume Core newToday or fake-complete dailyProgress
+  {
+    const env = createAppEnv({ now: baseDay });
+    const res = env.eval(`(() => {
+      ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+      localStorage.removeItem(pKey('newDay'));
+      const trapL = ALL.find(l => isActiveLine(l) && tierOf(l) === 'trap');
+      const extraL = ALL.find(l => isActiveLine(l) && (tierOf(l) === 'extra' || tierOf(l) === 'alt'));
+      const inactiveL = ALL.find(l => !isActiveLine(l) && tierOf(l) === 'core');
+      const sn0 = ensureDailySnap();
+      const dp0 = dailyProgress();
+      if (trapL) bumpNewToday(trapL.id);
+      if (extraL) bumpNewToday(extraL.id);
+      if (inactiveL) bumpNewToday(inactiveL.id);
+      const newAfterNonCore = getNewToday();
+      const newIdsAfter = (DAILY_STAT.snap && DAILY_STAT.snap.newIds || []).length;
+      const dp1 = dailyProgress();
+      // Core line MUST increment normally
+      const coreL = ALL.find(isQueueLine);
+      bumpNewToday(coreL.id);
+      return {
+        hasSamples: !!(trapL && extraL && inactiveL && coreL),
+        newAfterNonCore,
+        newIdsAfter,
+        dpUnchanged: dp1.done === dp0.done && dp1.left === dp0.left,
+        coreBumped: getNewToday() === 1 && DAILY_STAT.snap.newIds.includes(coreL.id)
+      };
+    })()`);
+    assert.strictEqual(res.hasSamples, true);
+    assert.strictEqual(res.newAfterNonCore, 0, 'Trap/Sideline/Inactive must not increment newToday');
+    assert.strictEqual(res.newIdsAfter, 0, 'Trap/Sideline/Inactive must not enter snap.newIds');
+    assert.strictEqual(res.dpUnchanged, true, 'Non-Core bumpNewToday must not fake-complete dailyProgress');
+    assert.strictEqual(res.coreBumped, true, 'Core bumpNewToday must still increment newToday & snap.newIds');
+  }
+
+  // 2. Malformed pr.newRot hydration & clamping
+  {
+    const badPrefs = JSON.stringify({
+      activeGids: ['sc', 'dr', 'si', 'qg'],
+      focusGids: ['sc', 'dr'],
+      newRot: { lastSide: 'z', focusStreak: { w: 99, b: -5 }, recentNewGids: ['sc', '', 42, 'sc', 'dr'], lastLineId: 123 },
+      v32: 1
+    });
+    const env = createAppEnv({ now: baseDay, storage: { 'reps.profiles.v1': JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', icon: '♞', preset: 'nara' }] }), 'reps.p.nara.prefs': badPrefs } });
+    const nr = env.eval('S.newRot');
+    assert.strictEqual(nr.lastSide, '');
+    assert.strictEqual(nr.focusStreak.w, 2);
+    assert.strictEqual(nr.focusStreak.b, 0);
+    assert.deepStrictEqual(Array.from(nr.recentNewGids), ['sc', 'dr']);
+    assert.strictEqual(nr.lastLineId, '');
+  }
+
+  // 3. Multi-session 5/day reload simulation: S.newRot persists, unplayed startLine does not burn focusStreak, non-focused W & B are never starved
+  const seenGids = [];
+  const seenSides = [];
+  let skipChecked = false;
+  let unplayedReloadOk = true;
+  for (let day = 0; day < 3; day++) {
+    const dayNow = baseDay + day * 86400000;
+    const env = createAppEnv({ now: dayNow, storage: store });
+    const r = env.eval(`(() => {
+      if (${day} === 0) {
+        S.activeGids = ['sc', 'qg', 'dr', 'si'];
+        S.focusGids = ['sc', 'dr'];
+        S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
+        savePrefs();
+      }
+      S.tab = 0; S.sel = 'random'; S.mode = 'drill'; S.struct = 'all'; S.subtreeFilter = null;
+      // Unplayed startLine(true) reload must NOT mutate S.newRot or burn focusStreak
+      const beforeRot = JSON.stringify(S.newRot);
+      startLine(true);
+      const afterBootRot = JSON.stringify(S.newRot);
+      const startLinePure = beforeRot === afterBootRot;
+
+      let skipRotated = true;
+      if (${day} === 0) {
+        const prevIntro = S.line;
+        const rotPreSkip = JSON.stringify(S.newRot);
+        advanceNextLine(); // explicit skip of unplayed intro line in random mode
+        skipRotated = S.newRot.lastLineId === prevIntro.id && JSON.stringify(S.newRot) !== rotPreSkip;
+        // Reset back for clean 3-day 5/day count
+        S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
+        savePrefs();
+      }
+
+      const dayGids = [], daySides = [];
+      for (let i = 0; i < 5; i++) {
+        startLine(true);
+        const l = S.line;
+        dayGids.push(l.gid);
+        daySides.push(l.side);
+        // Complete the intro run
+        S.ply = l.moves.length;
+        S.done = false; S.graded = false;
+        finish();
+        // Push due date forward so next draw is another new line
+        ST[l.id].state = 'review';
+        ST[l.id].ivl = 30;
+        ST[l.id].S = 30;
+        ST[l.id].due = Date.now() + 30 * DAY;
+        save();
+      }
+      if (typeof window.__flushStorageNow === 'function') window.__flushStorageNow();
+      flushDirtyStorageNow();
+      const dump = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        dump[k] = localStorage.getItem(k);
+      }
+      return { startLinePure, skipRotated, dayGids, daySides, rotAfter: S.newRot, dump };
+    })()`);
+    if (!r.startLinePure) unplayedReloadOk = false;
+    if (day === 0) skipChecked = r.skipRotated;
+    seenGids.push(...r.dayGids);
+    seenSides.push(...r.daySides);
+    store = r.dump;
+  }
+  assert.strictEqual(unplayedReloadOk, true, 'Unplayed startLine(true) reload must not mutate S.newRot or burn focusStreak');
+  assert.strictEqual(skipChecked, true, 'advanceNextLine() skipping an unplayed intro line must advance S.newRot');
+  assert.strictEqual(seenGids.length, 15);
+  assert(seenGids.includes('qg'), 'Non-focused White opening (qg) must not be starved over 3x5/day reloads: ' + seenGids.join(','));
+  assert(seenGids.includes('si'), 'Non-focused Black opening (si) must not be starved over 3x5/day reloads: ' + seenGids.join(','));
+  assert(seenGids.includes('sc') && seenGids.includes('dr'), 'Focused openings (sc, dr) must remain prioritized: ' + seenGids.join(','));
+  const wCnt = seenSides.filter(s => s === 'w').length;
+  const bCnt = seenSides.filter(s => s === 'b').length;
+  assert(Math.abs(wCnt - bCnt) <= 1, `50/50 W/B balance broken across reloads: w=${wCnt}, b=${bCnt}`);
+  const savedPrefs = JSON.parse(store['reps.p.nara.prefs']);
+  assert(savedPrefs.newRot && savedPrefs.newRot.recentNewGids.length >= 4, 'S.newRot must be persisted in pKey(prefs)');
+});
+
+test('Bug fixes #3, #4, #5: tabLines struct/off isolation, effectiveNewCap stability, dueRelearnRevIds & DST-safe study-day keys', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; PROFILE_TIERS = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.tab = 0; S.subtreeFilter = null; S.maxRevDay = 0;
+
+    // #3a: tabLines respects S.struct on Due Now even when no lines are currently due
+    const qLines = ALL.filter(isQueueLine);
+    qLines.forEach(l => {
+      ST[l.id] = { reps: 3, ivl: 10, ease: 2.5, due: now + 10*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: now - 2*DAY };
+    });
+    const sampleStruct = qLines.find(l => l.p && l.p.st).p.st;
+    S.struct = sampleStruct;
+    const dueTabStructLines = tabLines(0);
+    const allMatchStruct = dueTabStructLines.length > 0 && dueTabStructLines.every(l => l.p && l.p.st === sampleStruct);
+
+    // #3b: tabLines never leaks tier === 'off' on empty filter/subtree fallbacks
+    const scIdx = tabIndexForGid('sc');
+    const scLines = TABS[scIdx].lines;
+    scLines.forEach((l, i) => { if (i < 5) PROFILE_TIERS[l.id] = 'off'; });
+    S.filt = 'trap'; S.struct = 'all';
+    S.subtreeFilter = { path: ['h4'], label: 'h4', side: 'w' }; // empty match on sc
+    const fallbackSc = tabLines(scIdx);
+    const scNoOff = fallbackSc.length > 0 && fallbackSc.every(l => tierOf(l) !== 'off');
+    S.subtreeFilter = null;
+    // Empty Due Now when all Core turned off in active group falls back to non-off
+    const retryFallback = retryScopeLines(0);
+    const retryNoOff = retryFallback.every(l => tierOf(l) !== 'off');
+    PROFILE_TIERS = {}; S.filt = 'core';
+
+    // #4a: effectiveNewCap stability: completing 25/35 due reviews must NOT jump 0 -> 5
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    const thirtyFive = ALL.filter(isQueueLine).slice(0, 35);
+    thirtyFive.forEach(l => {
+      ST[l.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    });
+    ensureDailySnap();
+    const capBefore = effectiveNewCap();
+    const localCapBefore = tabLocalNewCap(0, now);
+    thirtyFive.slice(0, 25).forEach(l => gradeAnki(l, 'good', { now }));
+    refreshDailySnap();
+    const capAfter25 = effectiveNewCap();
+    const localCapAfter25 = tabLocalNewCap(0, now);
+    const snapAllowAfter25 = DAILY_STAT.snap.newAllow;
+
+    // #4b: refreshDailySnap dueRelearnRevIds prevents Max Reviews cap inflation
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.maxRevDay = 15;
+    const twenty = ALL.filter(isQueueLine).slice(0, 20);
+    twenty.forEach(l => {
+      ST[l.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    });
+    const snInit = ensureDailySnap();
+    const initRevCnt = snInit.revIds.length;
+    const failedId = snInit.revIds[0];
+    const failedLine = ALL.find(l => l.id === failedId);
+    gradeAnki(failedLine, 'again', { now });
+    // Fast-forward relearn timer so it is due again (due <= now)
+    ST[failedId].due = now - 1000;
+    refreshDailySnap();
+    const afterRevIdsLen = DAILY_STAT.snap.revIds.length;
+    const afterRolledRev = DAILY_STAT.snap.rolledRev;
+    const failedInRevIds = DAILY_STAT.snap.revIds.includes(failedId);
+
+    return {
+      allMatchStruct, scNoOff, retryNoOff,
+      capBefore, localCapBefore, capAfter25, localCapAfter25, snapAllowAfter25,
+      initRevCnt, afterRevIdsLen, afterRolledRev, failedInRevIds
+    };
+  })()`);
+  assert.strictEqual(res.allMatchStruct, true, 'tabLines on Due Now must respect S.struct');
+  assert.strictEqual(res.scNoOff, true, 'tabLines empty subtree fallback must never leak tier=off');
+  assert.strictEqual(res.retryNoOff, true, 'retryScopeLines fallback must never leak tier=off');
+  assert.strictEqual(res.capBefore, 0);
+  assert.strictEqual(res.localCapBefore, 0);
+  assert.strictEqual(res.capAfter25, 0, 'Completing 25/35 due reviews must not un-throttle effectiveNewCap');
+  assert.strictEqual(res.localCapAfter25, 0, 'tabLocalNewCap on Due Now must delegate to effectiveNewCap');
+  assert.strictEqual(res.snapAllowAfter25, 0, 'refreshDailySnap newAllow must stay 0');
+  assert.strictEqual(res.initRevCnt, 15);
+  assert.strictEqual(res.afterRevIdsLen, 15, 'dueRelearnRevIds must keep Max Reviews cap from inflating');
+  assert.strictEqual(res.afterRolledRev, 5, 'Must keep 5 rolled reviews instead of pulling a 16th review');
+  assert.strictEqual(res.failedInRevIds, true);
+
+  // #5: DST-safe localDayKey / prevStudyDayKey under TZ=America/New_York
+  const dstScript = `
+    const fs = require('fs'), vm = require('vm');
+    const ctx = { console, Math, Date, JSON, Object, Array, Map, Set, Number, String, Boolean, RegExp, localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 }, window: {}, addEventListener() {}, removeEventListener() {}, setTimeout() { return 0; }, clearTimeout() {}, document: { getElementById: () => null, addEventListener() {} }, location: { protocol: 'https:', hostname: 'localhost' }, navigator: {}, DATA: [], ALL: [], S: {} };
+    ctx.window = ctx; ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync('assets/www/chess.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('assets/www/storage.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('assets/www/srs.js', 'utf8'), ctx);
+    const out = vm.runInContext(\`(() => {
+      // Spring forward: 2026-03-08 (23-hour day in America/New_York)
+      const sfBefore4 = new Date(2026, 2, 8, 3, 30, 0);
+      const sfAfter4 = new Date(2026, 2, 8, 4, 30, 0);
+      const sfNext430 = new Date(2026, 2, 9, 4, 30, 0);
+      // Fall back: 2026-11-01 (25-hour day in America/New_York)
+      const fbAfter4 = new Date(2026, 10, 1, 4, 30, 0);
+      const fbNext430 = new Date(2026, 10, 2, 4, 30, 0);
+      DAILY_STAT = { day: '', streak: 5, lastGoalDay: '2026-03-08', bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+      const sfStreak = activeStreak(sfNext430.getTime());
+      DAILY_STAT.lastGoalDay = '2026-11-01';
+      const fbStreak = activeStreak(fbNext430.getTime());
+      return {
+        sfBefore4: localDayKey(sfBefore4),
+        sfAfter4: localDayKey(sfAfter4),
+        sfPrev: prevStudyDayKey(sfNext430.getTime()),
+        fbAfter4: localDayKey(fbAfter4),
+        fbPrev: prevStudyDayKey(fbNext430.getTime()),
+        sfStreak, fbStreak
+      };
+    })()\`, ctx);
+    console.log(JSON.stringify(out));
+  `;
+  const dstOut = JSON.parse(execFileSync('node', ['-e', dstScript], { cwd: ROOT, env: { ...process.env, TZ: 'America/New_York' }, encoding: 'utf8' }));
+  assert.strictEqual(dstOut.sfBefore4, '2026-03-07', '03:30 on spring-forward belongs to previous study day');
+  assert.strictEqual(dstOut.sfAfter4, '2026-03-08', '04:30 on spring-forward belongs to Mar 8 study day');
+  assert.strictEqual(dstOut.sfPrev, '2026-03-08', 'prevStudyDayKey on Mar 9 04:30 must be Mar 8 across 23h DST day');
+  assert.strictEqual(dstOut.fbAfter4, '2026-11-01', '04:30 on fall-back belongs to Nov 1 study day');
+  assert.strictEqual(dstOut.fbPrev, '2026-11-01', 'prevStudyDayKey on Nov 2 04:30 must be Nov 1 across 25h DST day');
+  assert.strictEqual(dstOut.sfStreak, 5, 'activeStreak must stay intact across spring-forward');
+  assert.strictEqual(dstOut.fbStreak, 5, 'activeStreak must stay intact across fall-back');
+});
+
+test('Bug fixes #6 & #7 (+ Phase A extras): chess.js mate/rook/promo, canonicalSubtreePrefix, passSubtree, transposition returnSan/tr.gid, raw scan preservation, applySavePayload per-id merge', async () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // #6a: moveToSAN emits # on checkmate (Fool's mate)
+    let pMate = startPos();
+    ['f3', 'e5', 'g4'].forEach(s => { pMate = makeMove(pMate, parseSAN(pMate, s)); });
+    const qh4 = parseSAN(pMate, 'Qh4');
+    const mateSan = moveToSAN(pMate, qh4);
+
+    // #6b: castleMove rejects missing rook on e+3 / e-4
+    const noKRook = parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1');
+    const noQRook = parseFEN('r3k2r/8/8/8/8/8/8/4K2R w KQkq - 0 1');
+    const kBlocked = castleMove(noKRook, 'K') === null && castleMove(noKRook, 'Q') !== null;
+    const qBlocked = castleMove(noQRook, 'Q') === null && castleMove(noQRook, 'K') !== null;
+
+    // #6c: parseSAN accepts lowercase promo e8=q and rejects non-back-rank/non-pawn promo
+    const pPromo = parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1');
+    const lowPromo = parseSAN(pPromo, 'e8=q');
+    const badPawnPromo = parseSAN(startPos(), 'e4=q');
+    const badPiecePromo = parseSAN(startPos(), 'Nf3=Q');
+
+    // #7a: passSubtree ignores [+#!?] and canonicalSubtreePrefix resolves transposed/over-disambiguated prefix via pk
+    const potterLine = ALL.find(l => l.id === 'sc_potter_bb4');
+    S.subtreeFilter = { path: ['e4', 'e5', 'Nf3', 'Nc6', 'd4', 'exd4', 'Nxd4', 'Bc5', 'Nb3', 'Bb4'], label: 'sub', side: 'w' };
+    const passIgnoresCheck = passSubtree(potterLine); // potterLine has Bb4+
+    S.subtreeFilter = null;
+    const pkAt8 = potterLine.keys[8];
+    const resolvedFromTrans = canonicalSubtreePrefix(['d4', 'e5', 'e4', 'exd4', 'Nf3', 'Nc6', 'Nxd4', 'Bc5'], null, pkAt8, undefined, 'sc', 'w');
+    const resolvedOverDis = canonicalSubtreePrefix(['e4', 'e5', 'Ng1f3', 'Nc6'], null, potterLine.keys[4], undefined, 'sc', 'w');
+
+    // #7b: Move-Order Transposition returnSan uses Core book move instead of OTB blunder (incl. end-of-game) + updates tr.gid
+    const now = Date.now();
+    const trBlunder = {
+      id: 'tr_blunder', ts: now, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','h4','Be6'],
+      clk: null
+    };
+    // Compare against the exact core book move at ply 18 in sc_potter_qf6_oo
+    const trBook = ALL.find(l => l.id === 'sc_potter_qf6_oo');
+    const scanTr = analyzeGames([trBlunder], 'nara', { speeds: ['rapid'], ratedOnly: false });
+    const trEnt = [...scanTr.transpositions.values()][0];
+    const trBookReturn = trEnt && trEnt.returnSan === trBook.sans[18] && trEnt.returnSan !== 'h4';
+
+    // End-of-game transposition (game stops at trPly)
+    const trEnd = {
+      id: 'tr_end', ts: now, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0.5, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O'],
+      clk: null
+    };
+    const scanTrEnd = analyzeGames([trEnd], 'nara', { speeds: ['rapid'], ratedOnly: false });
+    const trEndEnt = [...scanTrEnd.transpositions.values()][0];
+    const trEndReturnOk = !!(trEndEnt && trEndEnt.returnSan === trBook.sans[18]);
+
+    // findMatchingHorizonLine leafMap skips lines longer than maxPly
+    const longCore = ALL.find(l => l.side === 'w' && isActiveLine(l) && tierOf(l) === 'core' && l.moves.length >= 10);
+    const leafMap = new Map([[longCore.keys[4], [longCore]]]);
+    const horizonSkippedLong = findMatchingHorizonLine('w', longCore.keys, 4, leafMap) === null;
+
+    // #7c: GAME_SCAN.source === 'raw' survives finish() refreshLiveScan() AND refreshGameScanAfterChange() with non-empty GAME_CACHE
+    const cachedGame = { id: 'c_only', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null };
+    mergeGamesIntoCache([cachedGame], 'nara_c');
+    const rawPgn = '[Event "Rated Blitz game"]\\n[White "nara_r"]\\n[Black "opp"]\\n[Result "0-1"]\\n[TimeControl "300+0"]\\n\\n1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 5. Be3 Bb6 0-1';
+    $('gmText').value = rawPgn;
+    $('gmUser').value = 'nara_r';
+    ST = {};
+    ST[potterLine.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    GAME_SCAN = analyzeGames(rawPgn, 'nara_r', { speeds: ['blitz','rapid','classical'], ratedOnly: false });
+    const srcRawInit = GAME_SCAN.source === 'raw';
+    const srcCacheCheck = analyzeGames([cachedGame], 'nara_c', { speeds: ['blitz'], ratedOnly: false }).source === 'cache';
+    S.mode = 'drill'; S.line = potterLine; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.autoTo = 0; S.plyMissed = new Set(); S.plyHinted = new Set(); S.ply = potterLine.moves.length;
+    finish();
+    const rawKeptAfterFinish = GAME_SCAN && GAME_SCAN.source === 'raw' && GAME_SCAN.lapses.size === 1;
+    refreshGameScanAfterChange();
+    const rawKeptAfterRefresh = GAME_SCAN && GAME_SCAN.source === 'raw' && GAME_SCAN.lapses.size === 1;
+    clearGameCache();
+    $('gmText').value = '';
+
+    return {
+      mateSan, kBlocked, qBlocked,
+      lowPromoOk: !!(lowPromo && lowPromo.promo === 'Q'),
+      badPawnPromoNull: badPawnPromo === null,
+      badPiecePromoNull: badPiecePromo === null,
+      passIgnoresCheck,
+      resolvedFromTrans: Array.from(resolvedFromTrans),
+      resolvedOverDis: Array.from(resolvedOverDis),
+      trBookReturn, trEndReturnOk, horizonSkippedLong,
+      srcRawInit, srcCacheCheck, rawKeptAfterFinish, rawKeptAfterRefresh
+    };
+  })()`);
+  assert.strictEqual(res.mateSan, 'Qh4#', 'moveToSAN must emit # on checkmate');
+  assert.strictEqual(res.kBlocked, true, 'castleMove must reject missing kingside rook');
+  assert.strictEqual(res.qBlocked, true, 'castleMove must reject missing queenside rook');
+  assert.strictEqual(res.lowPromoOk, true, 'parseSAN must accept lowercase promo e8=q and normalize to Q');
+  assert.strictEqual(res.badPawnPromoNull, true, 'parseSAN must reject non-back-rank pawn promo');
+  assert.strictEqual(res.badPiecePromoNull, true, 'parseSAN must reject piece promo suffix');
+  assert.strictEqual(res.passIgnoresCheck, true, 'passSubtree must ignore [+#!?]');
+  assert.strictEqual(res.resolvedFromTrans.length, 8, 'canonicalSubtreePrefix must resolve transposed prefix via pk');
+  assert.strictEqual(res.resolvedFromTrans[0], 'e4');
+  assert.strictEqual(res.resolvedOverDis.length, 4, 'canonicalSubtreePrefix must resolve over-disambiguated SAN via pk');
+  assert.strictEqual(res.trBookReturn, true, 'Transposition returnSan must show Core book move instead of OTB blunder');
+  assert.strictEqual(res.trEndReturnOk, true, 'End-of-game transposition must still populate Core returnSan');
+  assert.strictEqual(res.horizonSkippedLong, true, 'findMatchingHorizonLine must skip lines longer than maxPly');
+  assert.strictEqual(res.srcRawInit, true);
+  assert.strictEqual(res.srcCacheCheck, true);
+  assert.strictEqual(res.rawKeptAfterFinish, true, 'GAME_SCAN.source=raw must survive finish() refreshLiveScan()');
+  assert.strictEqual(res.rawKeptAfterRefresh, true, 'GAME_SCAN.source=raw must survive refreshGameScanAfterChange() with cached games');
+
+  // Extra #17.2: applySavePayload merge mode merges PATCHES.updated[id] per-id
+  const envMerge = createAppEnv({ confirm: () => true });
+  const mergeRes = await envMerge.eval(`(async () => {
+    const id = 'sc_potter_bb4';
+    PATCHES = { added: [], updated: { [id]: { n: 'Local Name' } }, removed: [], groups: [] };
+    ST = { [id]: { reps: 1, ivl: 1, S: 1, D: 5, due: Date.now() + DAY, state: 'review', seen: 1, modTs: 100 } };
+    const payload = JSON.stringify({
+      v: 4, ts: Date.now(), st: {},
+      patches: { added: [], updated: { [id]: { i: 'Backup Recap' } }, removed: [], groups: [] }
+    });
+    await applySavePayload(payload);
+    return PATCHES.updated[id] || {};
+  })()`);
+  assert.strictEqual(mergeRes.n, 'Local Name', 'applySavePayload merge must preserve local PATCHES.updated[id] fields');
+  assert.strictEqual(mergeRes.i, 'Backup Recap', 'applySavePayload merge must merge incoming PATCHES.updated[id] fields');
+});
+
+test('Bug fixes #8, #9, #10 (+ Phase A extras): Sandbox hint accounting, openLineInLearn pin, dirty guards, rebuildRepertoire rebind, altLine ID check, mergePosM, panel pause & autoNext guard', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = {}; S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly = new Set();
+
+    // #8: Mid-drill enterSandbox records hint reveal & play() refuses POS_M / POS_ERR credit
+    const q1 = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 5);
+    ST[q1.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    S.mode = 'drill'; S.line = q1; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.spotDrill = false; S.ungradedReplay = false;
+    S.autoTo = 0; S.ply = 0; S.pos = startPos(); S.hint = 0; S.usedHint = false; S.plyMissed = new Set(); S.plyHinted = new Set(); S.plyFailCnt = {}; S.plyHintLevel = {};
+    if (q1.side === 'b') { S.pos = makeMove(S.pos, q1.moves[0]); S.ply = 1; }
+    const peekPly = S.ply;
+    const pkPeek = q1.keys[peekPly];
+    POS_ERR[pkPeek] = { streak: 1, lastOk: now - DAY, moves: { a3: { cnt: 1, last: now - DAY, first: now - DAY } } };
+    enterSandbox(false);
+    const sbRecordedHint = S.usedHint === true && S.plyHinted.has(peekPly) && S.plyHintLevel[peekPly] === 2;
+    exitSandbox(true);
+    S.hint = 0; // simulate hint display reset before playing
+    play(q1.moves[peekPly], true);
+    const refusedPosM = !POS_M[pkPeek];
+    const refusedPosErr = POS_ERR[pkPeek].streak === 1;
+
+    // #9: openLineInLearn preserves S.sel==='random' (_learnPinnedSel) and clears incompatible subtreeFilter without mutating S.filt
+    S.filt = 'core'; S.struct = 'all'; S.sel = 'random'; S._learnPinnedSel = false;
+    S.subtreeFilter = { path: ['c4'], label: 'c4', side: 'w' };
+    const scTarget = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core');
+    openLineInLearn(scTarget, 2);
+    const subCleared = S.subtreeFilter === null;
+    const filtPreserved = S.filt === 'core';
+    const pinnedInLearn = S._learnPinnedSel === true && S.sel === scTarget.id;
+    // Simulate #fcDrillBtn click
+    S.done = true; S.lastFinish = { mode: 'learn', line: scTarget, elapsedSec: 5, totalUser: 4 };
+    render();
+    const fcBtn = $('fcDrillBtn');
+    const hadFcBtn = !!fcBtn;
+    if (fcBtn && fcBtn.onclick) fcBtn.onclick();
+    const fcRestoredRandom = S.mode === 'drill' && S.sel === 'random' && S._learnPinnedSel === false && S.line.id === scTarget.id;
+    // Also test fcFixWeakBtn sets spotAvail=1 & spotScopeLabel='Weak Move'
+    S.spotScopeLabel = 'Live Mistakes'; S.spotAvail = 99;
+    S.done = true; S.lastFinish = { mode: 'drill', line: scTarget, before: { state: 'review', ivl: 5, S: 5, D: 5 }, res: { state: 'learning', ivl: 10/1440, S: 1, D: 6, leech: 1, lapses: 4 }, q: 'again', elapsedSec: 8, cleanCnt: 2, totalUser: 4, highlights: [], newAuto: 0, overridden: null, firstSlipPly: 0 };
+    render();
+    const fwBtn = $('fcFixWeakBtn');
+    if (fwBtn && fwBtn.onclick) fwBtn.onclick();
+    const fwScopeOk = S.spotDrill === true && S.spotAvail === 1 && S.spotScopeLabel === 'Weak Move';
+    toggleSpotDrill(false);
+
+    // #10a: toggleSpotDrill(true) & exploreGap dirty-drill guards
+    const dirtyL = ALL.filter(isQueueLine)[3];
+    ST[dirtyL.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    const spotTarget = ALL.filter(isQueueLine)[4];
+    POS_ERR[spotTarget.keys[0]] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 2, last: now, first: now } } };
+    S.mode = 'drill'; S.line = dirtyL; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.spotDrill = false; S.ungradedReplay = false;
+    S.ply = 2; S.mistakes = 1; S.usedHint = false; S.plyMissed = new Set([0]); S.plyHinted = new Set(); S.plyFailCnt = { 0: 1 }; S.plyHintLevel = {};
+    const repsBeforeSpot = ST[dirtyL.id].lapses;
+    toggleSpotDrill(true, 'all');
+    const spotPenalizedDirty = ST[dirtyL.id].lapses > repsBeforeSpot;
+    toggleSpotDrill(false);
+
+    const dirtyL2 = ALL.filter(isQueueLine)[5];
+    ST[dirtyL2.id] = { reps: 3, ivl: 5, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 6*DAY };
+    S.mode = 'drill'; S.line = dirtyL2; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.spotDrill = false; S.ungradedReplay = false;
+    S.ply = 2; S.mistakes = 1; S.usedHint = false; S.plyMissed = new Set([0]); S.plyHinted = new Set(); S.plyFailCnt = { 0: 1 }; S.plyHintLevel = {};
+    S.lastFinish = { mode: 'drill', line: dirtyL2 };
+    exploreGap(['e4', 'e5', 'Nf3', 'Nc6'], 'w', 'sc');
+    const explorePenalizedDirty = ST[dirtyL2.id].lapses > 0 && S.lastFinish === null && S.sandbox === true;
+    exitSandbox(true);
+
+    // #10b: rebuildRepertoire re-binds S.line & S.spotCur.line; altLine compares IDs (not object ref)
+    const oldLineRef = ALL.find(l => l.id === 'sc_potter_bb4');
+    S.line = oldLineRef;
+    S.spotCur = { line: oldLineRef, ply: 0, key: oldLineRef.keys[0], weight: 1 };
+    rebuildRepertoire();
+    const freshLineRef = ALL.find(l => l.id === 'sc_potter_bb4');
+    const reboundOk = S.line === freshLineRef && S.line !== oldLineRef && S.spotCur.line === freshLineRef;
+    // If S.line is intentionally set to stale ref, altLine must NOT return the same line ID
+    S.line = oldLineRef; S.pos = startPos(); S.ply = 0;
+    const altSelf = altLine(oldLineRef.moves[0]);
+    const altIdGuardOk = !altSelf || altSelf.line.id !== oldLineRef.id;
+    S.line = freshLineRef;
+
+    // Extra #19.5: mergePosM must NOT carry prevS across a changed move (.mv)
+    const mvPk = 'merge_mv_pk_test';
+    POS_M[mvPk] = { ok: 4, S: 25, last: 1000, bad: 0, mv: '12-28' };
+    mergePosM({ [mvPk]: { ok: 4, S: 3.5, last: 2000, bad: 0, mv: '12-29' } });
+    const mergeMvNoBleed = POS_M[mvPk].S === 3.5 && POS_M[mvPk].mv === '12-29';
+    delete POS_M[mvPk];
+
+    // #10c: isDrillUiPaused & syncDrillPauseState prevent false Hesitation Nudge when panel/drawer is open
+    S.sandbox = false;
+    $('statsPanel').style.display = 'block';
+    const pausedStats = isDrillUiPaused();
+    S.lineT0 = now - 20000; S.linePausedMs = 0; S.lineHiddenAt = 0;
+    S.moveT0 = now - 20000; S.movePausedMs = 0; S.moveHiddenAt = 0;
+    syncDrillPauseState();
+    const statsHidAt = S.moveHiddenAt > 0 && S.lineHiddenAt > 0;
+    // exitSandbox while statsPanel is open must keep paused
+    S.sandbox = true;
+    exitSandbox(true);
+    const keptPausedOnExitSb = S.moveHiddenAt > 0;
+    $('statsPanel').style.display = 'none';
+    const unpausedClosed = !isDrillUiPaused();
+    syncDrillPauseState();
+    const clearedOnClose = S.moveHiddenAt === 0 && S.movePausedMs >= 0;
+
+    return {
+      sbRecordedHint, refusedPosM, refusedPosErr,
+      subCleared, filtPreserved, pinnedInLearn, hadFcBtn, fcRestoredRandom, fwScopeOk,
+      spotPenalizedDirty, explorePenalizedDirty,
+      reboundOk, altIdGuardOk, mergeMvNoBleed,
+      pausedStats, statsHidAt, keptPausedOnExitSb, unpausedClosed, clearedOnClose
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Bug fix check failed: ' + k));
+});
+
+Promise.all(pendingTests).then(() => {
+  console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
+});
 
 

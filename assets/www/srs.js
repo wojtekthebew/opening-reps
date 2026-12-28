@@ -891,10 +891,11 @@ function mergePosM(inc){
     const aFailedLatest = !!(aBad && aBad >= aLast);
     const cFailedLatest = !!(cBad && cBad >= cLast);
     if(aLast > cLast){
+      const moveChanged = !!(a.mv && c.mv && a.mv !== c.mv);
       c.ok = a.ok || 0;
       c.last = aLast;
       const aS = a.S || posStability(a);
-      c.S = aFailedLatest ? (a.S || 0.5) : ((c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
+      c.S = aFailedLatest ? (a.S || 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
       if(aFailedLatest) delete c.mv;
       else if(a.mv) c.mv = a.mv;
     } else if(aLast === cLast){
@@ -929,7 +930,19 @@ function migratePosKeysForLegalEp(){
 
 function queueDueReviews(now){ return ALL.filter(l=>isQueueLine(l)&&!isNew(l)&&isDue(l,now)); }
 function effectiveNewCap(){
-  const base=getDailyNewCap(), dueRev=queueDueReviews(Date.now()).length;
+  const now=Date.now(), base=getDailyNewCap();
+  const dueArr=queueDueReviews(now), dueIds=new Set(dueArr.map(l=>l.id));
+  let workedRev=0;
+  if(DAILY_STAT && DAILY_STAT.day===localDayKey(new Date(now)) && DAILY_STAT.snap && DAILY_STAT.snap.v===6){
+    const sn=DAILY_STAT.snap, newSet=new Set(sn.newIds||[]), byId=new Map(ALL.map(l=>[l.id,l])), seen=new Set();
+    (sn.ids||[]).forEach(id=>{
+      if(seen.has(id) || newSet.has(id) || dueIds.has(id)) return;
+      seen.add(id);
+      const l=byId.get(id);
+      if(l && isQueueLine(l) && !isNew(l)) workedRev++;
+    });
+  }
+  const dueRev=dueArr.length + workedRev;
   const auto = dueRev>30 ? 0 : (dueRev>15 ? Math.ceil(base/2) : base);
   return auto + getTodayNewBonus();
 }
@@ -1072,7 +1085,7 @@ function refreshDailySnap(){
     return l && isQueueLine(l);
   });
   const oldNewSet=new Set(oldNewIds);
-  const oldIds=(DAILY_STAT.snap.ids||[]).filter(id=>!oldNewSet.has(id));
+  const oldIds=[...new Set((DAILY_STAT.snap.ids||[]).filter(id=>!oldNewSet.has(id)))];
   const oldRevSet=new Set(DAILY_STAT.snap.revIds||[]);
   const doneIds=oldIds.filter(id=>{
     const l=byId.get(id); if(!l || !isQueueLine(l)) return false;
@@ -1093,12 +1106,13 @@ function refreshDailySnap(){
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
-  const remRevCap=hardMax===999 ? 999 : Math.max(0, hardMax - doneRevCount - pendingRevIds.length);
+  const dueRelearnRevIds=dueRelearn.filter(l=>oldRevSet.has(l.id)).map(l=>l.id);
+  const remRevCap=hardMax===999 ? 999 : Math.max(0, hardMax - doneRevCount - pendingRevIds.length - dueRelearnRevIds.length);
   const pickedRev=dueRev.filter(l=>!pendingRevIds.includes(l.id)).slice(0, remRevCap);
   const ws=learningWorkingSet(allDue, now, 6);
   const pickedLearn=dueLearn.filter(l=>ws.wsIds.has(l.id));
   const ids=[...new Set([...doneIds, ...pendingIds, ...dueRelearn.map(l=>l.id), ...pickedRev.map(l=>l.id), ...pickedLearn.map(l=>l.id)])];
-  const revIds=[...new Set([...doneIds.filter(id=>oldRevSet.has(id)), ...pendingRevIds, ...pickedRev.map(l=>l.id)])];
+  const revIds=[...new Set([...doneIds.filter(id=>oldRevSet.has(id)), ...pendingRevIds, ...dueRelearnRevIds, ...pickedRev.map(l=>l.id)])];
   const newIds=oldNewIds;
   const rolledRev=Math.max(0, dueRev.filter(l=>!pendingRevIds.includes(l.id)).length - pickedRev.length);
   const rolledLearn=Math.max(0, dueLearn.length - pickedLearn.length);
@@ -1139,10 +1153,10 @@ function noteLineTime(sec){
   DAILY_STAT.avgSec=Math.max(30, Math.min(120, Math.round((cur*0.8 + s*0.2)*10)/10));
 }
 function checkDailyGoal(){
-  const dk=localDayKey(), p=dailyProgress();
+  const now=Date.now(), dk=localDayKey(new Date(now)), p=dailyProgress(now);
   let newlyHit=false;
   if((p.left===0 || isBudgetHit()) && DAILY_STAT.lastGoalDay!==dk){
-    const yk=localDayKey(new Date(Date.now()-DAY));
+    const yk=(typeof prevStudyDayKey==='function') ? prevStudyDayKey(now) : localDayKey(new Date(now-DAY));
     DAILY_STAT.streak=(DAILY_STAT.lastGoalDay===yk)?((DAILY_STAT.streak||0)+1):1;
     DAILY_STAT.lastGoalDay=dk;
     newlyHit=true;
