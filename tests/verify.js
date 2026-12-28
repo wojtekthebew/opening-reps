@@ -4313,6 +4313,601 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 check failed: ' + k));
 });
 
+test('Milestone 4: computeStructureStats, computeOpeningHorizon, corrupt/prototype/XSS safety, zero ST/POS_M mutation & REPS_V4', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; GAME_SCAN = null;
+
+    // 1. computeStructureStats: non-array / empty / malformed items
+    const badInputsOk = computeStructureStats(null, now).length === 0 &&
+      computeStructureStats(undefined, NaN).length === 0 &&
+      computeStructureStats('bad', Infinity).length === 0 &&
+      computeStructureStats(42, now).length === 0 &&
+      computeStructureStats({}, now).length === 0 &&
+      computeStructureStats([null, undefined, 123, 'x', [], true], now).length === 0;
+
+    // 2. computeStructureStats: >=3 named, <3 & untagged & literal 'Other Plans' merged, omitted when 0, sorting, mastery, OTB horizons
+    const mkL = (id, st) => ({ id, p: st === undefined ? null : { st } });
+    // Alpha: 3 lines (2 mastered -> 67%), Beta: 3 lines (0 mastered -> 0%, tie-break after Alpha),
+    // Gamma: 4 lines (4 mastered -> 100%, sorts first),
+    // Tiny1 (2 lines), Tiny2 (1 line), untagged (1 line), literal 'Other Plans' (1 line) -> Other Plans total=5 (2 mastered -> 40%), sorts LAST despite largest count!
+    const synLines = [
+      mkL('g1', 'Gamma'), mkL('g2', 'Gamma'), mkL('g3', 'Gamma'), mkL('g4', 'Gamma'),
+      mkL('b1', 'Beta'), mkL('b2', 'Beta'), mkL('b3', 'Beta'),
+      mkL('a1', '  Alpha  '), mkL('a2', 'Alpha'), mkL('a3', 'Alpha'),
+      mkL('t1', 'Tiny1'), mkL('t2', 'Tiny1'),
+      mkL('t3', 'Tiny2'),
+      mkL('u1', undefined),
+      mkL('u2', '   '),
+      mkL('o1', 'Other Plans')
+    ];
+    const mastRec = { reps: 4, ivl: 7, S: 7, D: 5, due: now + 7*DAY, lastRev: now, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    ['g1','g2','g3','g4','a1','a2','t1','o1'].forEach(id => { ST[id] = { ...mastRec }; });
+    ST['b1'] = { reps: 1, ivl: 10/1440, S: 1.2, D: 5, due: now + 10*MIN, lastRev: now, lapses: 0, s: 1, state: 'learning', step: 0, seen: 1 }; // learning not mastered!
+
+    // Horizons Map:
+    // Gamma: scoreN=1 -> otbPct must remain null (<2)
+    // Alpha: two entries (1.5/2 + 0.5/1 = 2/3 -> 67%)
+    // Beta: corrupt scored > scoreN (5 / 2 clamped to 2 / 2 -> 100%)
+    // Tiny1 (folded): 1/2 + untagged '': 0/1 = 1/3 -> 33% on Other Plans
+    // Unrelated tag 'NoSuchTag': 2/2 -> MUST NOT pollute Other Plans!
+    // Corrupt entries: scoreN=0, -1, NaN, Infinity, true, '2'; scored=-1, NaN, true -> skipped!
+    GAME_SCAN = {
+      horizons: new Map([
+        ['h1', { struct: 'Gamma', scored: 1, scoreN: 1 }],
+        ['h2', { struct: 'Alpha', scored: 1.5, scoreN: 2 }],
+        ['h3', { struct: ' Alpha ', scored: 0.5, scoreN: 1 }],
+        ['h4', { struct: 'Beta', scored: 5, scoreN: 2 }],
+        ['h5', { struct: 'Tiny1', scored: 1, scoreN: 2 }],
+        ['h6', { struct: '', scored: 0, scoreN: 1 }],
+        ['h7', { struct: 'NoSuchTag', scored: 2, scoreN: 2 }],
+        ['hc1', { struct: 'Gamma', scored: 1, scoreN: 0 }],
+        ['hc2', { struct: 'Gamma', scored: 1, scoreN: -2 }],
+        ['hc3', { struct: 'Gamma', scored: 1, scoreN: NaN }],
+        ['hc4', { struct: 'Gamma', scored: 1, scoreN: Infinity }],
+        ['hc5', { struct: 'Gamma', scored: 1, scoreN: true }],
+        ['hc6', { struct: 'Gamma', scored: 1, scoreN: '3' }],
+        ['hc7', { struct: 'Gamma', scored: -1, scoreN: 3 }],
+        ['hc8', { struct: 'Gamma', scored: NaN, scoreN: 3 }],
+        ['hc9', { struct: 'Gamma', scored: true, scoreN: 3 }],
+        ['hc10', null]
+      ])
+    };
+    const stStats = computeStructureStats(synLines, now);
+    const structGroupingOk = stStats.length === 4 &&
+      stStats[0].tag === 'Gamma' && !stStats[0].isOther && stStats[0].total === 4 && stStats[0].mastered === 4 && stStats[0].pct === 100 && stStats[0].scoreN === 1 && stStats[0].otbPct === null &&
+      stStats[1].tag === 'Alpha' && !stStats[1].isOther && stStats[1].total === 3 && stStats[1].mastered === 2 && stStats[1].pct === 67 && stStats[1].scoreN === 3 && stStats[1].otbPct === 67 &&
+      stStats[2].tag === 'Beta' && !stStats[2].isOther && stStats[2].total === 3 && stStats[2].mastered === 0 && stStats[2].pct === 0 && stStats[2].scoreN === 2 && stStats[2].otbPct === 100 &&
+      stStats[3].tag === 'Other Plans' && stStats[3].isOther === true && stStats[3].total === 6 && stStats[3].mastered === 2 && stStats[3].pct === 33 && stStats[3].scoreN === 3 && stStats[3].otbPct === 33;
+
+    // Omit Other Plans when otherTotal === 0 + iterable Array horizons support + zero scored (-0 guard)
+    GAME_SCAN = { horizons: [{ struct: 'Gamma', scored: 0, scoreN: 2 }] };
+    const noOther = computeStructureStats([mkL('g1', 'Gamma'), mkL('g2', 'Gamma'), mkL('g3', 'Gamma')], now);
+    const omitOtherOk = noOther.length === 1 && noOther[0].tag === 'Gamma' && noOther[0].otbPct === 0 && !Object.is(noOther[0].otbPct, -0);
+
+    // Prototype-key safety in computeStructureStats
+    GAME_SCAN = { horizons: new Map([['p1', { struct: '__proto__', scored: 2, scoreN: 2 }]]) };
+    const protoLines = [
+      mkL('__proto__', '__proto__'), mkL('constructor', '__proto__'), mkL('toString', '__proto__'),
+      mkL('hasOwnProperty', 'constructor'), mkL('valueOf', 'toString')
+    ];
+    const protoRes = computeStructureStats(protoLines, now);
+    const protoStructOk = protoRes.length === 2 &&
+      protoRes[0].tag === '__proto__' && protoRes[0].total === 3 && protoRes[0].otbPct === 100 &&
+      protoRes[1].tag === 'Other Plans' && protoRes[1].total === 2 && !({}).polluted;
+
+    // Real nara Core lines: every named bucket exists in Mix all (isQueueLine), King Hunt (trap-only) absent
+    GAME_SCAN = null;
+    const naraCore = ALL.filter(isQueueLine);
+    const naraStructs = computeStructureStats(naraCore, now);
+    const mixAllTagSet = new Set(naraCore.map(l => l.p && l.p.st).filter(Boolean));
+    const realNaraStructOk = naraStructs.length > 5 &&
+      naraStructs[naraStructs.length - 1].isOther === true &&
+      naraStructs.filter(r => !r.isOther).every(r => r.total >= 3 && mixAllTagSet.has(r.tag)) &&
+      !naraStructs.some(r => r.tag === 'King Hunt');
+
+    // 3. computeOpeningHorizon: malformed / null group inputs
+    const hzNull = computeOpeningHorizon(null, NaN);
+    const hzBadOk = hzNull.segments.length === 12 &&
+      hzNull.segments.every((s, idx) => s.m === idx + 1 && s.cls === 'empty' && s.pct === null && s.total === 0 && !s.hasErr) &&
+      hzNull.safeTo === 0 && hzNull.avgExitMove === null &&
+      computeOpeningHorizon('bad', now).safeTo === 0 &&
+      computeOpeningHorizon({ id: 'x', side: 'w', ok: 'notArr' }, now).segments.length === 12;
+
+    // 4. computeOpeningHorizon: White & Black ply indexing, dedup, tier filtering, thresholds (green/amber/slate/dark/empty), POS_ERR red dot + safeTo truncation, fixed POS_ERR allowed, avgExitMove
+    POS_M = {}; POS_ERR = { _migrated: 1 }; GAME_SCAN = null;
+    const mkMv = (from, to) => ({ from, to });
+    const autoPm = (mv) => ({ ok: 5, last: now - 1000, bad: 0, S: 30, mv: moveKeyOf(mv) });
+    const pracPm = (mv) => ({ ok: 1, last: now - 1000, bad: 0, S: 1, mv: moveKeyOf(mv) });
+
+    // Build 5 White Core lines + 1 Trap line (must be ignored) up to m5 (ply 8; m6..m12 empty):
+    // m1 (ply 0): shared pk 'w_m1' -> 1/1 auto (100% -> green)
+    // m2 (ply 2): 5 distinct pks -> 4/5 auto (80% -> green), AND fixed POS_ERR on one pk (must NOT block safeTo!)
+    // m3 (ply 4): 5 distinct pks -> 5/5 auto (100% -> green), BUT unresolved fresh POS_ERR -> hasErr=true, truncates safeTo at 2!
+    // m4 (ply 6): 5 distinct pks -> 2/5 auto (40% -> amber)
+    // m5 (ply 8): 5 distinct pks -> 1/5 auto (20%) + 1 practiced -> slate
+    // m6 (ply 10): 1 distinct pk -> unseen -> dark
+    // m7..m12: empty
+    const wLines = [];
+    for(let i = 0; i < 5; i++){
+      const keys = ['w_m1', 'o1', 'w_m2_' + i, 'o2', 'w_m3_' + i, 'o3', 'w_m4_' + i, 'o4', 'w_m5_' + i, 'o5'];
+      const moves = [mkMv(52,36), mkMv(12,28), mkMv(62,45), mkMv(1,18), mkMv(51,35), mkMv(28,35), mkMv(45,35), mkMv(5,26), mkMv(35,41), mkMv(26,17)];
+      if(i === 0){ keys.push('w_m6_0'); moves.push(mkMv(57,42)); }
+      wLines.push({ id: 'hw_' + i, t: 'core', side: 'w', keys, moves });
+    }
+    // Non-core trap line with unseen move at m1: must be ignored so m1 stays 1/1 auto!
+    wLines.push({ id: 'hw_trap', t: 'trap', side: 'w', keys: ['w_trap_m1'], moves: [mkMv(50,34)] });
+    // Malformed lines: must be ignored
+    wLines.push(null, { id: 'hw_bad', t: 'core', keys: [123, ''], moves: [null, {}] });
+
+    POS_M['w_m1'] = autoPm(mkMv(52, 36));
+    for(let i = 0; i < 4; i++) POS_M['w_m2_' + i] = autoPm(mkMv(62, 45));
+    for(let i = 0; i < 5; i++) POS_M['w_m3_' + i] = autoPm(mkMv(51, 35));
+    for(let i = 0; i < 2; i++) POS_M['w_m4_' + i] = autoPm(mkMv(45, 35));
+    POS_M['w_m5_0'] = pracPm(mkMv(35, 41));
+    // Fixed POS_ERR on m2 -> hasErr stays false!
+    POS_ERR['w_m2_0'] = { streak: 3, lastOk: now - 1000, moves: { Nc3: { cnt: 1, last: now - 2*DAY, first: now - 3*DAY } } };
+    // Unresolved fresh POS_ERR on m3 -> hasErr true, truncates safeTo to 2!
+    POS_ERR['w_m3_0'] = { streak: 0, lastOk: 0, moves: { c3: { cnt: 1, last: now - 1000, first: now - 2000 } } };
+    GAME_SCAN = { gidDepths: new Map([['w_grp', { sumPly: 29, count: 2 }]]) }; // 29/2/2 = 7.25 -> 7.3
+
+    const hzW = computeOpeningHorizon({ id: 'w_grp', side: 'w', ok: wLines }, now);
+    const hzWOk = hzW.segments.length === 12 &&
+      hzW.segments[0].total === 1 && hzW.segments[0].cls === 'green' && hzW.segments[0].pct === 100 && !hzW.segments[0].hasErr &&
+      hzW.segments[1].total === 5 && hzW.segments[1].cls === 'green' && hzW.segments[1].pct === 80 && !hzW.segments[1].hasErr &&
+      hzW.segments[2].total === 5 && hzW.segments[2].cls === 'green' && hzW.segments[2].pct === 100 && hzW.segments[2].hasErr === true &&
+      hzW.segments[3].total === 5 && hzW.segments[3].cls === 'amber' && hzW.segments[3].pct === 40 &&
+      hzW.segments[4].total === 5 && hzW.segments[4].cls === 'slate' && hzW.segments[4].pct === 0 && hzW.segments[4].practicedCnt === 1 &&
+      hzW.segments[5].total === 1 && hzW.segments[5].cls === 'dark' && hzW.segments[5].pct === 0 &&
+      hzW.segments[6].total === 0 && hzW.segments[6].cls === 'empty' && hzW.segments[6].pct === null &&
+      hzW.safeTo === 2 && hzW.avgExitMove === 7.3;
+
+    // Black side (k = 1, 3, ..., 23) + prototype keys + zero sumPly (-0 guard) + corrupt gidDepths
+    const bKeys = []; const bMoves = [];
+    for(let p = 0; p < 24; p++){
+      bKeys.push(p === 1 ? '__proto__' : (p === 3 ? 'constructor' : ('b_p' + p)));
+      bMoves.push(mkMv(10 + (p % 10), 20 + (p % 10)));
+    }
+    for(let m = 1; m <= 12; m++){
+      const k = (m - 1) * 2 + 1;
+      Object.defineProperty(POS_M, bKeys[k], { value: autoPm(bMoves[k]), enumerable: true, configurable: true, writable: true });
+    }
+    GAME_SCAN = { gidDepths: new Map([['__proto__', { sumPly: 0, count: 3 }]]) };
+    const hzB = computeOpeningHorizon({ id: '__proto__', side: 'b', ok: [{ id: 'toString', t: 'core', side: 'b', keys: bKeys, moves: bMoves }] }, now);
+    const hzBOk = hzB.safeTo === 12 && hzB.segments.every(s => s.cls === 'green' && s.pct === 100) &&
+      hzB.avgExitMove === 0 && !Object.is(hzB.avgExitMove, -0);
+
+    GAME_SCAN = { gidDepths: { w_grp: { sumPly: 20, count: 2 } } }; // non-Map
+    const hzBadDepth1 = computeOpeningHorizon({ id: 'w_grp', side: 'w', ok: [] }, now).avgExitMove === null;
+    GAME_SCAN = { gidDepths: new Map([['w_grp', { sumPly: -4, count: 2 }]]) };
+    const hzBadDepth2 = computeOpeningHorizon({ id: 'w_grp', side: 'w', ok: [] }, now).avgExitMove === null;
+    GAME_SCAN = { gidDepths: new Map([['w_grp', { sumPly: Infinity, count: 2 }]]) };
+    const hzBadDepth3 = computeOpeningHorizon({ id: 'w_grp', side: 'w', ok: [] }, now).avgExitMove === null;
+    const hzCorruptDepthOk = hzBadDepth1 && hzBadDepth2 && hzBadDepth3;
+
+    // 5. #statsPanel M4 HTML rendering, XSS safety, zero ST/POS_M mutation & REPS_V4 round-trip
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; GAME_SCAN = null;
+    const scGrp = allGroups().find(g => g.id === 'sc');
+    const scCore = (scGrp.ok || []).filter(l => tierOf(l) === 'core');
+    // Make m1 & m2 of all Scotch Core lines automatic, put unresolved POS_ERR at m3, seed gidDepths
+    const seenM12 = new Set();
+    scCore.forEach(l => {
+      [0, 2].forEach(k => {
+        if(l.keys[k] && l.moves[k] && !seenM12.has(l.keys[k])){
+          seenM12.add(l.keys[k]);
+          POS_M[l.keys[k]] = { ok: 5, last: now - 1000, bad: 0, S: 30, mv: moveKeyOf(l.moves[k]) };
+        }
+      });
+    });
+    const m3Pk = scCore[0].keys[4];
+    POS_ERR[m3Pk] = { streak: 0, lastOk: 0, moves: { c3: { cnt: 2, last: now - 1000, first: now - 5000 } } };
+    GAME_SCAN = {
+      gidDepths: new Map([['sc', { sumPly: 13, count: 1 }]]), // 6.5m
+      horizons: new Map([
+        ['h_sc1', { struct: 'Open Center', scored: 1.5, scoreN: 2 }]
+      ])
+    };
+
+    const stSnapBefore = JSON.stringify(ST);
+    const pmSnapBefore = JSON.stringify(POS_M);
+    const prefsBefore = localStorage.getItem(pKey('prefs'));
+
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const htmlPanel = $('statsPanel').innerHTML;
+    $('statsPanel').style.display = 'none';
+
+    const panelM4Ok = htmlPanel.includes('data-st-gview="opening"') &&
+      htmlPanel.includes('data-st-gview="struct"') &&
+      htmlPanel.includes('By Opening') && htmlPanel.includes('By Structure') &&
+      htmlPanel.includes('class="st-hz-bar"') &&
+      htmlPanel.includes('Safe m1-m2') &&
+      htmlPanel.includes('class="st-hz-dot"') &&
+      htmlPanel.includes('class="st-hz-tick"') &&
+      htmlPanel.includes('OTB m6.5') &&
+      !htmlPanel.includes('NaN') && !htmlPanel.includes('Infinity') && !htmlPanel.includes('undefined');
+
+    // Structure HTML + XSS check
+    const xssTag = '<img src=x onerror=alert(1)>" onclick="alert(2)';
+    const xssLines = [mkL('x1', xssTag), mkL('x2', xssTag), mkL('x3', xssTag), mkL('x4', 'OneOff')];
+    const htmlStructReal = buildStructureRowsHtml(naraCore, now);
+    const htmlStructXss = buildStructureRowsHtml(xssLines, now);
+    const structHtmlOk = htmlStructReal.includes('data-st-struct="Open Center"') &&
+      htmlStructReal.includes('OTB 75% (2)') &&
+      htmlStructReal.includes('data-st-other="1"') &&
+      !htmlStructReal.includes('data-st-struct="Other Plans"') &&
+      !htmlStructXss.includes('<img') &&
+      !htmlStructXss.includes('" onclick="') &&
+      htmlStructXss.includes('data-st-struct="&lt;img src=x onerror=alert(1)&gt;&quot; onclick=&quot;alert(2)"');
+
+    // Zero ST/POS_M mutation & zero new persisted prefs
+    const zeroMutationOk = JSON.stringify(ST) === stSnapBefore &&
+      JSON.stringify(POS_M) === pmSnapBefore &&
+      localStorage.getItem(pKey('prefs')) === prefsBefore;
+
+    // REPS_V4 round-trip preserves computeStructureStats & computeOpeningHorizon
+    ST[scCore[0].id] = { ...mastRec };
+    const beforeHz = computeOpeningHorizon(scGrp, now);
+    const beforeSt = computeStructureStats(naraCore, now);
+    const enc = encodeSave();
+    const dec = JSON.parse(decodeURIComponent(escape(atob(enc.slice('REPS_V4:'.length)))));
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 };
+    await applySavePayload(enc);
+    const afterHz = computeOpeningHorizon(scGrp, now);
+    const afterSt = computeStructureStats(naraCore, now);
+    const repsV4Ok = enc.startsWith('REPS_V4:') && dec.v === 4 &&
+      afterHz.safeTo === beforeHz.safeTo &&
+      afterHz.segments[2].hasErr === beforeHz.segments[2].hasErr &&
+      afterSt.length === beforeSt.length &&
+      afterSt[0].mastered === beforeSt[0].mastered;
+
+    GAME_SCAN = null;
+    return {
+      badInputsOk, structGroupingOk, omitOtherOk, protoStructOk, realNaraStructOk,
+      hzBadOk, hzWOk, hzBOk, hzCorruptDepthOk, panelM4Ok, structHtmlOk, zeroMutationOk, repsV4Ok
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 check failed: ' + k));
+});
+
+test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross-realm Maps, buildStructSel/passStruct trim & proto, Blitz exit on struct tap, POS_M numeric/moveKeyOf/horizon validation', () => {
+  const env = createAppEnv();
+  // Create genuine cross-realm Maps (instanceof env.win.Map === false)
+  env.win.__xrHorizons = vm.runInNewContext(`new Map([
+    ['x1', { struct: 'IQP', scored: 2, scoreN: 2 }],
+    ['x2', { struct: 'Rare', scored: 1, scoreN: 2 }]
+  ])`);
+  env.win.__xrGidDepths = vm.runInNewContext(`new Map([
+    ['xr_grp', { sumPly: 21, count: 2 }]
+  ])`);
+
+  env.win.__xrProtoMap = vm.runInNewContext(`Object.create(Map.prototype)`);
+  env.win.__xrProtoSet = vm.runInNewContext(`Object.create(Set.prototype)`);
+
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; GAME_SCAN = null;
+    const mkL = (id, st) => ({ id, p: st === undefined ? null : { st } });
+
+    // 1. Corrupt non-string/missing h.struct & orphaned '' / 'Other Plans' horizons must NOT leak into Other Plans
+    const linesRareOnly = [mkL('a1', 'IQP'), mkL('a2', 'IQP'), mkL('a3', 'IQP'), mkL('r1', 'Rare')];
+    GAME_SCAN = {
+      horizons: new Map([
+        ['c1', { struct: null, scored: 0, scoreN: 3 }],
+        ['c2', { struct: undefined, scored: 0, scoreN: 3 }],
+        ['c3', { struct: 123, scored: 0, scoreN: 3 }],
+        ['c4', { struct: {}, scored: 0, scoreN: 3 }],
+        ['u1', { struct: '', scored: 0, scoreN: 4 }],
+        ['u2', { struct: 'Other Plans', scored: 0, scoreN: 4 }]
+      ])
+    };
+    const stNoLeak = computeStructureStats(linesRareOnly, now);
+    const otherRowNoLeak = stNoLeak.find(r => r.isOther);
+    const noCorruptOrOrphanLeakOk = !!(otherRowNoLeak && otherRowNoLeak.scoreN === 0 && otherRowNoLeak.otbPct === null);
+
+    // Untagged & literal 'Other Plans' horizons DO attribute when matching lines exist
+    const linesWithUntaggedAndOther = [
+      mkL('a1', 'IQP'), mkL('a2', 'IQP'), mkL('a3', 'IQP'),
+      mkL('u1', ''), mkL('o1', 'Other Plans')
+    ];
+    const stAttr = computeStructureStats(linesWithUntaggedAndOther, now);
+    const otherAttr = stAttr.find(r => r.isOther);
+    const validOtherAttrOk = !!(otherAttr && otherAttr.scoreN === 8 && otherAttr.otbPct === 0);
+
+    // Cross-realm Map in computeStructureStats
+    const xrIsForeignMap = !(__xrHorizons instanceof Map);
+    GAME_SCAN = { horizons: __xrHorizons };
+    const stXr = computeStructureStats(linesRareOnly, now);
+    const iqpXr = stXr.find(r => r.tag === 'IQP');
+    const otherXr = stXr.find(r => r.isOther);
+    const crossRealmHorizonsOk = xrIsForeignMap && !!(iqpXr && iqpXr.scoreN === 2 && iqpXr.otbPct === 100 && otherXr && otherXr.scoreN === 2 && otherXr.otbPct === 50);
+
+    // 1b. Forged Map/Set prototypes, hostile iterators, and array-corrupted GAME_SCAN in computeStructureStats
+    const iqpOnlyLines = [mkL('a1', 'IQP'), mkL('a2', 'IQP'), mkL('a3', 'IQP')];
+    GAME_SCAN = { horizons: Object.create(Map.prototype) };
+    const stProtoMap = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: __xrProtoMap };
+    const stXrProtoMap = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: Object.create(Set.prototype) };
+    const stProtoSet = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: __xrProtoSet };
+    const stXrProtoSet = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: { get() {}, values() { throw new Error('hostile values'); } } };
+    const stHostileVals = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: { [Symbol.iterator]() { throw new Error('hostile iter'); } } };
+    const stHostileIter = computeStructureStats(iqpOnlyLines, now);
+    GAME_SCAN = { horizons: { [Symbol.iterator]() { return { next() { throw new Error('hostile next'); } }; } } };
+    const stHostileNext = computeStructureStats(iqpOnlyLines, now);
+    const arrScan = [];
+    arrScan.horizons = [{ struct: 'IQP', scored: 2, scoreN: 2 }];
+    GAME_SCAN = arrScan;
+    const stArrayScan = computeStructureStats(iqpOnlyLines, now);
+    const hostileHorizonsAndArrayScanOk =
+      [stProtoMap, stXrProtoMap, stProtoSet, stXrProtoSet, stHostileVals, stHostileIter, stHostileNext, stArrayScan]
+        .every(rows => rows.length === 1 && rows[0].tag === 'IQP' && rows[0].scoreN === 0 && rows[0].otbPct === null);
+
+    // 2. Fractional h.scoreN rejected in computeStructureStats
+    GAME_SCAN = {
+      horizons: new Map([
+        ['f1', { struct: 'IQP', scored: 1, scoreN: 1.2 }],
+        ['f2', { struct: 'IQP', scored: 1, scoreN: 1.2 }],
+        ['f3', { struct: 'IQP', scored: 1, scoreN: 1.9 }]
+      ])
+    };
+    const stFrac = computeStructureStats([mkL('a1', 'IQP'), mkL('a2', 'IQP'), mkL('a3', 'IQP')], now);
+    const fractionalScoreNRejectedOk = stFrac.length === 1 && stFrac[0].scoreN === 0 && stFrac[0].otbPct === null;
+
+    // 3. buildStructSel & passStruct: whitespace-padded and prototype-key l.p.st
+    const origAllLen = ALL.length;
+    const origMixLen = TABS[TABS.length - 1].lines.length;
+    const sample = ALL.find(isQueueLine);
+    const addedPadded = [
+      { ...sample, id: '__m4_pad1', p: { ...(sample.p || {}), st: ' PaddedTag ' } },
+      { ...sample, id: '__m4_pad2', p: { ...(sample.p || {}), st: 'PaddedTag' } },
+      { ...sample, id: '__m4_pad3', p: { ...(sample.p || {}), st: '  PaddedTag' } },
+      { ...sample, id: '__m4_pt1', p: { ...(sample.p || {}), st: 'toString' } },
+      { ...sample, id: '__m4_pt2', p: { ...(sample.p || {}), st: 'toString' } },
+      { ...sample, id: '__m4_pt3', p: { ...(sample.p || {}), st: 'toString' } },
+      { ...sample, id: '__m4_pr1', p: { ...(sample.p || {}), st: '__proto__' } },
+      { ...sample, id: '__m4_pr2', p: { ...(sample.p || {}), st: '__proto__' } },
+      { ...sample, id: '__m4_pr3', p: { ...(sample.p || {}), st: '__proto__' } }
+    ];
+    ALL.push(...addedPadded);
+    TABS[TABS.length - 1].lines.push(...addedPadded);
+    S.tab = TABS.length - 1; S.filt = 'all'; S.struct = 'PaddedTag';
+    buildStructSel();
+    const padKept = S.struct === 'PaddedTag' && $('structSel').innerHTML.includes('<option value="PaddedTag">PaddedTag (3)</option>');
+    const padPassCnt = addedPadded.filter(passStruct).length;
+    S.struct = 'toString';
+    buildStructSel();
+    const protoSelHtml = $('structSel').innerHTML;
+    const protoSelOk = S.struct === 'toString' &&
+      protoSelHtml.includes('<option value="toString">toString (3)</option>') &&
+      protoSelHtml.includes('<option value="__proto__">__proto__ (3)</option>') &&
+      !protoSelHtml.includes('native code');
+    S.struct = 'valueOf';
+    buildStructSel();
+    const protoResetOk = S.struct === 'all';
+    ALL.length = origAllLen;
+    TABS[TABS.length - 1].lines.length = origMixLen;
+    S.struct = 'all';
+    buildStructSel();
+    const structSelAndPassOk = padKept && padPassCnt === 3 && protoSelOk && protoResetOk;
+
+    // 4. [data-st-struct] tap exits active Blitz mode AND Learn mode and drills tapped structure
+    const panel = $('statsPanel');
+    const origPanelQsa = panel.querySelectorAll;
+    const origDocQsa = document.querySelectorAll;
+    const mkModeBtns = (activeMode) => ['drill', 'learn', 'blitz'].map(m => {
+      const cls = new Set(m === activeMode ? (m === 'blitz' ? ['on', 'blitz-on'] : ['on']) : []);
+      return {
+        dataset: { mode: m },
+        classList: {
+          toggle(c, f) { if(f === undefined) { if(cls.has(c)) cls.delete(c); else cls.add(c); } else if(f) cls.add(c); else cls.delete(c); },
+          remove(c) { cls.delete(c); },
+          contains(c) { return cls.has(c); }
+        }
+      };
+    });
+    const modeBtns = mkModeBtns('blitz');
+    const rareStructRow = computeStructureStats(ALL.filter(isQueueLine), now).filter(r => !r.isOther).slice(-1)[0];
+    const targetTag = rareStructRow.tag;
+    const gviewBtn = { dataset: { stGview: 'struct' }, onclick: null };
+    const structBtn = { dataset: { stStruct: targetTag }, onclick: null };
+    panel.querySelectorAll = (sel) => {
+      if(sel === '[data-st-gview]') return [gviewBtn];
+      if(sel === '[data-st-struct]') return [structBtn];
+      return [];
+    };
+    document.querySelectorAll = (sel) => (sel === '#modeSeg button' ? modeBtns : []);
+    S.mode = 'blitz';
+    S.blitz.active = true;
+    S.blitz.pool = 'active';
+    S.blitz.usedIds = new Set();
+    $('blitzHud').style.display = 'flex';
+    $('blitzOver').style.display = 'block';
+    panel.style.display = 'none';
+    $('statsTogBtn').click();
+    if(gviewBtn.onclick) gviewBtn.onclick();
+    if(structBtn.onclick) structBtn.onclick();
+    const blitzExitOk = S.mode === 'drill' &&
+      S.blitz.active === false &&
+      $('blitzHud').style.display === 'none' &&
+      $('blitzOver').style.display === 'none' &&
+      modeBtns[0].classList.contains('on') &&
+      !modeBtns[2].classList.contains('on') &&
+      !modeBtns[2].classList.contains('blitz-on') &&
+      S.struct === targetTag &&
+      !!(S.line && S.line.p && typeof S.line.p.st === 'string' && S.line.p.st.trim() === targetTag);
+
+    // 4b. [data-st-struct] tap from Learn mode cleanly switches to Drill mode
+    const learnModeBtns = mkModeBtns('learn');
+    document.querySelectorAll = (sel) => (sel === '#modeSeg button' ? learnModeBtns : []);
+    S.struct = 'all'; buildStructSel();
+    S.mode = 'learn';
+    S._learnPinnedSel = true;
+    $('blitzHud').style.display = 'flex';
+    $('blitzOver').style.display = 'block';
+    panel.style.display = 'none';
+    $('statsTogBtn').click();
+    if(gviewBtn.onclick) gviewBtn.onclick();
+    if(structBtn.onclick) structBtn.onclick();
+    panel.querySelectorAll = origPanelQsa;
+    document.querySelectorAll = origDocQsa;
+    const learnExitOk = S.mode === 'drill' &&
+      S._learnPinnedSel === false &&
+      $('blitzHud').style.display === 'none' &&
+      $('blitzOver').style.display === 'none' &&
+      learnModeBtns[0].classList.contains('on') &&
+      !learnModeBtns[1].classList.contains('on') &&
+      S.struct === targetTag &&
+      !!(S.line && S.line.p && typeof S.line.p.st === 'string' && S.line.p.st.trim() === targetTag);
+    S.struct = 'all'; buildStructSel();
+
+    // 5. posStability, posR, isAutoPos finite numeric & fail-closed e.bad hardening
+    POS_M = {}; POS_ERR = { _migrated: 1 };
+    POS_M['sinf'] = { ok: 3, last: now - 365 * DAY, bad: 0, S: Infinity, mv: '12-28' };
+    POS_M['snan'] = { ok: 4, last: now - 1000, bad: 0, S: NaN, mv: '12-28' };
+    POS_M['sneg'] = { ok: 4, last: now - 1000, bad: 0, S: -5, mv: '12-28' };
+    POS_M['sstr'] = { ok: 4, last: now - 10 * DAY, bad: 0, S: '100', mv: '12-28' };
+    POS_M['sbool'] = { ok: 4, last: now, bad: 0, S: true, mv: '12-28' };
+    POS_M['snull'] = { ok: 4, last: now, bad: 0, S: null, mv: '12-28' };
+    POS_M['linf'] = { ok: 4, last: Infinity, bad: now + 1000, S: 12, mv: '12-28' };
+    POS_M['lstr'] = { ok: 4, last: String(now), bad: 0, S: 12, mv: '12-28' };
+    POS_M['lneg'] = { ok: 4, last: -100, bad: 0, S: 12, mv: '12-28' };
+    POS_M['legacy_ok'] = { ok: 4, last: now - 1000, bad: 0, mv: '12-28' };
+    POS_M['undef_bad_ok'] = { ok: 4, last: now - 1000, S: 12, mv: '12-28' };
+    POS_M['older_bad_ok'] = { ok: 4, last: now - 1000, bad: now - 5000, S: 12, mv: '12-28' };
+    POS_M['recent_bad'] = { ok: 4, last: now - 1000, bad: now - 500, S: 12, mv: '12-28' };
+    POS_M['bad_inf'] = { ok: 4, last: now, bad: Infinity, S: 12, mv: '12-28' };
+    POS_M['bad_ninf'] = { ok: 4, last: now, bad: -Infinity, S: 12, mv: '12-28' };
+    POS_M['bad_strHi'] = { ok: 4, last: now, bad: '9999999999999', S: 12, mv: '12-28' };
+    POS_M['bad_strTx'] = { ok: 4, last: now, bad: 'not-a-number', S: 12, mv: '12-28' };
+    POS_M['bad_nan'] = { ok: 4, last: now, bad: NaN, S: 12, mv: '12-28' };
+    POS_M['bad_bool'] = { ok: 4, last: now, bad: true, S: 12, mv: '12-28' };
+    POS_M['bad_neg'] = { ok: 4, last: now, bad: -1, S: 12, mv: '12-28' };
+    POS_M['bad_null'] = { ok: 4, last: now, bad: null, S: 12, mv: '12-28' };
+    POS_M['bad_obj'] = { ok: 4, last: now, bad: {}, S: 12, mv: '12-28' };
+    const mv1228 = { from: 12, to: 28 };
+    const posNumericChecks =
+      posStability({ ok: Infinity, S: Infinity }) === 0 &&
+      posStability({ ok: '5', S: '100' }) === 0 &&
+      posStability({ ok: true, S: true }) === 0 &&
+      posStability({ ok: 4, S: undefined }) === 12 &&
+      posR(POS_M['linf'], now) === 0 &&
+      posR(POS_M['lstr'], now) === 0 &&
+      posR(POS_M['lneg'], now) === 0 &&
+      isAutoPos('sinf', now, mv1228) === false &&
+      isAutoPos('snan', now, mv1228) === false &&
+      isAutoPos('sneg', now, mv1228) === false &&
+      isAutoPos('sstr', now, mv1228) === false &&
+      isAutoPos('sbool', now, mv1228) === false &&
+      isAutoPos('snull', now, mv1228) === false &&
+      isAutoPos('linf', now, mv1228) === false &&
+      isAutoPos('lstr', now, mv1228) === false &&
+      isAutoPos('lneg', now, mv1228) === false &&
+      isAutoPos('recent_bad', now, mv1228) === false &&
+      isAutoPos('bad_inf', now, mv1228) === false &&
+      isAutoPos('bad_ninf', now, mv1228) === false &&
+      isAutoPos('bad_strHi', now, mv1228) === false &&
+      isAutoPos('bad_strTx', now, mv1228) === false &&
+      isAutoPos('bad_nan', now, mv1228) === false &&
+      isAutoPos('bad_bool', now, mv1228) === false &&
+      isAutoPos('bad_neg', now, mv1228) === false &&
+      isAutoPos('bad_null', now, mv1228) === false &&
+      isAutoPos('bad_obj', now, mv1228) === false &&
+      isAutoPos('legacy_ok', now, mv1228) === true &&
+      isAutoPos('undef_bad_ok', now, mv1228) === true &&
+      isAutoPos('older_bad_ok', now, mv1228) === true;
+    POS_M = [{ ok: 5, last: now, bad: 0, S: 25, mv: '12-28' }];
+    const arrayPosMRejected = isAutoPos('0', now, mv1228) === false;
+    POS_M = { '0': { ok: 5, last: now, bad: 0, S: 25, mv: '12-28' } };
+    POS_ERR = [{ streak: 0, lastOk: 0, moves: { e4: { cnt: 5, last: now } } }];
+    const arrayPosErrIgnored = isAutoPos('0', now, mv1228) === true;
+    POS_ERR = { _migrated: 1 };
+    const posNumericHardeningOk = posNumericChecks && arrayPosMRejected && arrayPosErrIgnored;
+
+    // 6. moveKeyOf malformed input, square range 0..63 & whitespace hardening
+    const moveKeyHardeningOk =
+      moveKeyOf(123) === '' &&
+      moveKeyOf({}) === '' &&
+      moveKeyOf(true) === '' &&
+      moveKeyOf([]) === '' &&
+      moveKeyOf('   ') === '' &&
+      moveKeyOf({ from: '', to: 'e4' }) === '' &&
+      moveKeyOf({ from: 'e2', to: '' }) === '' &&
+      moveKeyOf({ from: '  ', to: 'e4' }) === '' &&
+      moveKeyOf({ from: 'e2', to: '  ' }) === '' &&
+      moveKeyOf({ from: -1, to: 28 }) === '' &&
+      moveKeyOf({ from: 12, to: 64 }) === '' &&
+      moveKeyOf({ from: 1.5, to: 28 }) === '' &&
+      moveKeyOf({ from: NaN, to: 28 }) === '' &&
+      moveKeyOf({ from: Infinity, to: 28 }) === '' &&
+      moveKeyOf({ from: 12, to: null }) === '' &&
+      moveKeyOf({ from: true, to: false }) === '' &&
+      moveKeyOf({ from: {}, to: [] }) === '' &&
+      moveKeyOf({ from: 0, to: 8 }) === '0-8' &&
+      moveKeyOf({ from: 63, to: 55 }) === '63-55' &&
+      moveKeyOf({ from: 12, to: 28, promo: 'q' }) === '12-28q' &&
+      moveKeyOf({ from: 12, to: 28, promo: '   ' }) === '12-28' &&
+      moveKeyOf({ from: 12, to: 28, promo: 99 }) === '12-28' &&
+      moveKeyOf({ from: ' e2 ', to: ' e4 ', promo: ' q ' }) === 'e2-e4q' &&
+      moveKeyOf('e2e4') === 'e2e4' &&
+      moveKeyOf(' 12-28 ') === '12-28';
+
+    // 7. computeOpeningHorizon malformed moves, corrupt e.bad, cross-realm & hostile Map.prototype gidDepths
+    POS_M = {
+      SHARED: { ok: 4, last: now - 1000, bad: 0, S: 12, mv: '12-28' },
+      sinf_pk: { ok: 3, last: now - 365 * DAY, bad: 0, S: Infinity, mv: '12-28' },
+      bad_inf_pk: { ok: 4, last: now, bad: Infinity, S: 12, mv: '12-28' },
+      bad_str_pk: { ok: 4, last: now, bad: '9999999999999', S: 12, mv: '12-28' }
+    };
+    const lBadMoves = {
+      id: 'badmv', t: 'core',
+      keys: ['pk1', 'x', 'pk2', 'x', 'pk3', 'x', 'pk4', 'x', 'pk5', 'x', 'pk6', 'x', 'pk7', 'x', 'pk8', 'x'],
+      moves: [
+        { from: '', to: 'e4' }, 'x', { from: NaN, to: 28 }, 'x',
+        { from: true, to: false }, 'x', { from: {}, to: [] }, 'x',
+        { from: -1, to: 28 }, 'x', { from: 12, to: 64 }, 'x',
+        { from: 1.5, to: 28 }, 'x', '   ', 'x'
+      ]
+    };
+    const hzBadMv = computeOpeningHorizon({ id: 'g1', side: 'w', ok: [lBadMoves] }, now);
+    const lPoison = { id: 'c1', t: 'core', keys: ['SHARED', 'x'], moves: [{ from: -1, to: 28 }, 'x'] };
+    const lGood = { id: 'c2', t: 'core', keys: ['SHARED', 'x'], moves: [{ from: 12, to: 28 }, 'x'] };
+    const hzNoPoison = computeOpeningHorizon({ id: 'g2', side: 'w', ok: [lPoison, lGood] }, now);
+    const hzSinf = computeOpeningHorizon({ id: 'g3', side: 'w', ok: [{ id: 's1', t: 'core', keys: ['sinf_pk', 'x'], moves: [{ from: 12, to: 28 }, 'x'] }] }, now);
+    const hzBadInf = computeOpeningHorizon({ id: 'g4', side: 'w', ok: [{ id: 'b1', t: 'core', keys: ['bad_inf_pk', 'x'], moves: [{ from: 12, to: 28 }, 'x'] }] }, now);
+    const hzBadStr = computeOpeningHorizon({ id: 'g5', side: 'w', ok: [{ id: 'b2', t: 'core', keys: ['bad_str_pk', 'x'], moves: [{ from: 12, to: 28 }, 'x'] }] }, now);
+    const xrGdIsForeignMap = !(__xrGidDepths instanceof Map);
+    GAME_SCAN = { gidDepths: __xrGidDepths };
+    const hzXrGd = computeOpeningHorizon({ id: 'xr_grp', side: 'w', ok: [] }, now);
+    GAME_SCAN = { gidDepths: Object.create(Map.prototype) };
+    const hzProtoMap = computeOpeningHorizon({ id: 'g_proto', side: 'w', ok: [] }, now);
+    GAME_SCAN = { gidDepths: { get() { throw new Error('hostile'); } } };
+    const hzHostileMap = computeOpeningHorizon({ id: 'g_hostile', side: 'w', ok: [] }, now);
+    const horizonHardeningOk =
+      hzBadMv.segments.slice(0, 8).every(s => s.total === 0 && s.cls === 'empty') &&
+      hzNoPoison.segments[0].total === 1 && hzNoPoison.segments[0].autoCnt === 1 && hzNoPoison.segments[0].cls === 'green' &&
+      hzSinf.segments[0].cls === 'slate' && hzSinf.segments[0].autoCnt === 0 && hzSinf.safeTo === 0 &&
+      hzBadInf.segments[0].cls === 'slate' && hzBadInf.segments[0].autoCnt === 0 && hzBadInf.safeTo === 0 &&
+      hzBadStr.segments[0].cls === 'slate' && hzBadStr.segments[0].autoCnt === 0 && hzBadStr.safeTo === 0 &&
+      xrGdIsForeignMap && hzXrGd.avgExitMove === 5.3 &&
+      hzProtoMap.avgExitMove === null && hzProtoMap.safeTo === 0 &&
+      hzHostileMap.avgExitMove === null && hzHostileMap.safeTo === 0;
+
+    GAME_SCAN = null;
+    return {
+      noCorruptOrOrphanLeakOk, validOtherAttrOk, crossRealmHorizonsOk,
+      hostileHorizonsAndArrayScanOk,
+      fractionalScoreNRejectedOk, structSelAndPassOk, blitzExitOk, learnExitOk,
+      posNumericHardeningOk, moveKeyHardeningOk, horizonHardeningOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 hardening check failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });

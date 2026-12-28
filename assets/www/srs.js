@@ -205,7 +205,17 @@ function migrateSt23(){
 function parseMoveTokens(mStr){
   return String(mStr||'').replace(/\d+\.(\.\.)?/g,'').trim().split(/\s+/).filter(Boolean).map(s=>s.replace(/[+#!?]/g,''));
 }
-function moveKeyOf(mv){ return mv ? (mv.from + '-' + mv.to + (mv.promo || '')) : ''; }
+function moveKeyOf(mv){
+  if(!mv) return '';
+  if(typeof mv === 'string') return mv.trim();
+  if(typeof mv !== 'object' || Array.isArray(mv)) return '';
+  const okSq = v => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 63) || (typeof v === 'string' && v.trim().length > 0);
+  if(!okSq(mv.from) || !okSq(mv.to)) return '';
+  const f = typeof mv.from === 'string' ? mv.from.trim() : mv.from;
+  const t = typeof mv.to === 'string' ? mv.to.trim() : mv.to;
+  const p = typeof mv.promo === 'string' ? mv.promo.trim() : '';
+  return f + '-' + t + p;
+}
 function invalidateDivergingPosOnMoveChange(oldM, newM, forceReset){
   if(!oldM || !newM || typeof compile !== 'function') return;
   const oldC = compile({ id:'_old', n:'_old', m:oldM });
@@ -794,16 +804,17 @@ function fmtDue(l,now=Date.now()){
 
 
 function posStability(e){
-  if(!e) return 0;
-  if(e.S > 0) return e.S;
-  const ok = e.ok || 0;
+  if(!e || typeof e !== 'object' || Array.isArray(e)) return 0;
+  if(typeof e.S === 'number' && Number.isFinite(e.S) && e.S > 0) return e.S;
+  const ok = (typeof e.ok === 'number' && Number.isFinite(e.ok)) ? e.ok : 0;
   return ok >= 5 ? 25 : ok >= 4 ? 12 : ok >= 3 ? 6 : ok >= 2 ? 2.5 : ok >= 1 ? 1 : 0;
 }
 function posR(e, now){
-  if(!e || !e.last) return 0;
+  if(!e || typeof e !== 'object' || Array.isArray(e) || typeof e.last !== 'number' || !Number.isFinite(e.last) || e.last <= 0) return 0;
   const s = posStability(e);
   if(s <= 0) return 0;
-  const dt = Math.max(0, ((now || Date.now()) - e.last) / DAY);
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const dt = Math.max(0, (t - e.last) / DAY);
   return fsrsR(dt, s);
 }
 const LEGACY_SC_DIVERGED_KEYS = [
@@ -828,12 +839,15 @@ const LEGACY_DR_DIVERGED_KEYS = [
   'rnbqkbnr/pp2pppp/3p4/8/3QP3/5N2/PPP2PPP/RNB1KB1R b KQkq'
 ];
 function isAutoPos(pk, now, expMove){
-  const e = pk && POS_M[pk];
-  if(!e || typeof e !== 'object' || (e.ok || 0) < 3) return false;
+  if(typeof pk !== 'string' || !pk) return false;
+  const e = (typeof POS_M !== 'undefined' && POS_M && typeof POS_M === 'object' && !Array.isArray(POS_M) && Object.prototype.hasOwnProperty.call(POS_M, pk)) ? POS_M[pk] : null;
+  if(!e || typeof e !== 'object' || Array.isArray(e) || typeof e.ok !== 'number' || !Number.isFinite(e.ok) || e.ok < 3) return false;
+  if(typeof e.last !== 'number' || !Number.isFinite(e.last) || e.last <= 0) return false;
+  if(e.S !== undefined && (typeof e.S !== 'number' || !Number.isFinite(e.S) || e.S < 0)) return false;
   if(expMove && e.mv && e.mv !== moveKeyOf(expMove)) return false;
-  const t = now || Date.now();
-  if(e.bad && (!e.last || e.bad >= e.last)) return false;
-  const pe = POS_ERR[pk];
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  if(e.bad !== undefined && (typeof e.bad !== 'number' || !Number.isFinite(e.bad) || e.bad < 0 || (e.bad > 0 && e.bad >= e.last))) return false;
+  const pe = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR) && Object.prototype.hasOwnProperty.call(POS_ERR, pk)) ? POS_ERR[pk] : null;
   if(pe){
     const st = posErrStatus(pe, t);
     if(st && st.tier !== 'fixed' && st.weight >= 1.5) return false;
@@ -1802,4 +1816,229 @@ function computeReflexStats(now){
 
   return { points, firstMed, lastMed, delta, instPct, pausesFixed, pausesTotal, sampleCnt };
 }
+
+function computeStructureStats(lines, now){
+  const arr = Array.isArray(lines) ? lines : [];
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  void t;
+  const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
+  const byTag = Object.create(null);
+  let otherTotal = 0, otherMastered = 0;
+  let otherHasUntagged = false, otherHasOtherPlans = false;
+
+  for(let i = 0; i < arr.length; i++){
+    const l = arr[i];
+    if(!l || typeof l !== 'object' || Array.isArray(l)) continue;
+    const rawTag = (l.p && typeof l.p === 'object' && typeof l.p.st === 'string') ? l.p.st.trim() : '';
+    const hasId = typeof l.id === 'string' && l.id.length > 0;
+    const rawRec = (hasId && stMap && Object.prototype.hasOwnProperty.call(stMap, l.id)) ? stMap[l.id] : null;
+    const mast = (rawRec && typeof rawRec === 'object' && !Array.isArray(rawRec) && isMastered(l)) ? 1 : 0;
+    if(!rawTag || rawTag === 'Other Plans'){
+      if(!rawTag) otherHasUntagged = true;
+      else otherHasOtherPlans = true;
+      otherTotal++;
+      otherMastered += mast;
+    } else {
+      let rec = byTag[rawTag];
+      if(!rec){
+        rec = { tag: rawTag, total: 0, mastered: 0, scoreSum: 0, scoreN: 0 };
+        byTag[rawTag] = rec;
+      }
+      rec.total++;
+      rec.mastered += mast;
+    }
+  }
+
+  const namedMap = Object.create(null);
+  const foldedMap = Object.create(null);
+  const namedList = [];
+  const tags = Object.keys(byTag);
+  for(let i = 0; i < tags.length; i++){
+    const tag = tags[i];
+    const rec = byTag[tag];
+    if(rec.total >= 3){
+      namedMap[tag] = rec;
+      namedList.push(rec);
+    } else {
+      foldedMap[tag] = true;
+      otherTotal += rec.total;
+      otherMastered += rec.mastered;
+    }
+  }
+
+  let otherScoreSum = 0, otherScoreN = 0;
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object' && !Array.isArray(GAME_SCAN)) ? GAME_SCAN : null;
+  if(gs){
+    try {
+      const hSrc = gs.horizons;
+      let hIter = null;
+      if(hSrc && typeof hSrc === 'object'){
+        const hTag = Object.prototype.toString.call(hSrc);
+        if(hSrc instanceof Map || hTag === '[object Map]' || (typeof hSrc.values === 'function' && typeof hSrc.get === 'function')){
+          hIter = hSrc.values();
+        } else if(Array.isArray(hSrc) || hSrc instanceof Set || hTag === '[object Set]'){
+          hIter = hSrc;
+        } else if(typeof hSrc[Symbol.iterator] === 'function'){
+          hIter = hSrc;
+        }
+      }
+
+      if(hIter && typeof hIter[Symbol.iterator] === 'function'){
+        for(const h of hIter){
+          if(!h || typeof h !== 'object' || Array.isArray(h)) continue;
+          if(typeof h.scoreN !== 'number' || !Number.isInteger(h.scoreN) || h.scoreN <= 0) continue;
+          if(typeof h.scored !== 'number' || !Number.isFinite(h.scored) || h.scored < 0) continue;
+          if(typeof h.struct !== 'string') continue;
+          const sn = h.scoreN;
+          const sc = Math.min(h.scored, sn);
+          const hStruct = h.struct.trim();
+          if(hStruct && namedMap[hStruct]){
+            const rec = namedMap[hStruct];
+            if(Number.isFinite(rec.scoreSum + sc) && Number.isFinite(rec.scoreN + sn)){
+              rec.scoreSum += sc;
+              rec.scoreN += sn;
+            }
+          } else if((hStruct === '' && otherHasUntagged) || (hStruct === 'Other Plans' && otherHasOtherPlans) || (hStruct && foldedMap[hStruct])){
+            if(Number.isFinite(otherScoreSum + sc) && Number.isFinite(otherScoreN + sn)){
+              otherScoreSum += sc;
+              otherScoreN += sn;
+            }
+          }
+        }
+      }
+    } catch(e) {}
+  }
+
+  namedList.sort((a, b) => (b.total - a.total) || (a.tag < b.tag ? -1 : (a.tag > b.tag ? 1 : 0)));
+
+  const out = namedList.map(rec => {
+    const pct = rec.total > 0 ? Math.round((rec.mastered / rec.total) * 100) : 0;
+    const otbPct = (rec.scoreN >= 2 && Number.isFinite(rec.scoreSum) && Number.isFinite(rec.scoreN))
+      ? Math.max(0, Math.min(100, Math.round((rec.scoreSum / rec.scoreN) * 100) || 0))
+      : null;
+    return {
+      tag: rec.tag,
+      isOther: false,
+      total: rec.total,
+      mastered: rec.mastered,
+      pct,
+      scoreSum: rec.scoreSum,
+      scoreN: rec.scoreN,
+      otbPct
+    };
+  });
+
+  if(otherTotal > 0){
+    const oPct = Math.round((otherMastered / otherTotal) * 100);
+    const oOtbPct = (otherScoreN >= 2 && Number.isFinite(otherScoreSum) && Number.isFinite(otherScoreN))
+      ? Math.max(0, Math.min(100, Math.round((otherScoreSum / otherScoreN) * 100) || 0))
+      : null;
+    out.push({
+      tag: 'Other Plans',
+      isOther: true,
+      total: otherTotal,
+      mastered: otherMastered,
+      pct: oPct,
+      scoreSum: otherScoreSum,
+      scoreN: otherScoreN,
+      otbPct: oOtbPct
+    });
+  }
+
+  return out;
+}
+
+function computeOpeningHorizon(group, now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const validGroup = !!(group && typeof group === 'object' && !Array.isArray(group));
+  const side = (validGroup && group.side === 'b') ? 'b' : 'w';
+  const rawOk = (validGroup && Array.isArray(group.ok)) ? group.ok : [];
+  const ptMap = (typeof PROFILE_TIERS !== 'undefined' && PROFILE_TIERS && typeof PROFILE_TIERS === 'object' && !Array.isArray(PROFILE_TIERS)) ? PROFILE_TIERS : null;
+  const isCoreLine = l => {
+    if(!l || typeof l !== 'object' || Array.isArray(l)) return false;
+    if(typeof l.id === 'string' && ptMap && Object.prototype.hasOwnProperty.call(ptMap, l.id) && ptMap[l.id]){
+      return ptMap[l.id] === 'core';
+    }
+    const effTier = l.t || (l.k === 'p' ? 'trap' : 'core');
+    return effTier === 'core';
+  };
+  const coreLines = rawOk.filter(isCoreLine);
+  const pmMap = (typeof POS_M !== 'undefined' && POS_M && typeof POS_M === 'object' && !Array.isArray(POS_M)) ? POS_M : null;
+  const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : null;
+
+  const segments = [];
+  for(let m = 1; m <= 12; m++){
+    const k = (side === 'w') ? ((m - 1) * 2) : ((m - 1) * 2 + 1);
+    const seen = Object.create(null);
+    for(let i = 0; i < coreLines.length; i++){
+      const l = coreLines[i];
+      if(!Array.isArray(l.keys) || !Array.isArray(l.moves)) continue;
+      if(k >= l.keys.length || k >= l.moves.length) continue;
+      const pk = l.keys[k];
+      const mv = l.moves[k];
+      if(typeof pk !== 'string' || !pk) continue;
+      if(!moveKeyOf(mv)) continue;
+      if(!seen[pk]) seen[pk] = mv;
+    }
+
+    const pks = Object.keys(seen);
+    let total = 0, autoCnt = 0, practicedCnt = 0, hasErr = false;
+    for(let i = 0; i < pks.length; i++){
+      const pk = pks[i];
+      total++;
+      const expMove = seen[pk];
+      if(pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk) && isAutoPos(pk, t, expMove)){
+        autoCnt++;
+      }
+      const pm = (pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk)) ? pmMap[pk] : null;
+      if(pm && typeof pm === 'object' && !Array.isArray(pm) &&
+         ((typeof pm.ok === 'number' && Number.isFinite(pm.ok) && pm.ok > 0) ||
+          (typeof pm.bad === 'number' && Number.isFinite(pm.bad) && pm.bad > 0))){
+        practicedCnt++;
+      }
+      const pe = (peMap && pk !== '_migrated' && Object.prototype.hasOwnProperty.call(peMap, pk)) ? peMap[pk] : null;
+      const st = pe ? posErrStatus(pe, t) : null;
+      if(st && st.tier !== 'fixed') hasErr = true;
+    }
+
+    let cls = 'empty', pct = null;
+    if(total > 0){
+      const autoRatio = autoCnt / total;
+      pct = Math.round(autoRatio * 100);
+      if(autoRatio >= 0.80) cls = 'green';
+      else if(autoRatio >= 0.40) cls = 'amber';
+      else if(practicedCnt > 0 || autoCnt > 0) cls = 'slate';
+      else cls = 'dark';
+    }
+    segments.push({ m, total, autoCnt, practicedCnt, hasErr, pct, cls });
+  }
+
+  let safeTo = 0;
+  for(let i = 0; i < segments.length; i++){
+    const seg = segments[i];
+    if(seg.total > 0 && (seg.autoCnt / seg.total) >= 0.80 && !seg.hasErr) safeTo = seg.m;
+    else break;
+  }
+
+  let avgExitMove = null;
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object' && !Array.isArray(GAME_SCAN)) ? GAME_SCAN : null;
+  const gid = (validGroup && typeof group.id === 'string' && group.id) ? group.id : '';
+  const gd = gs && gs.gidDepths;
+  if(gid && gd && typeof gd === 'object' && typeof gd.get === 'function'){
+    let d = null;
+    try { d = gd.get(gid); } catch(e) { d = null; }
+    if(d && typeof d === 'object' && !Array.isArray(d) &&
+       typeof d.count === 'number' && Number.isFinite(d.count) && d.count > 0 &&
+       typeof d.sumPly === 'number' && Number.isFinite(d.sumPly) && d.sumPly >= 0){
+      const rawAvg = (d.sumPly / d.count) / 2;
+      if(Number.isFinite(rawAvg)){
+        const rounded = Math.abs(rawAvg) >= 1e15 ? rawAvg : (Math.round(rawAvg * 10) / 10);
+        avgExitMove = rounded === 0 ? 0 : rounded;
+      }
+    }
+  }
+
+  return { segments, safeTo, avgExitMove };
+}
+
 

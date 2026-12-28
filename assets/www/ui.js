@@ -597,10 +597,13 @@ function buildTabs(){
 function buildStructSel(){
   const base = rawTabLines(S.tab).filter(passType);
   const pool = base.length ? base : TABS[S.tab].lines;
-  const map = {};
-  pool.forEach(l=>{ if(l.p&&l.p.st) map[l.p.st]=(map[l.p.st]||0)+1; });
+  const map = Object.create(null);
+  pool.forEach(l=>{
+    const st = (l && l.p && typeof l.p.st === 'string') ? l.p.st.trim() : '';
+    if(st) map[st] = (map[st] || 0) + 1;
+  });
   const keys = Object.keys(map).sort();
-  if(S.struct!=='all' && !map[S.struct]) S.struct='all';
+  if(S.struct !== 'all' && !map[S.struct]) S.struct = 'all';
   $('structSel').innerHTML='<option value="all">📐 All structures</option>'+
     keys.map(k=>`<option value="${escHtml(k)}">${escHtml(k)} (${map[k]})</option>`).join('');
   $('structSel').value = S.struct;
@@ -2893,10 +2896,73 @@ function buildStatsM3CardsHtml(now){
   return conqHtml + reflexHtml;
 }
 
+function buildOpeningHorizonHtml(g, now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const hz = computeOpeningHorizon(g, t);
+  const segsHtml = hz.segments.map(seg => {
+    const ttl = 'm' + seg.m + ': ' + (seg.total > 0 ? (seg.autoCnt + '/' + seg.total + ' auto (' + seg.pct + '%)') : 'no Core move') + (seg.hasErr ? ' · weak spot' : '');
+    return '<div class="st-hz-seg hz-' + seg.cls + (seg.hasErr ? ' has-err' : '') + '" data-hz-m="' + seg.m + '" title="' + escHtml(ttl) + '">' +
+      (seg.hasErr ? '<i class="st-hz-dot" aria-hidden="true"></i>' : '') +
+    '</div>';
+  }).join('');
+
+  let tickHtml = '';
+  let otbTxt = '';
+  if(hz.avgExitMove !== null && typeof hz.avgExitMove === 'number' && Number.isFinite(hz.avgExitMove)){
+    const exitLbl = Math.abs(hz.avgExitMove) >= 1e6 ? String(hz.avgExitMove) : hz.avgExitMove.toFixed(1);
+    otbTxt = 'OTB m' + exitLbl;
+    if(hz.avgExitMove > 0){
+      const tickPct = Math.round(Math.max(0, Math.min(100, (hz.avgExitMove / 12) * 100)) * 10) / 10;
+      tickHtml = '<span class="st-hz-tick" data-hz-exit="' + escHtml(exitLbl) + '" style="left:' + tickPct + '%" title="' + escHtml('Avg OTB exit: m' + exitLbl) + '"></span>';
+    }
+  }
+  const safeTxt = hz.safeTo > 0 ? ('Safe m1-m' + hz.safeTo) : 'Building m1';
+  return '<div class="st-hz-wrap" data-hz-safe="' + hz.safeTo + '">' +
+    '<div class="st-hz-bar" role="img" aria-label="' + escHtml('Ply automaticity horizon m1 to m12, ' + safeTxt) + '">' +
+      segsHtml + tickHtml +
+    '</div>' +
+    '<div class="st-hz-cap">' +
+      '<span class="st-hz-safe' + (hz.safeTo > 0 ? ' is-safe' : '') + '">' + escHtml(safeTxt) + '</span>' +
+      (otbTxt ? '<span class="st-hz-otb">' + escHtml(otbTxt) + '</span>' : '') +
+    '</div>' +
+  '</div>';
+}
+
+function buildStructureRowsHtml(coreLines, now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const rows = computeStructureStats(coreLines, t);
+  if(!rows.length){
+    return '<div style="color:var(--mute);padding:6px 0">No active Core structures to show.</div>';
+  }
+  return rows.map(row => {
+    const pct = Math.max(0, Math.min(100, Number.isFinite(row.pct) ? row.pct : 0));
+    const hasOtb = row.scoreN >= 2 && row.otbPct !== null && Number.isFinite(row.otbPct);
+    const otbCls = hasOtb ? (row.otbPct <= 40 ? ' is-low' : (row.otbPct >= 60 ? ' is-hi' : '')) : '';
+    const otbChip = hasOtb
+      ? '<span class="st-otb-chip' + otbCls + '" data-st-otb="1">OTB ' + escHtml(row.otbPct + '% (' + row.scoreN + ')') + '</span>'
+      : '';
+    const rowAttr = row.isOther
+      ? 'class="st-row st-struct-row is-other" data-st-other="1"'
+      : 'class="st-row st-struct-row" data-st-struct="' + escHtml(row.tag) + '" style="cursor:pointer"';
+    const goCue = row.isOther ? '' : '<span class="st-go-lbl">Filter ▶</span>';
+    return '<div ' + rowAttr + '>' +
+      '<div class="st-info">' +
+        '<div class="st-struct-top">' +
+          '<span class="st-struct-name">' + escHtml(row.tag) + ' <span class="st-struct-cnt">(' + row.total + ')</span></span>' +
+          otbChip +
+        '</div>' +
+        '<div class="st-sub">' + row.mastered + ' / ' + row.total + ' mastered · ' + pct + '%</div>' +
+        '<div class="st-prog"><div class="st-prog-fill ' + (pct >= 70 ? '' : 'mid') + '" style="width:' + pct + '%"></div></div>' +
+      '</div>' +
+      goCue +
+    '</div>';
+  }).join('');
+}
+
 (function initStatsPanel(){
   const btn = $('statsTogBtn'), panel = $('statsPanel');
   if(!btn || !panel) return;
-  let subTab = 'progress', scope = 'tab', showFixed = false, showAllGrp = false;
+  let subTab = 'progress', scope = 'tab', showFixed = false, showAllGrp = false, grpView = 'opening';
 
   function collectMistakes(lines){
     const now = Date.now(), seen = new Map();
@@ -3009,18 +3075,21 @@ function buildStatsM3CardsHtml(now){
     }).join('') : '<div style="color:var(--mute);padding:6px 0">No '+(showFixed?'':'active ')+'wrong moves logged in this view yet.</div>';
 
     const groupsToShow = showAllGrp ? allGroups() : allGroups().filter(g=>S.activeGids.includes(g.id));
-    const grpRows = groupsToShow.map(g=>{
-      const gl = (g.ok || []).filter(l=>tierOf(l)!=='off'); if(!gl.length) return '';
-      const gm = gl.filter(isMastered).length;
-      const glk = gl.filter(l=>!isLearning(recOf(l)) && (recOf(l).ivl||0)>=1).length;
-      const gd = gl.filter(l=>tierOf(l)==='core' && !isNew(l) && isDue(l,now)).length;
-      const pct = Math.round(100*gm/gl.length);
-      return '<div class="st-row" data-st-gid="'+escHtml(g.id)+'" style="cursor:pointer">' +
-        '<div class="st-info"><div class="st-mv">'+(g.side==='w'?'♙':'♟')+' '+escHtml(g.name)+'</div>' +
-        '<div class="st-sub">'+gm+' mastered · '+glk+' locked ≥1d · '+gd+' due ('+gl.length+' lines)</div>' +
-        '<div class="st-prog"><div class="st-prog-fill '+(pct>=70?'':'mid')+'" style="width:'+pct+'%"></div></div></div>' +
-        '<span style="color:var(--mute);font-size:11px">Open ▶</span></div>';
-    }).join('');
+    const grpRows = grpView === 'opening'
+      ? groupsToShow.map(g=>{
+          const gl = (g.ok || []).filter(l=>tierOf(l)!=='off'); if(!gl.length) return '';
+          const gm = gl.filter(isMastered).length;
+          const glk = gl.filter(l=>!isLearning(recOf(l)) && (recOf(l).ivl||0)>=1).length;
+          const gd = gl.filter(l=>tierOf(l)==='core' && !isNew(l) && isDue(l,now)).length;
+          const pct = Math.round(100*gm/gl.length);
+          return '<div class="st-row st-op-row" data-st-gid="'+escHtml(g.id)+'" style="cursor:pointer">' +
+            '<div class="st-info"><div class="st-mv">'+(g.side==='w'?'♙':'♟')+' '+escHtml(g.name)+'</div>' +
+            '<div class="st-sub">'+gm+' mastered · '+glk+' locked ≥1d · '+gd+' due ('+gl.length+' lines)</div>' +
+            '<div class="st-prog"><div class="st-prog-fill '+(pct>=70?'':'mid')+'" style="width:'+pct+'%"></div></div>' +
+            buildOpeningHorizonHtml(g, now) + '</div>' +
+            '<span class="st-go-lbl">Open ▶</span></div>';
+        }).join('')
+      : buildStructureRowsHtml(coreLines, now);
 
     panel.innerHTML = header +
       '<div class="st-grid">' +
@@ -3038,14 +3107,21 @@ function buildStatsM3CardsHtml(now){
         '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +
         '<button id="stFixBtn" class="st-sel">'+(showFixed?'Incl. Fixed':'Active Only')+'</button>' +
       '</span></div>' + mHtml +
-      '<div class="st-sec"><span>By Opening</span><button id="stGrpTogBtn" class="st-sel">'+(showAllGrp?'All':'Active Only')+'</button></div>' + grpRows;
+      '<div class="st-sec st-grp-hd">' +
+        '<div class="st-seg" role="group" aria-label="Breakdown view">' +
+          '<button type="button" class="st-seg-btn'+(grpView==='opening'?' on':'')+'" data-st-gview="opening" aria-pressed="'+(grpView==='opening'?'true':'false')+'">By Opening</button>' +
+          '<button type="button" class="st-seg-btn'+(grpView==='struct'?' on':'')+'" data-st-gview="struct" aria-pressed="'+(grpView==='struct'?'true':'false')+'">By Structure</button>' +
+        '</div>' +
+        (grpView==='opening' ? '<button id="stGrpTogBtn" class="st-sel">'+(showAllGrp?'All':'Active Only')+'</button>' : '') +
+      '</div>' + grpRows;
 
     $('stCloseBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
     panel.querySelectorAll('[data-stab]').forEach(b=>b.onclick=()=>{ subTab=b.dataset.stab; renderStatsPanel(); });
     if($('stSpotAllBtn')) $('stSpotAllBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); toggleSpotDrill(true, scope==='all'?'all':'tab'); };
     $('stScopeBtn').onclick = ()=>{ scope=(scope==='all')?'tab':'all'; renderStatsPanel(); };
     $('stFixBtn').onclick = ()=>{ showFixed=!showFixed; renderStatsPanel(); };
-    $('stGrpTogBtn').onclick = ()=>{ showAllGrp=!showAllGrp; renderStatsPanel(); };
+    panel.querySelectorAll('[data-st-gview]').forEach(b=>b.onclick=()=>{ const v=b.dataset.stGview; if(v==='opening'||v==='struct'){ grpView=v; renderStatsPanel(); } });
+    if($('stGrpTogBtn')) $('stGrpTogBtn').onclick = ()=>{ showAllGrp=!showAllGrp; renderStatsPanel(); };
     panel.querySelectorAll('button[data-st-learn]').forEach(b=>{
       b.onclick = ()=>{ const m=mistakes[+b.dataset.stLearn]; if(m){ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); openLineInLearn(m.l, m.ply); } };
     });
@@ -3071,6 +3147,33 @@ function buildStatsM3CardsHtml(now){
         panel.style.display='none'; btn.classList.remove('on');
         if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         buildTabs(); buildStructSel(); buildSel(); startLine(true);
+      };
+    });
+    panel.querySelectorAll('[data-st-struct]').forEach(el=>{
+      el.onclick = ()=>{
+        const stTag = el.dataset.stStruct;
+        if(!stTag) return;
+        penalizeIfDirty(); exitSpotDrill(); exitSandbox(true); cancelBlitzRun();
+        if(S.mode !== 'drill'){
+          S.mode = 'drill';
+          document.querySelectorAll('#modeSeg button').forEach(x=>{
+            x.classList.toggle('on', x.dataset.mode === 'drill');
+            x.classList.remove('blitz-on');
+          });
+          if($('blitzHud')) $('blitzHud').style.display = 'none';
+          if($('blitzOver')) $('blitzOver').style.display = 'none';
+        }
+        if(S.subtreeFilter && typeof clearSubtreeFilter === 'function') clearSubtreeFilter();
+        S.tab = TABS.length - 1;
+        S.filt = 'all';
+        S.struct = stTag;
+        S.sel = 'random';
+        S._learnPinnedSel = false;
+        panel.style.display = 'none'; btn.classList.remove('on');
+        if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+        buildFilt(); buildTabs(); buildStructSel(); buildSel();
+        if(window.__syncFilterBtn) window.__syncFilterBtn();
+        startLine(true);
       };
     });
   }

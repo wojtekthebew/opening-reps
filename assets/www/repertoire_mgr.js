@@ -235,7 +235,7 @@ const passType=l=>{
   if(S.filt==='extra') return t==='extra'||t==='alt';
   return t===S.filt;
 };
-const passStruct=l=>S.struct==='all'||(l.p&&l.p.st===S.struct);
+const passStruct = l => S.struct === 'all' || !!(l && l.p && typeof l.p.st === 'string' && l.p.st.trim() === S.struct);
 function passSubtree(l){
   const sf = S.subtreeFilter;
   if(!sf || !sf.path || !sf.path.length) return true;

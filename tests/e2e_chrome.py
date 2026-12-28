@@ -235,6 +235,66 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         and m3_empty["pScrollW"] <= m3_empty["pClientW"] + 2,
         str(m3_empty),
     )
+    m4_empty = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const opBtn = p ? p.querySelector('[data-st-gview="opening"]') : null;
+            const stBtn = p ? p.querySelector('[data-st-gview="struct"]') : null;
+            const firstRow = p ? p.querySelector('[data-st-gid]') : null;
+            const segs = firstRow ? firstRow.querySelectorAll('.st-hz-seg').length : 0;
+            const dots = firstRow ? firstRow.querySelectorAll('.st-hz-dot').length : 0;
+            const ticks = firstRow ? firstRow.querySelectorAll('.st-hz-tick').length : 0;
+            const rowTxt = firstRow ? firstRow.textContent : '';
+            const openDocW = document.documentElement.scrollWidth;
+            const openPSW = p ? p.scrollWidth : 0;
+            const openPCW = p ? p.clientWidth : 0;
+            if (stBtn) stBtn.click();
+            const grpTogHidden = !document.getElementById('stGrpTogBtn');
+            const structRows = p ? p.querySelectorAll('[data-st-struct]').length : 0;
+            const otherRow = p ? p.querySelector('[data-st-other="1"]') : null;
+            const otherNotFilterable = !!(otherRow && !otherRow.hasAttribute('data-st-struct'));
+            const stTxt = p ? p.textContent : '';
+            const structDocW = document.documentElement.scrollWidth;
+            const structPSW = p ? p.scrollWidth : 0;
+            const structPCW = p ? p.clientWidth : 0;
+            const backOp = p ? p.querySelector('[data-st-gview="opening"]') : null;
+            if (backOp) backOp.click();
+            return {
+                hasToggle: !!(opBtn && stBtn && opBtn.classList.contains('on')),
+                segs,
+                dots,
+                ticks,
+                hasBuilding: rowTxt.includes('Building m1'),
+                grpTogHidden,
+                structRows,
+                otherNotFilterable,
+                noBadNums: !stTxt.includes('NaN') && !stTxt.includes('undefined') && !stTxt.includes('Infinity'),
+                openDocW,
+                openPSW,
+                openPCW,
+                structDocW,
+                structPSW,
+                structPCW
+            };
+        }"""
+    )
+    check(
+        "M4 empty #statsPanel renders By Opening 12-seg horizon & By Structure toggle with 0 overflow",
+        m4_empty["hasToggle"]
+        and m4_empty["segs"] == 12
+        and m4_empty["dots"] == 0
+        and m4_empty["ticks"] == 0
+        and m4_empty["hasBuilding"]
+        and m4_empty["grpTogHidden"]
+        and m4_empty["structRows"] >= 5
+        and m4_empty["otherNotFilterable"]
+        and m4_empty["noBadNums"]
+        and m4_empty["openDocW"] <= inner_w + 1
+        and m4_empty["openPSW"] <= m4_empty["openPCW"] + 2
+        and m4_empty["structDocW"] <= inner_w + 1
+        and m4_empty["structPSW"] <= m4_empty["structPCW"] + 2,
+        str(m4_empty),
+    )
     page.click("#statsTogBtn")
 
     # 3. Hint disabled in Learn mode and after line ends in Drill
@@ -652,6 +712,187 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         and m3_seed["docScrollW"] <= inner_w + 1
         and m3_seed["pScrollW"] <= m3_seed["pClientW"] + 2,
         str(m3_seed),
+    )
+
+    # 3f. Milestone 4: Seeded #statsPanel By Opening 12-segment horizon strip + By Structure toggle & tap-to-filter via S.struct
+    m4_setup = page.evaluate(
+        r"""() => {
+            const now = Date.now();
+            window.__m4Saved = {
+                st: JSON.parse(JSON.stringify(ST)),
+                pm: JSON.parse(JSON.stringify(POS_M)),
+                pe: JSON.parse(JSON.stringify(POS_ERR)),
+                tab: S.tab,
+                filt: S.filt,
+                struct: S.struct,
+                sel: S.sel,
+                sub: S.subtreeFilter ? JSON.parse(JSON.stringify(S.subtreeFilter)) : null
+            };
+            ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 };
+            clearGameCache();
+
+            const scGrp = allGroups().find(g => g.id === 'sc');
+            const scCore = (scGrp && scGrp.ok || []).filter(l => tierOf(l) === 'core');
+            // Seed automatic positions on m1..m3 (plies 0, 2, 4) across all Scotch Core lines + practiced on m4 (ply 6)
+            const seenAuto = new Set();
+            scCore.forEach(l => {
+                [0, 2, 4].forEach(k => {
+                    if (l.keys[k] && l.moves[k] && !seenAuto.has(l.keys[k])) {
+                        seenAuto.add(l.keys[k]);
+                        POS_M[l.keys[k]] = { ok: 5, last: now - 1000, bad: 0, S: 30, mv: moveKeyOf(l.moves[k]) };
+                    }
+                });
+                if (l.keys[6] && !POS_M[l.keys[6]]) {
+                    POS_M[l.keys[6]] = { ok: 1, last: now - 1000, bad: 0, S: 1, mv: moveKeyOf(l.moves[6]) };
+                }
+            });
+            // Unresolved POS_ERR at m3 (ply 4) -> red dot on m3 & Safe m1-m2 caption
+            const m3Pk = scCore[0].keys[4];
+            POS_ERR[m3Pk] = { streak: 0, lastOk: 0, moves: { c3: { cnt: 2, last: now - 1000, first: now - 5000 } } };
+
+            // Master several Open Center lines & build 2 real Scotch Core leaf games for OTB horizon chip (scoreN === 2) + gidDepths blue tick
+            const ocLines = scCore.filter(l => l.p && l.p.st === 'Open Center' && l.sans && l.sans.length >= 8);
+            const leafLine = ocLines[0];
+            ocLines.slice(0, 5).forEach(l => {
+                ST[l.id] = { reps: 5, ivl: 12, S: 12, D: 5, due: now + 12*DAY, lastRev: now - DAY, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 };
+            });
+            const games = [
+                { id: 'm4_g1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1250, score: 1, initSec: 300, incSec: 0, sans: leafLine.sans.slice(), clk: null },
+                { id: 'm4_g2', ts: now - 4000, side: 'w', speed: 'blitz', rated: true, oppElo: 1260, score: 0.5, initSec: 300, incSec: 0, sans: leafLine.sans.slice(), clk: null }
+            ];
+            mergeGamesIntoCache(games, 'm4_e2e');
+            recomputeGameScan();
+
+            const panel = document.getElementById('statsPanel');
+            if (panel.style.display !== 'none') document.getElementById('statsTogBtn').click();
+            document.getElementById('statsTogBtn').click();
+
+            const scRow = panel.querySelector('[data-st-gid="sc"]');
+            const segs = scRow ? [...scRow.querySelectorAll('.st-hz-seg')] : [];
+            const m1Green = !!(segs[0] && segs[0].classList.contains('hz-green'));
+            const m2Green = !!(segs[1] && segs[1].classList.contains('hz-green'));
+            const m3HasDot = !!(segs[2] && segs[2].querySelector('.st-hz-dot'));
+            const tick = scRow ? scRow.querySelector('.st-hz-tick') : null;
+            const bar = scRow ? scRow.querySelector('.st-hz-bar') : null;
+            const barRect = bar ? bar.getBoundingClientRect() : null;
+            const tickRect = tick ? tick.getBoundingClientRect() : null;
+            const tickInsideBar = !!(barRect && tickRect && tickRect.left >= barRect.left - 2 && tickRect.right <= barRect.right + 2);
+            const capTxt = scRow ? (scRow.querySelector('.st-hz-cap') || {}).textContent : '';
+            const docScrollW = document.documentElement.scrollWidth;
+            const pScrollW = panel.scrollWidth;
+            const pClientW = panel.clientWidth;
+            return {
+                segCnt: segs.length,
+                m1Green,
+                m2Green,
+                m3HasDot,
+                hasTick: !!tick,
+                tickInsideBar,
+                hasSafeM1M2: capTxt.includes('Safe m1-m2'),
+                hasOtbMove: /OTB m\d+\.\d/.test(capTxt),
+                noBadNums: !capTxt.includes('NaN') && !capTxt.includes('undefined') && !capTxt.includes('Infinity'),
+                docScrollW,
+                pScrollW,
+                pClientW
+            };
+        }"""
+    )
+    check(
+        "M4 seeded #statsPanel By Opening renders 12-seg horizon, red POS_ERR dot, blue OTB exit tick & Safe m1-m2 with 0 overflow",
+        m4_setup["segCnt"] == 12
+        and m4_setup["m1Green"]
+        and m4_setup["m2Green"]
+        and m4_setup["m3HasDot"]
+        and m4_setup["hasTick"]
+        and m4_setup["tickInsideBar"]
+        and m4_setup["hasSafeM1M2"]
+        and m4_setup["hasOtbMove"]
+        and m4_setup["noBadNums"]
+        and m4_setup["docScrollW"] <= inner_w + 1
+        and m4_setup["pScrollW"] <= m4_setup["pClientW"] + 2,
+        str(m4_setup),
+    )
+
+    # Toggle to By Structure, verify Other Plans + OTB horizon chip (scoreN >= 2) + 0 overflow
+    page.click('#statsPanel [data-st-gview="struct"]')
+    page.wait_for_timeout(120)
+    m4_struct = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const ocRow = p ? p.querySelector('[data-st-struct="Open Center"]') : null;
+            const otbChip = ocRow ? ocRow.querySelector('.st-otb-chip') : null;
+            const otherRow = p ? p.querySelector('[data-st-other="1"]') : null;
+            const txt = p ? p.textContent : '';
+            return {
+                structBtnOn: !!(p && p.querySelector('[data-st-gview="struct"].on')),
+                hasOcRow: !!ocRow,
+                otbChipTxt: otbChip ? otbChip.textContent : '',
+                hasOtherNonClickable: !!(otherRow && !otherRow.hasAttribute('data-st-struct') && otherRow.textContent.includes('Other Plans')),
+                noBadNums: !txt.includes('NaN') && !txt.includes('undefined') && !txt.includes('Infinity'),
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p ? p.scrollWidth : 0,
+                pClientW: p ? p.clientWidth : 0
+            };
+        }"""
+    )
+    check(
+        "M4 seeded #statsPanel By Structure renders OTB horizon chip (scoreN>=2) & non-filterable Other Plans with 0 overflow",
+        m4_struct["structBtnOn"]
+        and m4_struct["hasOcRow"]
+        and m4_struct["otbChipTxt"] == "OTB 75% (2)"
+        and m4_struct["hasOtherNonClickable"]
+        and m4_struct["noBadNums"]
+        and m4_struct["docScrollW"] <= inner_w + 1
+        and m4_struct["pScrollW"] <= m4_struct["pClientW"] + 2,
+        str(m4_struct),
+    )
+
+    # Tap-to-filter via S.struct even when S.filt='hard' and subtreeFilter was active
+    page.evaluate("() => { S.filt = 'hard'; S.subtreeFilter = { path: ['e4'], label: '1.e4', side: 'w' }; }")
+    page.click('#statsPanel [data-st-struct="Open Center"]')
+    page.wait_for_timeout(150)
+    m4_tap = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const res = {
+                panelClosed: !!(p && p.style.display === 'none'),
+                structSet: S.struct === 'Open Center',
+                onMixAll: S.tab === TABS.length - 1,
+                filtReset: S.filt === 'all',
+                subCleared: S.subtreeFilter === null,
+                selMatches: document.getElementById('structSel').value === 'Open Center',
+                filterDot: (document.getElementById('filterTogBtn').textContent || '').includes('•'),
+                docScrollW: document.documentElement.scrollWidth
+            };
+            // Reset grpView back to 'opening' and restore clean state for subsequent E2E checks
+            document.getElementById('statsTogBtn').click();
+            const opBtn = p.querySelector('[data-st-gview="opening"]');
+            if (opBtn) opBtn.click();
+            document.getElementById('statsTogBtn').click();
+
+            clearGameCache();
+            const sv = window.__m4Saved;
+            ST = sv.st; POS_M = sv.pm; POS_ERR = sv.pe;
+            S.tab = sv.tab; S.filt = sv.filt; S.struct = sv.struct; S.sel = sv.sel; S.subtreeFilter = sv.sub;
+            delete window.__m4Saved;
+            save(); savePosM(); savePosErr();
+            buildFilt(); buildTabs(); buildStructSel(); buildSel();
+            if (window.__syncFilterBtn) window.__syncFilterBtn();
+            startLine(true);
+            return res;
+        }"""
+    )
+    check(
+        "M4 tapping By Structure row sets S.struct on Mix all, clears subtreeFilter, closes #statsPanel with 0 overflow",
+        m4_tap["panelClosed"]
+        and m4_tap["structSet"]
+        and m4_tap["onMixAll"]
+        and m4_tap["filtReset"]
+        and m4_tap["subCleared"]
+        and m4_tap["selMatches"]
+        and m4_tap["filterDot"]
+        and m4_tap["docScrollW"] <= inner_w + 1,
+        str(m4_tap),
     )
 
     # 4. Real backup import & reload persistence (v: 6 snap)
