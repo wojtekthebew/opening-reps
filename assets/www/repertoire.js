@@ -286,7 +286,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Qf6 7.Qe2 Nge7 8.Be3 O-O 9.O-O-O d6 10.f3",
         "i": "Main Potter setup: kick Bc5 to b6, cover f2 with Qe2, contest b6 with Be3, castle long, and fortify e4 with f3.",
         "k": "",
-        "leg": "sc0",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
           "g": "Opposite-side castling with a rock-solid center and a ready-made kingside pawn storm.",
@@ -300,7 +300,9 @@ window.DATA = [
             "r:h7"
           ]
         },
-        "t": "core"
+        "c": {
+          "18": "Potter setup: opposite-side castling with kingside storm."
+        }
       },
       {
         "id": "sc_potter_qf6_bxe3",
@@ -308,7 +310,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Qf6 7.Qe2 Nge7 8.Be3 Bxe3 9.Qxe3 d6 10.O-O-O O-O 11.f4",
         "i": "When Black trades on e3, your queen lands actively on e3 and 11.f4 starts a fast kingside steamroll.",
         "k": "",
-        "leg": "sc4",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
           "g": "Centralized queen, castled king, and an easy f4–e5 or g4–h4 attack against Black's kingside.",
@@ -321,8 +323,7 @@ window.DATA = [
             "r:g7",
             "r:f5"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_potter_nf6",
@@ -330,7 +331,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Nf6 7.Qe2 O-O 8.Be3 d5 9.O-O-O d4 10.Nb5 Nxe4 11.N3xd4 Nxd4 12.Nxd4",
         "i": "When Black strikes with 8...d5 and forks with 9...d4, sidestep with 10.Nb5! After 10...Nxe4 11.N3xd4 Nxd4 12.Nxd4 White holds the d4 outpost and a queenside majority.",
         "k": "",
-        "leg": "sc5",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Control the open d-file and centralize the knight on d4 after liquidating d5.",
@@ -343,49 +344,29 @@ window.DATA = [
             "r:d4"
           ]
         },
-        "t": "core"
-      },
-      {
-        "id": "sc_potter_d6",
-        "n": "Potter 6...d6 8.Be3 Bxe3 (13.a3 clamp)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 Bxe3 9.Qxe3 O-O 10.f3 Be6 11.O-O-O Bxb3 12.cxb3 a5 13.a3",
-        "i": "Trading 8...Bxe3 only activates White's queen, and 11...Bxb3 12.cxb3 opens the c-file. Stop Black's queenside pawn storm with 13.a3, and on the kingside play h3—NOT h4, which gives Black's knight g4.",
-        "k": "",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Neutralize Black's queenside advance with a3, use the semi-open c-file, and expand carefully.",
-          "b": "Prepare g4 with h3 (never h4).",
-          "r": "Bring Kb1, Rc1, and Bc4/Bd3 into active posts.",
-          "w": "Do NOT play h4—it weakens g4 and lets Black's knight hop into g4 with tempo.",
-          "a": [
-            "g:a2-a3",
-            "g:h2-h3",
-            "b:h1-c1",
-            "r:g4"
-          ]
-        },
-        "t": "core"
+        "c": {
+          "22": "Hold the d4 outpost and queenside majority."
+        }
       },
       {
         "id": "sc_potter_a5",
         "n": "Potter 6...a5 (7.a4 + 8.Qe2)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 a5 7.a4 Nf6 8.Qe2 d6 9.Be3 Bxe3 10.Qxe3",
-        "i": "Stop ...a4 with 7.a4, then stick to the core Potter plan: 8.Qe2 + 9.Be3 + O-O-O.",
+        "i": "Meet 6...a5 with 7.a4, stopping ...a4 and permanently securing b5/c4. Continue 8.Qe2, 9.Be3 Bxe3 10.Qxe3 with easy central play.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Space Edge",
-          "g": "Black weakened b5 permanently with ...a5, giving you a crushing double pin and easy kingside castling.",
-          "b": "Play Nd5 (exploiting the pins!) or O-O + f4 to crack open the center.",
-          "r": "Castle O-O, jump Nd5, and put Re1 on the e-file while Black's knights are paralyzed.",
-          "w": "Because you played a4, castle kingside (O-O) instead of O-O-O so your king stays rock-solid.",
+          "g": "7.a4 freezes Black's queenside and leaves b5 permanently weakened while White keeps the standard Potter setup.",
+          "b": "Support the center with f2-f4 or jump Nd5 once pieces are developed and kings are castled.",
+          "r": "Castle O-O or O-O-O depending on taste, place rooks on e1/d1, and route the knight toward d5.",
+          "w": "Because a4 weakened b4 slightly and opened the queenside, don't rush O-O-O blindly into ...b5/counterplay — check O-O vs O-O-O carefully.",
           "a": [
+            "g:a2-a4",
             "b:c3-d5",
-            "b:e1-g1",
-            "r:f6",
-            "r:c6"
+            "r:b5"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_potter_nge7",
@@ -393,6 +374,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Nge7 7.Qe2 O-O 8.Be3 d5 9.O-O-O Be6 10.exd5 Bxd5 11.Nxd5 Nxd5 12.c4",
         "i": "Meeting 6...Nge7 with 7.Qe2 and 8.Be3 invites 8...d5 9.O-O-O Be6, where 10.exd5 Bxd5 11.Nxd5 Nxd5 12.c4! pins the knight to Black's queen along the d-file and wins material.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Exploit the d-file pin created by O-O-O to win the pinned d5-knight with c4.",
@@ -405,7 +387,9 @@ window.DATA = [
             "r:d5"
           ]
         },
-        "t": "core"
+        "c": {
+          "22": "Pin and win the d5 knight along the d-file."
+        }
       },
       {
         "id": "sc_potter_bb4",
@@ -413,6 +397,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb4+ 6.c3 Be7 7.Bb5",
         "i": "After gaining c3 for free against the check, develop the bishop actively to b5 to pressure c6 and inhibit ...d5.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Use the extra central tempo from c3 to clamp down with Bb5 and castle smoothly.",
@@ -424,7 +409,6 @@ window.DATA = [
             "r:c6"
           ]
         },
-        "t": "core",
         "c": {
           "10": "Block the check while gaining a free tempo on the bishop and building a strong center.",
           "12": "Develop Bb5 (not Bc4!) to pin/pressure c6 and clamp down on ...d5!"
@@ -433,9 +417,10 @@ window.DATA = [
       {
         "id": "sc_4qf6_bc5",
         "n": "4...Qf6 5.Nb5! Bc5",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bc5 6.Qe2 Bb6 7.N1c3 Nge7 8.Be3 O-O 9.Bxb6 cxb6 10.O-O-O",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bc5 6.Qe2 Bb6 7.N1c3 Nge7 8.Be3 O-O 9.Bxb6 cxb6 10.O-O-O a6 11.Nd6 Nd4 12.Qd3 Qxd6 13.Qxd4 Qxd4 14.Rxd4",
         "i": "Recommended 5.Nb5! hits c7; after 5...Bc5 6.Qe2 defends f2 and 9.Bxb6 wrecks Black's queenside.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Space Edge",
           "g": "Black has ugly doubled b-pawns, a backward d-pawn, and your pieces dominate the d-file.",
@@ -448,8 +433,7 @@ window.DATA = [
             "r:d6",
             "r:b6"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_4qf6_kd8",
@@ -457,6 +441,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Kd8 6.N1c3 Bc5 7.Be3 Bxe3 8.fxe3 Nge7 9.Qd2 a6 10.Nd4",
         "i": "Develop fast with 7.Be3! instead of defending passively—after 7...Bxe3 8.fxe3 White dominates the f-file and centralizes Nd4.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Black's king is stuck on d8 and your pieces are ready to flood the central files.",
@@ -469,8 +454,7 @@ window.DATA = [
             "r:d8",
             "r:c7"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_4qf6_bb4",
@@ -478,6 +462,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bb4+ 6.c3 Ba5 7.Be3 a6 8.Nd4 Nge7 9.Be2 O-O 10.O-O",
         "i": "6.c3 kicks the bishop offside to a5; retreat Nd4, castle cleanly, and enjoy a huge center.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Space Edge",
           "g": "Clean central control and faster development while Black's a5 bishop and f6 queen are misplaced.",
@@ -490,74 +475,7 @@ window.DATA = [
             "r:a5",
             "r:d5"
           ]
-        },
-        "t": "core"
-      },
-      {
-        "id": "sc_mieses",
-        "n": "4...Nf6 (Mieses)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nxc6 bxc6 6.e5 Qe7 7.Qe2 Nd5 8.c4 Ba6 9.b3 g6 10.f4",
-        "i": "Kick the knight with e5 + c4, protect c4 with b3, and cement e5 with 10.f4 against ...g6.",
-        "k": "",
-        "leg": "sc2",
-        "p": {
-          "st": "Space Edge",
-          "g": "You have a big central space edge and Black has split, awkward queenside pawns.",
-          "b": "Push f4 later to support e5, or g3 + Bg2 to dominate the long diagonal.",
-          "r": "Develop Bb2, g3–Bg2, Nd2–e4 (or f3), and O-O-O or O-O depending on Black's king.",
-          "w": "Black will target your e5 pawn with ...g6 + ...Bg7 + ...O-O-O or ...f6—keep e5 overprotected.",
-          "a": [
-            "b:c1-b2",
-            "g:g2-g3",
-            "r:e5",
-            "r:c6"
-          ]
-        },
-        "t": "alt"
-      },
-      {
-        "id": "sc_nxd4",
-        "n": "4...Nxd4 5.Qxd4",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bg5 Be7 8.O-O-O O-O 9.f4",
-        "i": "Centralized queen, rapid development, and opposite-side castling.",
-        "k": "",
-        "leg": "sc3",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "You have a massive space and development lead with kings on opposite wings.",
-          "b": "Launch f4 + e5 (or h4–g4–g5) to rip open Black's castled king before their queenside attack starts.",
-          "r": "Put Rhe1 on the e-file, keep Bc4/Be2 flexible, and retreat Qd4 to d2/e3 if Black plays ...Be6/...c5.",
-          "w": "Black wants ...c5, ...Be6, ...a6, and ...b5 to storm your c1 king—strike in the center first.",
-          "a": [
-            "g:f2-f4",
-            "g:h2-h4",
-            "r:g7",
-            "r:e5"
-          ]
-        },
-        "t": "core"
-      },
-      {
-        "id": "sc_mieses_nb6",
-        "n": "Mieses 8...Nb6",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nxc6 bxc6 6.e5 Qe7 7.Qe2 Nd5 8.c4 Nb6 9.Nd2",
-        "i": "Same Mieses bind with the knight pushed back to b6.",
-        "k": "",
-        "leg": "sc6",
-        "p": {
-          "st": "Space Edge",
-          "g": "Black's b6 knight is passive and their queenside pawns are broken.",
-          "b": "Play b3 + Bb2 and f4 to cement your e5 spearhead and squeeze Black.",
-          "r": "Route Nd2–f3 (or Ne4), develop g3 + Bg2 or Bd3, and castle kingside.",
-          "w": "Black will try ...Ba6, ...Qe6, and ...Bb4 to attack c4 and e5—defend c4 solidly with b3.",
-          "a": [
-            "g:b2-b3",
-            "b:d2-f3",
-            "r:e5",
-            "r:c6"
-          ]
-        },
-        "t": "alt"
+        }
       },
       {
         "id": "sc_steinitz",
@@ -565,7 +483,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qh4 5.Nc3 Bb4 6.Be2 Qxe4 7.Nb5 Bxc3+ 8.bxc3 Kd8 9.O-O Nf6 10.Re1 Re8 11.Be3 Qe5 12.c4 d6 13.Nd4",
         "i": "Let Black grab e4; 7.Nb5 forces ...Kd8, then O-O, Re1, and Be3 unleash a fierce attack. Stockfish: ~+0.7.",
         "k": "",
-        "leg": "sc7",
+        "t": "core",
         "p": {
           "st": "Gambit Attack",
           "g": "You gave up a pawn and wrecked your c-pawns, but Black's king is stuck on d8 and you have the bishop pair.",
@@ -578,8 +496,7 @@ window.DATA = [
             "r:d8",
             "r:c7"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_3d6",
@@ -587,8 +504,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Nf6 6.Nc3 Ng6 7.Be2 Be7 8.O-O O-O 9.Ne1",
         "i": "3...d6 4.d5 Nce7 (Space Bind)",
         "k": "",
-        "leg": "sc8",
         "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
         "c": {
           "8": "Stake out the c4+d5 space bind immediately before Black can challenge d5.",
           "10": "Develop Nc3 (not h3!) to overprotect e4 and control d5.",
@@ -598,10 +526,11 @@ window.DATA = [
       },
       {
         "id": "sc_blunder_nf6",
-        "n": "Blunder 5...Nf6? 6.e5!",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 Ng8 8.Nc3",
-        "i": "Punishes greedy 5...Nf6? (before ...d6) with 6.e5!, driving the knight all the way back to g8.",
-        "k": "p",
+        "n": "5...Nf6 6.e5 Qe7 7.Be3 Ng8 8...d6 (14.Rd1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 Ng8 8.Nc3 d6 9.Nd5 Qd7 10.exd6 Bxd6 11.Qxg7 Qe6 12.Qxh8 Qxd5 13.Qxg8+ Bf8 14.Rd1",
+        "i": "Punishes premature 5...Nf6 6.e5! Qe7 7.Be3 Ng8 with 8.Nc3 d6 9.Nd5! winning the g7 pawn and Black's rook.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Punish Blunder",
           "g": "Black wasted two moves moving the knight back to g8 and is hopelessly behind in development.",
@@ -614,8 +543,7 @@ window.DATA = [
             "r:c7",
             "r:e7"
           ]
-        },
-        "t": "trap"
+        }
       },
       {
         "id": "sc_nxd4_b6",
@@ -623,6 +551,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 b6 6.Nc3 Bb7 7.Bf4 Nf6 8.O-O-O Bc5 9.Qe5+ Be7 10.Qxc7 Qxc7 11.Bxc7 Bxe4 12.Re1",
         "i": "...b6 is way too slow in an open center; 9.Qe5+ disrupts Black's castling or wins c7. Stockfish: ~+1.5 White.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
           "g": "Massive development lead: your rooks are ready on the d-file while Black's king is stuck in the center.",
@@ -635,8 +564,7 @@ window.DATA = [
             "r:c7",
             "r:e8"
           ]
-        },
-        "t": "core"
+        }
       },
       {
         "id": "sc_nxd4_qf6",
@@ -670,6 +598,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d5 4.exd5 Qxd5 5.Nc3 Bb4 6.Bd2 Bxc3 7.Bxc3",
         "i": "Off-engine 3...d5?! hands you the bishop pair and an open center.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "You have the bishop pair and a lead in development.",
@@ -682,7 +611,9 @@ window.DATA = [
             "r:d5"
           ]
         },
-        "t": "extra"
+        "c": {
+          "12": "Bishop pair and lead in development."
+        }
       },
       {
         "id": "sc_4be7",
@@ -690,6 +621,7 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Be7 5.Nc3 Nf6 6.Nxc6 bxc6 7.e5",
         "i": "Passive 4...Be7?! lets you trade on c6 and kick the f6 knight with e5.",
         "k": "",
+        "t": "core",
         "p": {
           "st": "Space Edge",
           "g": "You have a big central space edge and Black has doubled c-pawns.",
@@ -701,90 +633,7 @@ window.DATA = [
             "g:f2-f4",
             "r:c6"
           ]
-        },
-        "t": "extra"
-      },
-      {
-        "id": "sc_potter_d6_d5",
-        "n": "Potter 6...d6 8.Be3 O-O 9...d5?!",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.O-O-O d5 10.exd5 Nxd5 11.Nxd5",
-        "i": "Premature ...d5 fails because d5 is attacked three times (e4, Nc3, Rd1) and only defended twice (Nf6, Qd8). After 10.exd5 Nxd5 11.Nxd5 White wins a clean piece.",
-        "k": "",
-        "p": {
-          "st": "Punish Blunder",
-          "g": "Convert the extra piece cleanly after winning on d5.",
-          "b": "Push f3 and g4 to consolidate and attack.",
-          "r": "Retreat knight via c3 if kicked by ...Bxe3+, then develop Bd3.",
-          "w": "Watch ...Bxe3+ 12.Nxe3 Qe7 pinning the knight; unpin with Qf2 or Qd2.",
-          "a": [
-            "b:c3-d5",
-            "b:d1-d5",
-            "r:d5"
-          ]
-        },
-        "t": "core"
-      },
-      {
-        "id": "sc_potter_d6_be6",
-        "n": "Potter 6...d6 8.Be3 O-O 9...Be6 (g4-g6 mate)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.O-O-O Be6 10.f3 Qd7 11.g4 h6 12.g5 hxg5 13.Bxg5 Nh7 14.h4 Nxg5 15.hxg5 f6 16.g6 Rfd8 17.Qh2 Kf8 18.Qh8+ Ke7 19.Qxg7+ Ke8 20.Rh8+ Bg8 21.Rxg8#",
-        "i": "Opposite-side castling kingside storm. 11...h6 gives White a hook to rip open the h-file with g5 and h4; after 15...f6 16.g6! shuts the king in completely for Qh2-h8+ and Rh8#.",
-        "k": "",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Rip open the h-file with g4-g5 and h4, then lock the king in with g6.",
-          "b": "Push g4-g5-g6 and h4 to open the h-file.",
-          "r": "Swing Qe2 to h2 and double with Rh1 on the open h-file.",
-          "w": "If Black plays 11...a5 instead of 11...h6, answer ...a4 cleanly with a3.",
-          "a": [
-            "g:g4-g5",
-            "g:h2-h4",
-            "b:e2-h2",
-            "r:h8"
-          ]
-        },
-        "t": "core"
-      },
-      {
-        "id": "sc_potter_d6_qe7",
-        "n": "Potter 6...d6 8.Be3 O-O 9...Qe7 (h5! sac)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.O-O-O Qe7 10.f3 Be6 11.g4 Nd7 12.h4 a5 13.a3 a4 14.Nd2 Rfe8 15.g5 g6 16.h5 gxh5 17.Bxb6 Nxb6 18.Rxh5",
-        "i": "Blunt Black's queenside push with 13.a3, then launch g4-g5 and h4-h5! If 16...gxh5, trade off Black's strong b6-bishop first with 17.Bxb6 before taking 18.Rxh5 on the open h-file.",
-        "k": "",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Open the h-file via h5! while neutralizing Black's ...a5-a4 counterplay with a3.",
-          "b": "Push g5 and h5 to crack open g6.",
-          "r": "Trade Bxb6, recapture Rxh5, and double rooks on the h-file.",
-          "w": "If Black declines with 16...Qf8 instead of 16...gxh5, push 17.f4 and activate Bh3.",
-          "a": [
-            "g:h4-h5",
-            "b:e3-b6",
-            "b:h1-h5",
-            "r:h7"
-          ]
-        },
-        "t": "core"
-      },
-      {
-        "id": "sc_4d6",
-        "n": "4...d6 (passive)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d6 5.Nc3 Nf6 6.Bg5 Be7 7.Qd2 O-O 8.O-O-O",
-        "i": "Passive 4...d6 gives you a free hand: pin with Bg5, play Qd2, and castle long.",
-        "k": "",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Massive development lead and opposite-side castling with a ready-made kingside storm.",
-          "b": "Launch f3 + g4 + h4–h5 to rip open Black's king.",
-          "r": "Bring Kb1, Rhe1, and push g4–g5.",
-          "w": "Black wants ...Nxd4 Qxd4 and ...Be6 + ...c5—push f3 and g4 fast.",
-          "a": [
-            "g:g2-g4",
-            "g:h2-h4",
-            "r:g7"
-          ]
-        },
-        "t": "alt"
+        }
       },
       {
         "id": "sc_pgn_1797399179649_0_0",
@@ -793,6 +642,18 @@ window.DATA = [
         "i": "Against passive 3...d6 4.d5 Nb8, grab the center cleanly with Be3, Bd3, and c4 before punishing ...c6/b5 with dxc6.",
         "k": "",
         "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Use the c4+d5 bind and lead in development against the retreating knight.",
+          "b": "Expand with c4 and push dxc6 when Black plays ...b5 or ...c6.",
+          "r": "Be3, Bd3, Nc3, and O-O dominate the center while Black lags on the queenside.",
+          "w": "Keep dxc6 timed so Black cannot smoothly recapture and equalize on d5.",
+          "a": [
+            "g:c2-c4",
+            "b:c1-e3",
+            "r:d6"
+          ]
+        },
         "c": {
           "8": "Develop actively to e3 FIRST (not c4 yet) so you control d4/b6 and keep flexible central tension.",
           "10": "Centralize the bishop on d3 to guard e4 and prepare kingside castling.",
@@ -803,10 +664,22 @@ window.DATA = [
       {
         "id": "sc_pgn_1797399488712_0_1",
         "n": "3...d6 4.d5 Nb4 (12.c4)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 c6 7.c3 Na6 8.Bxa6 bxa6 9.dxc6 Qc7 10.Qa4 Rb8 11.Nbd2 Be7 12.c4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 c6 7.c3 Na6 8.Bxa6 bxa6 9.dxc6 Qc7 10.Qa4 Rb8 11.Nbd2 Be7 12.c4 Rxb2 13.O-O",
         "i": "Against 3...d6 4.d5 Nb4, kick the knight with h3/c3 after securing e3, trade dark-squared bishops off, and seize c4.",
         "k": "",
         "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Punish Black's premature ...Nb4 knight hop with tempo moves and pressure along the queenside.",
+          "b": "Strike with c2-c3 kicking the knight, then c4 or dxe5/dxc6 to open lines.",
+          "r": "Bc1-e3, Qd1-a4+, and Nbd2 keep pressure on the backward d6 pawn and b-file.",
+          "w": "Meet ...Nxe4 with c3 and Qa4+; watch queenside counterplay on b2.",
+          "a": [
+            "g:c2-c3",
+            "b:d1-a4",
+            "r:d6"
+          ]
+        },
         "c": {
           "8": "Take away g4 from Black’s bishop/knight before committing c3.",
           "10": "Develop Be3 FIRST (not c3 yet) to guard d4 and prepare c3 kicking Nb4 with tempo.",
@@ -821,6 +694,18 @@ window.DATA = [
         "i": "Against 4...Be7?!, play Nxc6 to force ...dxc6, then trade queens with Qxd8+ and develop Bf4 to target c7.",
         "k": "",
         "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        },
         "c": {
           "10": "Snap up the knight FIRST (not e5!) to ruin Black’s structure with ...dxc6.",
           "12": "Trade queens on d8! Forces Bxd8, denying Black castling rights and keeping a clean endgame edge.",
@@ -833,7 +718,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Be7 5.Nc3 d6 6.Be3 Nf6 7.Qd2 O-O 8.O-O-O",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
       },
       {
         "id": "sc_4g6_bg7_nge7",
@@ -841,7 +738,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 Bg7 6.Nc3 Nge7 7.Qd2 O-O 8.O-O-O",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4g6_bg7_nf6",
@@ -849,7 +758,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 Bg7 6.Nc3 Nf6 7.Nxc6 bxc6 8.e5 Ng8 9.f4 d6 10.Qf3 Ne7 11.O-O-O O-O 12.Bc4",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4g6_bg7_bd7",
@@ -857,7 +778,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 Bg7 6.Nc3 Nf6 7.Nxc6 bxc6 8.e5 Ng8 9.f4 d6 10.Qf3 Bd7 11.O-O-O Ne7 12.Bc4",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4g6_d6_be6",
@@ -865,7 +798,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 d6 6.f3 Bg7 7.Nc3 Nxd4 8.Bxd4 Nf6 9.Qd2 O-O 10.O-O-O Be6 11.g4 c5 12.Be3 Qa5 13.Bh6 Bxa2 14.Bxg7 Kxg7 15.Nxa2 Qxa2 16.Qc3",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4g6_d6_h5_c5",
@@ -873,7 +818,19 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 d6 6.f3 Bg7 7.Nc3 Nxd4 8.Bxd4 Nf6 9.Qd2 O-O 10.O-O-O h5 11.h4 Be6 12.Be2 a6 13.g4 c5 14.Bxf6",
         "i": "",
         "k": "",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4g6_d6_h5_hxg4",
@@ -881,103 +838,167 @@ window.DATA = [
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 g6 5.Be3 d6 6.f3 Bg7 7.Nc3 Nxd4 8.Bxd4 Nf6 9.Qd2 O-O 10.O-O-O h5 11.h4 Be6 12.Be2 a6 13.g4 hxg4 14.h5 gxh5 15.fxg4 Bxg4 16.Bxg4 hxg4 17.Nd5",
         "i": "",
         "k": "",
-        "t": "core"
-      },
-      {
-        "id": "sc_4k_5d6_kf8",
-        "n": "4...Nf6 5.Nc3 d6 7...bxc6 (11...Kf8)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 dxe5 10.Nxc6 Bxc6 11.Qxc6+ Kf8 12.O-O",
-        "i": "",
-        "k": "g",
-        "t": "core"
-      },
-      {
-        "id": "sc_4k_5d6_nd7",
-        "n": "4...Nf6 5.Nc3 d6 7...bxc6 (11...Nd7)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 dxe5 10.Nxc6 Bxc6 11.Qxc6+ Nd7 12.Be3 O-O 13.O-O-O Bd6 14.Nb5 Nb6 15.Nxd6 cxd6 16.Qxd6 Qxd6 17.Rxd6 Nc4 18.Rd7 Nxe3 19.fxe3",
-        "i": "",
-        "k": "g",
-        "t": "core"
-      },
-      {
-        "id": "sc_4k_5d6_bxc6_oo",
-        "n": "4...Nf6 5.Nc3 d6 7...Bxc6 (9.O-O & 10.Nf5)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.O-O Be7 10.Nf5 O-O 11.b3 g6 12.Nxe7+ Qxe7 13.Bg5 Kg7 14.Qh3",
-        "i": "",
-        "k": "g",
-        "t": "core"
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Attack the fianchettoed kingside with Be3, f3, Qd2, and O-O-O.",
+          "b": "Push g4 and h4-h5 to pry open the h-file and trade off Black's dark-squared bishop.",
+          "r": "Qd2, Bh6/Bxg7, and Nd5 create decisive dark-square pressure.",
+          "w": "Beware ...Qa5 and ...Bxa2 ideas when Black counters on the queenside.",
+          "a": [
+            "g:g2-g4",
+            "b:e3-h6",
+            "r:g7"
+          ]
+        }
       },
       {
         "id": "sc_4k_5d6_bxc6_bd2",
         "n": "4...Nf6 5.Nc3 d6 7...Bxc6 (9.Bd2 Qg4)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Ng4 12.Qd3 Ne5 13.Qe2 Qg4 14.f3 Qd7 15.f4",
         "i": "",
-        "k": "g",
-        "t": "alt"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_dxc6_bg4",
         "n": "4...Nf6 5.Nc3 Bb4 6...dxc6 (8...Bg4)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 dxc6 7.Qxd8+ Kxd8 8.Bd2 Bg4 9.f3 Bh5 10.g4 Bg6 11.h4 h6 12.h5 Bh7 13.O-O-O Ke7 14.e5 Nd7 15.f4",
         "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_dxc6_be6_g6",
         "n": "4...Nf6 5.Nc3 Bb4 6...dxc6 (8...Be6 11...g6)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 dxc6 7.Qxd8+ Kxd8 8.Bd2 Be6 9.Be2 Ke7 10.a3 Bc5 11.f4 g6 12.O-O-O",
         "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_dxc6_be6_bd4",
         "n": "4...Nf6 5.Nc3 Bb4 6...dxc6 (8...Be6 11...Bd4)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 dxc6 7.Qxd8+ Kxd8 8.Bd2 Be6 9.Be2 Ke7 10.a3 Bc5 11.f4 Bd4 12.O-O-O",
         "i": "",
-        "k": "g",
-        "t": "core"
-      },
-      {
-        "id": "sc_4k_bb4_bxc6_bg4",
-        "n": "4...Nf6 5.Nc3 Bb4 6...bxc6 (11...Bg4)",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Re8 11.a3 Bg4 12.Qc1 Bxc3 13.Bxc3 dxe4 14.Bf1 h6 15.Qf4",
-        "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_bxc6_rxb2_cxd5",
         "n": "4...Nf6 5.Nc3 Bb4 11...Bd6 12...Rxb2 (13...cxd5)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Re8 11.a3 Bd6 12.h3 Rxb2 13.exd5 cxd5 14.Nb5",
         "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_bxc6_rxb2_c5",
         "n": "4...Nf6 5.Nc3 Bb4 11...Bd6 12...Rxb2 (13...c5)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Re8 11.a3 Bd6 12.h3 Rxb2 13.exd5 c5 14.Nb5",
         "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_4k_bb4_bxc6_h6",
         "n": "4...Nf6 5.Nc3 Bb4 11...Bd6 12...h6",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Re8 11.a3 Bd6 12.h3 h6 13.exd5",
         "i": "",
-        "k": "g",
-        "t": "core"
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
       },
       {
         "id": "sc_qg6_nc3_qxc2_qg6",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Qxc2?? 8.Bc4 Qg6",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Qxc2 8.Bc4 Qg6 9.Nd5 Kd8 10.O-O",
         "i": "7.Nc3! sacrifices c2 for a crushing lead in development — after 7...Qxc2?? 8.Bc4 Qg6 9.Nd5 Kd8 10.O-O, Black's king is stranded in the center.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Gambit Attack",
           "g": "Punish Black's greedy queen grab with rapid development and c7/e-file threats.",
@@ -998,11 +1019,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_qxc2_qf5",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Qxc2?? 8.Bc4 Qf5",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Qxc2 8.Bc4 Qf5 9.O-O Ne7 10.Nb5 Kd8 11.Bd3",
         "i": "If Black's queen retreats to f5, castle immediately, jump Nb5 forcing Kd8, and kick the queen again with Bd3.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Gambit Attack",
           "g": "Hunt Black's queen with tempo while bringing every piece out.",
@@ -1022,11 +1043,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_qxc2_bb4",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Qxc2?? 8.Bc4 Bb4",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Qxc2 8.Bc4 Bb4 9.O-O Qg6 10.Nd5 Ba5 11.b4",
         "i": "Against 8...Bb4, castle calmly, jump Nd5 attacking both Bb4 and c7, then chase the bishop with 11.b4.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Gambit Attack",
           "g": "Keep the initiative rolling with Nd5 and b4.",
@@ -1046,11 +1067,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_ne7_kd8",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Ne7 8.Nb5 Kd8",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Ne7 8.Nb5 Kd8 9.Be3 Nc6 10.Qd2 Bb4 11.c3",
         "i": "Against Black's best reply 7...Ne7, hit c7 immediately with 8.Nb5! forcing 8...Kd8, then develop Be3 and meet ...Bb4 with c3.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Keep Black's king stuck on d8 and seize the center with O-O-O and f4.",
@@ -1070,11 +1091,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_ne7_qc6",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Ne7 8.Nb5 Qc6",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Ne7 8.Nb5 Qc6 9.Qc4 Qxc4 10.Bxc4 Kd8 11.Bxf7",
         "i": "If Black guards c7 with 8...Qc6, force queens off via 9.Qc4! — after 9...Qxc4 10.Bxc4 Kd8, snap off the free f7 pawn.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Convert an extra pawn and uncastled Black king in the endgame.",
@@ -1094,21 +1115,21 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_ne7_nc6",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Ne7 8.Nb5 Nc6 (9.Qf4!)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Ne7 8.Nb5 Nc6 9.Qf4 Bb4+ 10.Bd2 Bxd2+ 11.Kxd2",
-        "i": "When Black counterattacks with 8...Nc6, step back with 9.Qf4! keeping c7 under fire — after 9...Bb4+ 10.Bd2 Bxd2+ 11.Kxd2, c7 still falls.",
+        "i": "When Black counterattacks with 8...Nc6, step back with 9.Qf4! keeping c7 under fire. After 9...Bb4+ 10.Bd2 Bxd2+ 11.Kxd2, Black's king gets stuck defending c7 with ...Kd8 while White takes over with Re1/Rad1.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
-          "g": "Keep c7 hanging while neutralizing Black's check.",
-          "b": "c2-c3 and Re1.",
-          "r": "Qd4-f4 eyeing c7; Nb5xc7+.",
-          "w": "Do NOT play 9.Nxc7+?? Kd8 — your queen and knight get forked/trapped.",
+          "g": "Keep Black's king stuck on d8 guarding c7 while White dominates the open d- and e-files.",
+          "b": "Prioritize fast rook activation (Re1, Rad1) and Bd3 against the misplaced queen on g6, supporting c2-c3 as needed.",
+          "r": "Qd4-f4 holds c7; Rhe1 and Rad1 pile up down the central files while Black's pieces tangle.",
+          "w": "Do NOT play 9.Nxc7+?? Kd8 — your queen and knight get forked/trapped. Remember 11...Kd8 guards c7, so play for central domination.",
           "a": [
             "b:d4-f4",
-            "b:b5-c7",
-            "r:c7"
+            "b:h1-e1",
+            "r:d8"
           ]
         },
         "c": {
@@ -1116,36 +1137,12 @@ window.DATA = [
         }
       },
       {
-        "id": "sc_qg6_nc3_c6",
-        "k": "",
-        "t": "core",
-        "n": "6...Qg6 7.Nc3! c6 8.Ne4!",
-        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 c6 8.Ne4 d5 9.exd6 Bf5 10.Bd3 O-O-O 11.Bf4",
-        "i": "When Black stops Nb5 with 7...c6, leap into e4 eyeing d6+! After 8...d5 9.exd6, White's monster d6 pawn dominates the board.",
-        "p": {
-          "st": "Open Center",
-          "g": "Ride the protected d6 wedge and fast development to a winning attack.",
-          "b": "O-O-O and c2-c4.",
-          "r": "Nc3-e4-d6+; Bf1-d3; Bc1-f4.",
-          "w": "Remember 9.exd6 en passant! Never let Black lock the center with ...d5.",
-          "a": [
-            "b:c3-e4",
-            "g:e5-d6",
-            "r:d6"
-          ]
-        },
-        "c": {
-          "14": "Since 7...c6 weakened d6, jump 8.Ne4! threatening Nd6+.",
-          "16": "Take en passant immediately — the d6 pawn splits Black's camp in two!"
-        }
-      },
-      {
         "id": "sc_qg6_nc3_d6",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! d6 8.Nb5!",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 d6 8.Nb5 Kd8 9.exd6 Bxd6 10.Bf4",
         "i": "Against 7...d6, 8.Nb5! hits c7 right away, forcing 8...Kd8 — then 9.exd6 Bxd6 10.Bf4 piles a third attacker onto d6 while eyeing c7.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Exploit the overloaded d6 bishop and exposed king on d8.",
@@ -1165,11 +1162,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_qb6",
-        "k": "",
-        "t": "core",
         "n": "6...Qg6 7.Nc3! Qb6 8.Qf4",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Qb6 8.Qf4 Ne7 9.Bc4 Qg6 10.O-O",
         "i": "If Black offers a queen trade on move 7 with 7...Qb6, keep queens on with 8.Qf4! followed by Bc4 and O-O — Black wasted three queen moves.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Keep queens on to punish Black's huge lag in development.",
@@ -1188,11 +1185,11 @@ window.DATA = [
       },
       {
         "id": "sc_qg6_nc3_bb4",
-        "k": "p",
-        "t": "trap",
         "n": "Trap 6...Qg6 7.Nc3! Bb4?? 8.Qxb4",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 Bb4 8.Qxb4 Ne7 9.Nb5 Nd5 10.Qd4",
         "i": "Blitz blunder: Black forgets the queen on d4 attacks b4 — simply take the free bishop with 8.Qxb4!",
+        "k": "p",
+        "t": "trap",
         "p": {
           "st": "Punish Blunder",
           "g": "Convert a full extra piece cleanly without dropping c2.",
@@ -1211,11 +1208,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_ne7_13c6",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...Ne7 13...c6 (19.Bf7)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 Ne7 9.Nc3 Nc6 10.O-O-O Nxd4 11.Rxd4 Bc5 12.Rd2 O-O 13.Nd5 c6 14.b4 Bb6 15.Nxb6 axb6 16.Kb2 Re8 17.f4 f6 18.Bc4+ Kh8 19.Bf7",
         "i": "If Black kicks Nd5 with 13...c6, counter with 14.b4! forcing Bb6, trade on b6, defend a2 with Kb2, and invade f7 with Bc4+-Bf7.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Damage Black's b-pawns and harass Black's rook and king with Bc4+ and Bf7.",
@@ -1235,11 +1232,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_ne7_17b5",
-        "k": "",
-        "t": "extra",
         "n": "6...Qb6 7.Be3 8...Ne7 17...b5 (19.Rhd1)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 Ne7 9.Nc3 Nc6 10.O-O-O Nxd4 11.Rxd4 Bc5 12.Rd2 O-O 13.Nd5 Bb6 14.Bc4 Re8 15.f4 c6 16.Nxb6 axb6 17.Rd6 b5 18.Bb3 Re7 19.Rhd1",
         "i": "When Black pushes 17...b5 instead of 17...Ra4, tuck the bishop to b3 and double rooks on the d-file with 19.Rhd1.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Double rooks on the d-file to completely paralyze Black's position.",
@@ -1255,11 +1252,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_ne7_bb4",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...Ne7 10...Bb4?! (12.Bc5!)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 Ne7 9.Nc3 Nc6 10.O-O-O Bb4 11.Nd5 Ba5 12.Bc5 Nxe5 13.b4 c6 14.bxa5 cxd5 15.Re1 f6 16.f4 d6 17.Bxd6 Kd7 18.fxe5 Re8 19.Bb5+",
         "i": "Punish 10...Bb4?! with 11.Nd5 Ba5 12.Bc5! stopping castling, then 13.b4 wins the bishop and Re1/f4/Bb5+ crushes Black's pinned pieces.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Trap Black's bishop on a5 and exploit the e-file pin.",
@@ -1279,11 +1276,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_d6_be6",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...d6 10...Be6 (11.Bb5+)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 d6 9.exd6 cxd6 10.Nc3 Be6 11.Bb5+ Bd7 12.O-O-O",
         "i": "Against 8...d6 9.exd6 cxd6 10.Nc3 Be6, check on b5 and castle long with massive pressure against the isolated d6 pawn.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "IQP",
           "g": "Blockade and pile up on Black's isolated d6 pawn.",
@@ -1302,11 +1299,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_d6_nf6",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...d6 10...Nf6 (11.Nb5!)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 d6 9.exd6 cxd6 10.Nc3 Nf6 11.Nb5 Kd7 12.Nxa7 Be7 13.Bb5+ Ke6 14.O-O-O Bd8 15.Rhe1+ Kf5 16.Nxc8 Rxc8 17.Bd3+",
         "i": "Punish 10...Nf6 with 11.Nb5! hitting c7 and a7 — after 11...Kd7 12.Nxa7, drag Black's king out with Bb5+, O-O-O, Rhe1+, and Bd3+.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Hunt Black's exposed king across the center while up a clean pawn.",
@@ -1326,11 +1323,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_d6_nf6_mate",
-        "k": "p",
-        "t": "trap",
         "n": "Trap 8...d6 14...d5?? (21.b4# King Hunt)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 d6 9.exd6 cxd6 10.Nc3 Nf6 11.Nb5 Kd7 12.Nxa7 Be7 13.Bb5+ Ke6 14.O-O-O d5 15.Rhe1+ Kd6 16.Be5+ Kc5 17.Bd4+ Kb4 18.c3+ Ka5 19.Rxe7 Rxa7 20.a4 Ne8 21.b4#",
         "i": "If Black plays 14...d5?? instead of 14...Bd8, walk the Black king all the way to a5 with checks and deliver 21.b4#!",
+        "k": "p",
+        "t": "trap",
         "p": {
           "st": "Punish Blunder",
           "g": "Force checkmate on the a5 square with consecutive checks.",
@@ -1350,11 +1347,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_d6_f6",
-        "k": "",
-        "t": "extra",
         "n": "6...Qb6 7.Be3 8...d6 10...f6 (11.Nb5!)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 d6 9.exd6 cxd6 10.Nc3 f6 11.Nb5 Kd7 12.Nxa7 Ne7 13.O-O-O Nc6 14.Nxc8 Kxc8 15.Bc4 Ra4 16.Be6+ Kc7 17.Bc3",
         "i": "Just like 10...Nf6, 10...f6 runs straight into 11.Nb5! winning the a7 pawn and the bishop pair with a clean endgame edge.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Win a7 and keep the bishop pair active on e6 and c3.",
@@ -1370,11 +1367,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_b6_rde8",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...b6 16...Rde8 (18.Re4)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 b6 9.Nc3 Bb7 10.O-O-O O-O-O 11.f3 Ne7 12.Bc4 Nc6 13.Bxf7 Nxd4 14.Rxd4 Bc5 15.Rg4 g6 16.Bd5 Rde8 17.Bxb7+ Kxb7 18.Re4",
         "i": "Against 8...b6, castle long, meet ...Ne7-c6 with 13.Bxf7! grabbing a clean pawn, swing Rg4, trade light-squared bishops on d5, and lock e5 with 18.Re4.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Hold the extra pawn cleanly by trading off Black's active b7 bishop.",
@@ -1394,11 +1391,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_b6_bxd5",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...b6 16...Bxd5 (18.Nf6)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 b6 9.Nc3 Bb7 10.O-O-O O-O-O 11.f3 Ne7 12.Bc4 Nc6 13.Bxf7 Nxd4 14.Rxd4 Bc5 15.Rg4 g6 16.Bd5 Bxd5 17.Nxd5 c6 18.Nf6 Be7 19.Ne4",
         "i": "If Black swaps bishops with 16...Bxd5, recapture Nxd5, hop into f6, and plant the knight on e4 backing up the extra pawn.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Plant the knight on e4 to lock down d6 and convert the extra pawn.",
@@ -1417,11 +1414,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_b6_rhe8",
-        "k": "",
-        "t": "extra",
         "n": "6...Qb6 7.Be3 8...b6 16...Rhe8 (21.Re2)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 b6 9.Nc3 Bb7 10.O-O-O O-O-O 11.f3 Ne7 12.Bc4 Nc6 13.Bxf7 Nxd4 14.Rxd4 Bc5 15.Rg4 g6 16.Bd5 Rhe8 17.Bxb7+ Kxb7 18.Re4 c6 19.Rd1 a5 20.f4 d5 21.Re2",
         "i": "Against 16...Rhe8, trade on b7, anchor e5 with Re4, centralize Rd1, and meet ...d5 with 21.Re2 staying a solid pawn up.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Consolidate the extra pawn against ...d5.",
@@ -1437,11 +1434,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_bb4_ba5",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...Bb4+ 10...Ba5 (12.Bxb6)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 Bb4+ 9.Nc3 Ne7 10.a3 Ba5 11.b4 Bb6 12.Bxb6 axb6 13.Bd3",
         "i": "Against 8...Bb4+ 9.Nc3 Ne7, kick the bishop with 10.a3 Ba5 11.b4 Bb6, trade on b6 to shatter Black's pawns, and develop 13.Bd3.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Damage Black's queenside structure and castle quickly with a strong center.",
@@ -1461,11 +1458,11 @@ window.DATA = [
       },
       {
         "id": "sc_qb6_bb4_bxc3",
-        "k": "",
-        "t": "core",
         "n": "6...Qb6 7.Be3 8...Bb4+ 10...Bxc3+ (17.g3)",
         "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qb6 7.Be3 Qxd4 8.Bxd4 Bb4+ 9.Nc3 Ne7 10.a3 Bxc3+ 11.Bxc3 O-O 12.O-O-O Nc6 13.Bc4 a6 14.f4 Re8 15.Bd5 Ne7 16.Bf3 Ng6 17.g3",
         "i": "If Black gives up the bishop pair on c3, castle long, sweep the board with Bc4-d5-f3, push f4, and solidify with 17.g3.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Open Center",
           "g": "Dominate both long diagonals with the unopposed bishop pair.",
@@ -1481,6 +1478,3221 @@ window.DATA = [
         "c": {
           "22": "Castle long immediately with the bishop pair and open d-file.",
           "32": "Cements f4 and shuts down Black's knight on g6 (+1.77)."
+        }
+      },
+      {
+        "id": "sc_potter_d6_9f3_bxe3_a3",
+        "n": "Potter 6...d6 9.f3 Bxe3 (13.a3 clamp)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Bxe3 10.Qxe3 Be6 11.O-O-O Bxb3 12.cxb3 a5 13.a3",
+        "i": "Play the accurate 9.f3! move order before O-O-O. After 9...Bxe3 10.Qxe3 Be6 11.O-O-O Bxb3 12.cxb3 a5, clamp with 13.a3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Neutralize Black's queenside advance with a3, use the semi-open c-file, and expand carefully.",
+          "b": "Prepare g4 with h3 (never h4).",
+          "r": "Bring Kb1, Rc1, and Bc4/Bd3 into active posts.",
+          "w": "Do NOT play h4—it weakens g4 and lets Black's knight hop into g4 with tempo.",
+          "a": [
+            "g:a2-a3",
+            "g:h2-h3",
+            "b:h1-c1",
+            "r:g4"
+          ]
+        },
+        "c": {
+          "24": "Blunt Black's queenside push and use the semi-open c-file."
+        }
+      },
+      {
+        "id": "sc_potter_d6_9f3_be6_mate",
+        "n": "Potter 6...d6 9.f3 Be6 (g6 mate)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Be6 10.O-O-O Qd7 11.g4 h6 12.g5 hxg5 13.Bxg5 Nh7 14.h4 Nxg5 15.hxg5 f6 16.g6 Rfd8 17.Qh2 Kf8 18.Qh8+ Ke7 19.Qxg7+ Ke8 20.Rh8+ Bg8 21.Rxg8#",
+        "i": "9.f3! delays castling so 9...Be6 10.O-O-O Qd7 meets the fierce g4-g5-g6 storm ripping open the h-file.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Rip open the h-file with g4-g5 and h4, then lock the king in with g6.",
+          "b": "Push g4-g5-g6 and h4 to open the h-file.",
+          "r": "Swing Qe2 to h2 and double with Rh1 on the open h-file.",
+          "w": "If Black plays 11...a5 instead of 11...h6, answer ...a4 cleanly with a3.",
+          "a": [
+            "g:g4-g5",
+            "g:h2-h4",
+            "b:e2-h2",
+            "r:h8"
+          ]
+        }
+      },
+      {
+        "id": "sc_potter_d6_9f3_qe7_h5",
+        "n": "Potter 6...d6 9.f3 Qe7 (16.h5! sac)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Be6 10.O-O-O Qe7 11.g4 Nd7 12.h4 a5 13.a3 a4 14.Nd2 Rfe8 15.g5 g6 16.h5 gxh5 17.Bxb6 Nxb6 18.Rxh5",
+        "i": "9.f3! keeps flexibility; after 9...Qe7 10.O-O-O, launch g4/h4 and rip open the h-file with 18.Rxh5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Open the h-file via h5! while neutralizing Black's ...a5-a4 counterplay with a3.",
+          "b": "Push g5 and h5 to crack open g6.",
+          "r": "Trade Bxb6, recapture Rxh5, and double rooks on the h-file.",
+          "w": "If Black declines with 16...Qf8 instead of 16...gxh5, push 17.f4 and activate Bh3.",
+          "a": [
+            "g:h4-h5",
+            "b:e3-b6",
+            "b:h1-h5",
+            "r:h7"
+          ]
+        },
+        "c": {
+          "34": "Rip open the h-file after trading off b6."
+        }
+      },
+      {
+        "id": "sc_nxd4_d6_7bf4_be6",
+        "n": "4...Nxd4 5.Qxd4 d6 7.Bf4 (9...Be6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bf4 Be7 8.O-O-O O-O 9.f3 Be6 10.Kb1 c5 11.Qf2 Qa5 12.Bxd6 Bxd6 13.Rxd6 Rfc8 14.e5 Ne8 15.Rd1",
+        "i": "Against 4...Nxd4 5.Qxd4 d6, develop actively with 7.Bf4! targeting d6/c7 and castling O-O-O for a crisp central initiative.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_qg6_nc3_c6_10bf4",
+        "n": "6...Qg6 7.Nc3 c6 8.Ne4 (10.Bf4!)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 c6 8.Ne4 d5 9.exd6 Bf5 10.Bf4 Rd8 11.O-O-O Nf6 12.Nc5 b6 13.Qe5+ Be6 14.Nxe6 Bxd6 15.Nc7+ Kf8 16.Rxd6",
+        "i": "After 6...Qg6 7.Nc3 c6 8.Ne4 d5 9.exd6 Bf5, develop with tempo via 10.Bf4! keeping the monster d6 wedge intact.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Defend e4 and ride the protected d6 wedge to a crushing development lead.",
+          "b": "Castle O-O-O, bring Bd3/Rhe1, and meet ...O-O-O with active central threats.",
+          "r": "Bc1-f4 guards e4 and hits along the h2-b8 diagonal; Nc5 jumps in once c6 gives way.",
+          "w": "Remember 9.exd6 en passant and meet 10...Rd8 with 11.O-O-O!",
+          "a": [
+            "b:c1-f4",
+            "g:e5-d6",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_4k_5d6_kf8_12be3",
+        "n": "4...Nf6 5.Nc3 d6 7...bxc6 (11...Kf8 12.Be3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 dxe5 10.Nxc6 Bxc6 11.Qxc6+ Kf8 12.Be3 Rb8 13.Rd1 Bd6 14.Bc5",
+        "i": "Both 7...Bxc6 and 7...bxc6 reach 11.Qxc6+ Kf8; unify on 12.Be3! Rb8 13.Rd1 Bd6 14.Bc5 winning the pin.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_4k_5d6_nd7_15nxc7",
+        "n": "4...Nf6 5.Nc3 d6 7...bxc6 (11...Nd7 15.Nxc7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 dxe5 10.Nxc6 Bxc6 11.Qxc6+ Nd7 12.Be3 O-O 13.O-O-O Bd6 14.Nb5 Nb6 15.Nxc7 Qxc7 16.Rxd6 Qxc6 17.Rxc6",
+        "i": "Against 11...Nd7, pressure d6 immediately with 12.Be3, 13.O-O-O, 14.Nb5, and 15.Nxc7! netting material.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_4k_bb4_bxc6_bg4_14bxf6",
+        "n": "4...Nf6 5.Nc3 Bb4 11...Bg4 (14.Bxf6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Re8 11.a3 Bg4 12.Qc1 Bxc3 13.Bxc3 dxe4 14.Bxf6 Qxf6 15.Bxe4",
+        "i": "After 11...Bg4 12.Qc1 Bxc3 13.Bxc3 dxe4, simplify favorably with 14.Bxf6 Qxf6 15.Bxe4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5qf6_6qg6_7c6",
+        "n": "6...Qg6 10...O-O-O (12.d7+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Qf6 6.e5 Qg6 7.Nc3 c6 8.Ne4 d5 9.exd6 Bf5 10.Bf4 O-O-O 11.Qxa7 Bxe4 12.d7+",
+        "i": "Unified Scotch branch: 6...Qg6 10...O-O-O (12.d7+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Answer 6...Qg6 with 7.Nc3! keeping rapid development and attacking c7/d5.",
+          "b": "Drive the queen around and push c3/exd6 en passant if Black plays ...d5.",
+          "r": "Nc3-b5/e4, Bc4/Bd3, Bf4, and O-O-O seize full initiative.",
+          "w": "Watch ...Qxc2 grabbing the pawn; reply 8.Bc4! attacking f7.",
+          "a": [
+            "b:c3-e4",
+            "b:f1-c4",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6nf6_7be7",
+        "n": "5.Qxd4 5...d6 6...Nf6 9...Be6 10...a6 (11.g4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bf4 Be7 8.O-O-O O-O 9.f3 Be6 10.Kb1 a6 11.g4",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Nf6 9...Be6 10...a6 (11.g4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6nf6_7be7_9c5",
+        "n": "5.Qxd4 5...d6 6...Nf6 7...Be7 9...c5 (15.Qxc5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bf4 Be7 8.O-O-O O-O 9.f3 c5 10.Qe3 a6 11.e5 Nh5 12.exd6 Bf6 13.Be5 Re8 14.Bxf6 Nxf6 15.Qxc5",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Nf6 7...Be7 9...c5 (15.Qxc5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6nf6_7be7_9a6",
+        "n": "5.Qxd4 5...d6 6...Nf6 7...Be7 9...a6 (18.Bxd6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bf4 Be7 8.O-O-O O-O 9.f3 a6 10.g4 b5 11.Kb1 c5 12.Qf2 b4 13.Ne2 a5 14.Ng3 Be6 15.g5 Nd7 16.Nf5 Bxf5 17.exf5 Bxg5 18.Bxd6",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Nf6 7...Be7 9...a6 (18.Bxd6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6nf6_7be6",
+        "n": "5.Qxd4 5...d6 6...Nf6 7...Be6 (8.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Nf6 7.Bf4 Be6 8.O-O-O",
+        "i": "Transposes to 6...Be6 7.Bf4 Nf6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "13": "Transposes to 6...Be6 7.Bf4 Nf6."
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6be6_7nf6",
+        "n": "5.Qxd4 5...d6 6...Be6 7...Nf6 10...Qc8 (17.Rhe1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Be6 7.Bf4 Nf6 8.O-O-O Be7 9.e5 dxe5 10.Qxe5 Qc8 11.Nb5 O-O 12.Nxc7 Rb8 13.Nxe6 fxe6 14.Qxb8 Qxb8 15.Bxb8 Rxb8 16.Bc4 Kf7 17.Rhe1",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Be6 7...Nf6 10...Qc8 (17.Rhe1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6be6_7nf6_10bd6_11nd7",
+        "n": "5.Qxd4 5...d6 6...Be6 10...Bd6 11...Nd7 (21.Qxf4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Be6 7.Bf4 Nf6 8.O-O-O Be7 9.e5 dxe5 10.Qxe5 Bd6 11.Bb5+ Nd7 12.Qxg7 Bxf4+ 13.Kb1 Rf8 14.Bxd7+ Bxd7 15.Nd5 c6 16.Nf6+ Ke7 17.Nxd7 Qxd7 18.Rhe1+ Qe6 19.Rxe6+ Kxe6 20.Qg4+ f5 21.Qxf4",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Be6 10...Bd6 11...Nd7 (21.Qxf4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6be6_7nf6_10bd6_11kf8",
+        "n": "5.Qxd4 5...d6 6...Be6 10...Bd6 11...Kf8 (15.Rhe1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Be6 7.Bf4 Nf6 8.O-O-O Be7 9.e5 dxe5 10.Qxe5 Bd6 11.Bb5+ Kf8 12.Qe3 h5 13.Be2 Qe7 14.Bxd6 cxd6 15.Rhe1",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Be6 10...Bd6 11...Kf8 (15.Rhe1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6be6_7be7",
+        "n": "5.Qxd4 5...d6 6...Be6 7...Be7 16...Rc8 (17.Rhd1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Be6 7.Bf4 Be7 8.Qxg7 Bf6 9.Qg3 Qe7 10.Bb5+ c6 11.Bxd6 Qd7 12.O-O-O cxb5 13.e5 Be7 14.Qg7 Bxd6 15.Rxd6 Qe7 16.Ne4 Rc8 17.Rhd1",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Be6 7...Be7 16...Rc8 (17.Rhd1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5d6_6be6_7be7_16qc7",
+        "n": "5.Qxd4 5...d6 6...Be6 7...Be7 16...Qc7 (18.Qxc7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 d6 6.Nc3 Be6 7.Bf4 Be7 8.Qxg7 Bf6 9.Qg3 Qe7 10.Bb5+ c6 11.Bxd6 Qd7 12.O-O-O cxb5 13.e5 Be7 14.Qg7 Bxd6 15.Rxd6 Qe7 16.Ne4 Qc7 17.Rxe6+ fxe6 18.Qxc7",
+        "i": "Unified Scotch branch: 5.Qxd4 5...d6 6...Be6 7...Be7 16...Qc7 (18.Qxc7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5ne7_6nc6_7bb4",
+        "n": "5.Qxd4 5...Ne7 6...Nc6 9...d6 13...Bxc3",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Ne7 6.Nc3 Nc6 7.Qe3 Bb4 8.Bd2 O-O 9.O-O-O d6 10.Qg3 Be6 11.f4 f5 12.exf5 Bxf5 13.a3 Bxc3 14.Bxc3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Ne7 6...Nc6 9...d6 13...Bxc3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5ne7_6nc6_7bb4_9d6_13bc5",
+        "n": "5.Qxd4 5...Ne7 6...Nc6 9...d6 13...Bc5 (16.Qxd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Ne7 6.Nc3 Nc6 7.Qe3 Bb4 8.Bd2 O-O 9.O-O-O d6 10.Qg3 Be6 11.f4 f5 12.exf5 Bxf5 13.a3 Bc5 14.Nd5 Bd4 15.Bd3 Bxd3 16.Qxd3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Ne7 6...Nc6 9...d6 13...Bc5 (16.Qxd3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5ne7_6nc6_7bb4_9re8",
+        "n": "5.Qxd4 5...Ne7 6...Nc6 7...Bb4 9...Re8 (12.Bd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Ne7 6.Nc3 Nc6 7.Qe3 Bb4 8.Bd2 O-O 9.O-O-O Re8 10.a3 Ba5 11.f4 d6 12.Bd3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Ne7 6...Nc6 7...Bb4 9...Re8 (12.Bd3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5ne7_6nc6_7bd6",
+        "n": "5.Qxd4 5...Ne7 6...Nc6 7...Bd6 (12.Qg3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Ne7 6.Nc3 Nc6 7.Qe3 Bd6 8.Bd2 O-O 9.O-O-O Re8 10.h4 Ne5 11.f4 Ng4 12.Qg3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Ne7 6...Nc6 7...Bd6 (12.Qg3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5ne7_6d6",
+        "n": "5.Qxd4 5...Ne7 6...d6 (12.h4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Ne7 6.Nc3 d6 7.Be3 Nc6 8.Qd2 Be7 9.Be2 O-O 10.f4 f5 11.O-O-O fxe4 12.h4",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Ne7 6...d6 (12.h4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6qe7_7ng8",
+        "n": "5.Qxd4 5...Nf6 6...Qe7 8...c6 11...d6 (12.Bg3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 Ng8 8.Nc3 c6 9.O-O-O f6 10.Bf4 fxe5 11.Bxe5 d6 12.Bg3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Qe7 8...c6 11...d6 (12.Bg3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6qe7_7ng8_8c6_11nf6",
+        "n": "5.Qxd4 5...Nf6 6...Qe7 8...c6 11...Nf6 (19.Nc7+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 Ng8 8.Nc3 c6 9.O-O-O f6 10.Bf4 fxe5 11.Bxe5 Nf6 12.Bc4 d5 13.Rhe1 Be6 14.Bxf6 gxf6 15.Bxd5 cxd5 16.Nxd5 Bh6+ 17.Kb1 Qf7 18.Rxe6+ Qxe6 19.Nc7+",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Qe7 8...c6 11...Nf6 (19.Nc7+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6qe7_7c5",
+        "n": "5.Qxd4 5...Nf6 6...Qe7 7...c5 9...dxe3 (11.fxe3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 c5 8.exf6 cxd4 9.fxe7 dxe3 10.exf8=Q+ Rxf8 11.fxe3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Qe7 7...c5 9...dxe3 (11.fxe3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6qe7_7c5_9bxe7",
+        "n": "5.Qxd4 5...Nf6 6...Qe7 7...c5 9...Bxe7 (11.Bd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Qe7 7.Be3 c5 8.exf6 cxd4 9.fxe7 Bxe7 10.Bxd4 O-O 11.Bd3",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Qe7 7...c5 9...Bxe7 (11.Bd3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6ng8_7d6",
+        "n": "5.Qxd4 5...Nf6 6...Ng8 7...d6 12...cxd6 (13.Bxg7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Ng8 7.Nc3 d6 8.Bf4 dxe5 9.Qxe5+ Qe7 10.Nb5 Qxe5+ 11.Bxe5 Bd6 12.Nxd6+ cxd6 13.Bxg7",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Ng8 7...d6 12...cxd6 (13.Bxg7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6ng8_7d6_12kf8",
+        "n": "5.Qxd4 5...Nf6 6...Ng8 7...d6 12...Kf8 (15.Nxa8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Ng8 7.Nc3 d6 8.Bf4 dxe5 9.Qxe5+ Qe7 10.Nb5 Qxe5+ 11.Bxe5 Bd6 12.Nxd6+ Kf8 13.Ne8 f6 14.Nxc7 fxe5 15.Nxa8",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Ng8 7...d6 12...Kf8 (15.Nxa8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6ng8_7ne7",
+        "n": "5.Qxd4 5...Nf6 6...Ng8 7...Ne7 (8.Bf4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Ng8 7.Nc3 Ne7 8.Bf4",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Ng8 7...Ne7 (8.Bf4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5nf6_6ng8_7c5",
+        "n": "5.Qxd4 5...Nf6 6...Ng8 7...c5 (17.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 Nf6 6.e5 Ng8 7.Nc3 c5 8.Qe4 Ne7 9.Bg5 h6 10.Nb5 Qa5+ 11.Bd2 Qb6 12.Nd6+ Kd8 13.Nxf7+ Ke8 14.Nxh8 Qxb2 15.Rd1 Qxa2 16.Bc4 Qb2 17.O-O",
+        "i": "Unified Scotch branch: 5.Qxd4 5...Nf6 6...Ng8 7...c5 (17.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5c5_6d6",
+        "n": "5.Qxd4 5...c5 6...d6 (17.Na4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 c5 6.Qe3 d6 7.Nc3 Nf6 8.b3 Be7 9.Bb2 O-O 10.O-O-O Ng4 11.Qd2 Bg5 12.f4 Bh6 13.h3 Nf6 14.g4 g5 15.fxg5 Bg7 16.gxf6 Qxf6 17.Na4",
+        "i": "Guards b2 against ...Qxb2# while uncovering Bb2 on Qf6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Step the queen back safely to e3 and attack Black's weakened d6 square.",
+          "b": "Use b3/Bb2 and g4 against ...Ng4, securing long-term dark-square play.",
+          "r": "Bb2, Nc3, O-O-O, and Na4 guard b2 while hitting the queen.",
+          "w": "Meet ...Ng4 with Qd2 and remember 17.Na4! prevents ...Qxb2#.",
+          "a": [
+            "b:c1-b2",
+            "b:c3-a4",
+            "r:f6"
+          ]
+        },
+        "c": {
+          "32": "Guards b2 against ...Qxb2# while uncovering Bb2 on Qf6."
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5c5_6nf6_9qe7",
+        "n": "5.Qxd4 5...c5 6...Nf6 9...Qe7 14...f6 (18.Qf4+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 c5 6.Qe3 Nf6 7.e5 Nd5 8.Qf3 Nb4 9.Bc4 Qe7 10.O-O Nxc2 11.Nc3 Nxa1 12.Ne4 Nc2 13.Nd6+ Kd8 14.Bg5 f6 15.exf6 gxf6 16.Bxf6 Nd4 17.Nf7+ Kc7 18.Qf4+",
+        "i": "Unified Scotch branch: 5.Qxd4 5...c5 6...Nf6 9...Qe7 14...f6 (18.Qf4+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Step the queen back safely to e3 and attack Black's weakened d6 square.",
+          "b": "Use b3/Bb2 and g4 against ...Ng4, securing long-term dark-square play.",
+          "r": "Bb2, Nc3, O-O-O, and Na4 guard b2 while hitting the queen.",
+          "w": "Meet ...Ng4 with Qd2 and remember 17.Na4! prevents ...Qxb2#.",
+          "a": [
+            "b:c1-b2",
+            "b:c3-a4",
+            "r:f6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5c5_6nf6_9qe7_14qxg5",
+        "n": "5.Qxd4 5...c5 6...Nf6 9...Qe7 14...Qxg5 (17.Ne4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 c5 6.Qe3 Nf6 7.e5 Nd5 8.Qf3 Nb4 9.Bc4 Qe7 10.O-O Nxc2 11.Nc3 Nxa1 12.Ne4 Nc2 13.Nd6+ Kd8 14.Bg5 Qxg5 15.Nxf7+ Kc7 16.Nxg5 Be7 17.Ne4",
+        "i": "Unified Scotch branch: 5.Qxd4 5...c5 6...Nf6 9...Qe7 14...Qxg5 (17.Ne4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Step the queen back safely to e3 and attack Black's weakened d6 square.",
+          "b": "Use b3/Bb2 and g4 against ...Ng4, securing long-term dark-square play.",
+          "r": "Bb2, Nc3, O-O-O, and Na4 guard b2 while hitting the queen.",
+          "w": "Meet ...Ng4 with Qd2 and remember 17.Na4! prevents ...Qxb2#.",
+          "a": [
+            "b:c1-b2",
+            "b:c3-a4",
+            "r:f6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5c5_6nf6_9nxc2",
+        "n": "5.Qxd4 5...c5 6...Nf6 9...Nxc2+ 15...Qc6 (16.Bb5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 c5 6.Qe3 Nf6 7.e5 Nd5 8.Qf3 Nb4 9.Bc4 Nxc2+ 10.Kd1 d5 11.exd6 Qxd6+ 12.Kxc2 Qg6+ 13.Bd3 Qd6 14.Nc3 Be6 15.Bf4 Qc6 16.Bb5",
+        "i": "Unified Scotch branch: 5.Qxd4 5...c5 6...Nf6 9...Nxc2+ 15...Qc6 (16.Bb5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Step the queen back safely to e3 and attack Black's weakened d6 square.",
+          "b": "Use b3/Bb2 and g4 against ...Ng4, securing long-term dark-square play.",
+          "r": "Bb2, Nc3, O-O-O, and Na4 guard b2 while hitting the queen.",
+          "w": "Meet ...Ng4 with Qd2 and remember 17.Na4! prevents ...Qxb2#.",
+          "a": [
+            "b:c1-b2",
+            "b:c3-a4",
+            "r:f6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nxd4_4nxd4_5c5_6nf6_9nxc2_15qb6",
+        "n": "5.Qxd4 5...c5 6...Nf6 9...Nxc2+ 15...Qb6 (18.Rhe1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nxd4 5.Qxd4 c5 6.Qe3 Nf6 7.e5 Nd5 8.Qf3 Nb4 9.Bc4 Nxc2+ 10.Kd1 d5 11.exd6 Qxd6+ 12.Kxc2 Qg6+ 13.Bd3 Qd6 14.Nc3 Be6 15.Bf4 Qb6 16.Bb5+ Kd8 17.Rad1+ Kc8 18.Rhe1",
+        "i": "Unified Scotch branch: 5.Qxd4 5...c5 6...Nf6 9...Nxc2+ 15...Qb6 (18.Rhe1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Step the queen back safely to e3 and attack Black's weakened d6 square.",
+          "b": "Use b3/Bb2 and g4 against ...Ng4, securing long-term dark-square play.",
+          "r": "Bb2, Nc3, O-O-O, and Na4 guard b2 while hitting the queen.",
+          "w": "Meet ...Ng4 with Qd2 and remember 17.Na4! prevents ...Qxb2#.",
+          "a": [
+            "b:c1-b2",
+            "b:c3-a4",
+            "r:f6"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6",
+        "n": "Potter 6...d6 10...Qe7 12...Nde5 (17.Bxe2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Be6 10.O-O-O Qe7 11.g4 Nd7 12.h4 Nde5 13.Nd5 Bxd5 14.exd5 Na5 15.Nd4 Nec4 16.Bg1 Qxe2 17.Bxe2",
+        "i": "Unified Scotch branch: Potter 6...d6 10...Qe7 12...Nde5 (17.Bxe2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9re8_11bxb3",
+        "n": "Potter 6...d6 9...Re8 11...Bxb3 (15.h4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Re8 10.O-O-O Be6 11.g4 Bxb3 12.axb3 Bxe3+ 13.Qxe3 a5 14.g5 Nd7 15.h4",
+        "i": "Unified Scotch branch: Potter 6...d6 9...Re8 11...Bxb3 (15.h4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9re8_11ne5_15h6",
+        "n": "Potter 6...d6 11...Ne5 15...h6 (17.Bg2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Re8 10.O-O-O Be6 11.g4 Ne5 12.h3 Bxb3 13.axb3 c6 14.Kb1 Bxe3 15.Qxe3 h6 16.f4 Ng6 17.Bg2",
+        "i": "Unified Scotch branch: Potter 6...d6 11...Ne5 15...h6 (17.Bg2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9re8_11ne5_15qb6",
+        "n": "Potter 6...d6 11...Ne5 15...Qb6 (17.f4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Re8 10.O-O-O Be6 11.g4 Ne5 12.h3 Bxb3 13.axb3 c6 14.Kb1 Bxe3 15.Qxe3 Qb6 16.Qxb6 axb6 17.f4",
+        "i": "Unified Scotch branch: Potter 6...d6 11...Ne5 15...Qb6 (17.f4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9qe7",
+        "n": "Potter 6...d6 8...O-O 9...Qe7 (11.g4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Qe7 10.O-O-O Be6 11.g4",
+        "i": "Transposes to 9...Be6 10.O-O-O Qe7.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        },
+        "c": {
+          "19": "Transposes to 9...Be6 10.O-O-O Qe7."
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9bxe3_10re8",
+        "n": "Potter 6...d6 9...Bxe3 10...Re8 (11.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Bxe3 10.Qxe3 Re8 11.O-O-O",
+        "i": "Unified Scotch branch: Potter 6...d6 9...Bxe3 10...Re8 (11.O-O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9bxe3_10d5_12ne7",
+        "n": "Potter 6...d6 10...d5 12...Ne7 (16.Nd4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Bxe3 10.Qxe3 d5 11.O-O-O Re8 12.g4 Ne7 13.h4 c6 14.h5 Nd7 15.h6 Ng6 16.Nd4",
+        "i": "Unified Scotch branch: Potter 6...d6 10...d5 12...Ne7 (16.Nd4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9bxe3_10d5_12d4_18re5",
+        "n": "Potter 6...d6 12...d4 18...Re5 (20.exd5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Bxe3 10.Qxe3 d5 11.O-O-O Re8 12.g4 d4 13.Nxd4 Nxd4 14.Rxd4 Qe7 15.g5 Nd7 16.Nd5 Qc5 17.Rd3 Qxe3+ 18.Rxe3 Re5 19.f4 Rxd5 20.exd5",
+        "i": "Unified Scotch branch: Potter 6...d6 12...d4 18...Re5 (20.exd5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8oo_9bxe3_10d5_12d4_18rb8",
+        "n": "Potter 6...d6 12...d4 18...Rb8 (20.Rd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3 Bxe3 10.Qxe3 d5 11.O-O-O Re8 12.g4 d4 13.Nxd4 Nxd4 14.Rxd4 Qe7 15.g5 Nd7 16.Nd5 Qc5 17.Rd3 Qxe3+ 18.Rxe3 Rb8 19.Nxc7 Rd8 20.Rd3",
+        "i": "Unified Scotch branch: Potter 6...d6 12...d4 18...Rb8 (20.Rd3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nf6_8bxe3",
+        "n": "Potter 6...d6 7...Nf6 8...Bxe3 (10.f3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 Bxe3 9.Qxe3 O-O 10.f3",
+        "i": "Transposes to 8...O-O 9.f3 Bxe3 10.Qxe3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        },
+        "c": {
+          "18": "Transposes to 8...O-O 9.f3 Bxe3 10.Qxe3."
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nge7",
+        "n": "Potter 6...d6 7...Nge7 8...O-O (15.Be2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nge7 8.Be3 O-O 9.O-O-O f5 10.Bxb6 axb6 11.exf5 Bxf5 12.a3 Kh8 13.f4 Qd7 14.Qd2 Bg4 15.Be2",
+        "i": "Unified Scotch branch: Potter 6...d6 7...Nge7 8...O-O (15.Be2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nge7_8f5",
+        "n": "Potter 6...d6 7...Nge7 8...f5 (9.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nge7 8.Be3 f5 9.O-O-O",
+        "i": "Unified Scotch branch: Potter 6...d6 7...Nge7 8...f5 (9.O-O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nge7_8bxe3",
+        "n": "Potter 6...d6 7...Nge7 8...Bxe3 (9.Qxe3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nge7 8.Be3 Bxe3 9.Qxe3",
+        "i": "Unified Scotch branch: Potter 6...d6 7...Nge7 8...Bxe3 (9.Qxe3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6d6_7nge7_8be6",
+        "n": "Potter 6...d6 7...Nge7 8...Be6 (13.g3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nge7 8.Be3 Be6 9.O-O-O O-O 10.f4 f5 11.e5 d5 12.Qf2 Qc8 13.g3",
+        "i": "Unified Scotch branch: Potter 6...d6 7...Nge7 8...Be6 (13.g3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6nf6_7qe7",
+        "n": "Potter 6...Nf6 7...Qe7 (8.Be3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Nf6 7.Qe2 Qe7 8.Be3",
+        "i": "Unified Scotch branch: Potter 6...Nf6 7...Qe7 (8.Be3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6nge7_8d6",
+        "n": "Potter 6...Nge7 8...d6 9...f5 (15.Be2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Nge7 7.Qe2 O-O 8.Be3 d6 9.O-O-O f5 10.Bxb6 axb6 11.exf5 Bxf5 12.a3 Kh8 13.f4 Qd7 14.Qd2 Bg4 15.Be2",
+        "i": "Unified Scotch branch: Potter 6...Nge7 8...d6 9...f5 (15.Be2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_bc5_4bc5_5bb6_6nge7_8d6_9be6",
+        "n": "Potter 6...Nge7 8...d6 9...Be6 (13.g3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Nge7 7.Qe2 O-O 8.Be3 d6 9.O-O-O Be6 10.f4 f5 11.e5 d5 12.Qf2 Qc8 13.g3",
+        "i": "Unified Scotch branch: Potter 6...Nge7 8...d6 9...Be6 (13.g3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the flexible Potter setup (Nb3, Nc3, Qe2, Be3, f3, O-O-O) for a kingside storm.",
+          "b": "Launch g2-g4 and h2-h4 once castled queenside, meeting ...Bxe3 with Qxe3.",
+          "r": "O-O-O, Be3, and pushing g4-g5 open the h-file against Black's king.",
+          "w": "Meet ...d5 breaks accurately along the d-file; watch ...a5-a4 kicking Nb3.",
+          "a": [
+            "g:g2-g4",
+            "g:h2-h4",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "sc_qf6_4qf6_5bc5_7a6_10bxc3",
+        "n": "4...Qf6 7...a6 10...Bxc3+ 11...g6 (14.Bb2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bc5 6.Qe2 Bb6 7.N1c3 a6 8.Nd5 Ba5+ 9.Nbc3 Qd8 10.Qg4 Bxc3+ 11.bxc3 g6 12.Qg3 d6 13.c4 f6 14.Bb2",
+        "i": "Unified Scotch branch: 4...Qf6 7...a6 10...Bxc3+ 11...g6 (14.Bb2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Exploit Black's premature queen move with Nb5 threatening Nxc7+.",
+          "b": "Secure the center with c3/Qe2 and develop Be3 before castling.",
+          "r": "Nb5-d6 or Be3 and O-O-O put lasting pressure on c7 and d6.",
+          "w": "Watch checks on b4 or tricks against d4 before taking c7.",
+          "a": [
+            "b:d4-b5",
+            "b:e1-c1",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_qf6_4qf6_5bc5_7a6_10bxc3_11kf8",
+        "n": "4...Qf6 7...a6 10...Bxc3+ 11...Kf8 (16.Qc3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bc5 6.Qe2 Bb6 7.N1c3 a6 8.Nd5 Ba5+ 9.Nbc3 Qd8 10.Qg4 Bxc3+ 11.bxc3 Kf8 12.Qg3 d6 13.Bb2 Nf6 14.c4 h5 15.f4 h4 16.Qc3",
+        "i": "Unified Scotch branch: 4...Qf6 7...a6 10...Bxc3+ 11...Kf8 (16.Qc3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Exploit Black's premature queen move with Nb5 threatening Nxc7+.",
+          "b": "Secure the center with c3/Qe2 and develop Be3 before castling.",
+          "r": "Nb5-d6 or Be3 and O-O-O put lasting pressure on c7 and d6.",
+          "w": "Watch checks on b4 or tricks against d4 before taking c7.",
+          "a": [
+            "b:d4-b5",
+            "b:e1-c1",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_qf6_4qf6_5bc5_7a6_10kf8",
+        "n": "4...Qf6 7...a6 10...Kf8 (11.Bd2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bc5 6.Qe2 Bb6 7.N1c3 a6 8.Nd5 Ba5+ 9.Nbc3 Qd8 10.Qg4 Kf8 11.Bd2",
+        "i": "Unified Scotch branch: 4...Qf6 7...a6 10...Kf8 (11.Bd2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Exploit Black's premature queen move with Nb5 threatening Nxc7+.",
+          "b": "Secure the center with c3/Qe2 and develop Be3 before castling.",
+          "r": "Nb5-d6 or Be3 and O-O-O put lasting pressure on c7 and d6.",
+          "w": "Watch checks on b4 or tricks against d4 before taking c7.",
+          "a": [
+            "b:d4-b5",
+            "b:e1-c1",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_qf6_4qf6_5bd6",
+        "n": "4...Qf6 (8.Be3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Bd6 6.Nxd6+ cxd6 7.Nc3 Nge7 8.Be3",
+        "i": "Unified Scotch branch: 4...Qf6 (8.Be3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Exploit Black's premature queen move with Nb5 threatening Nxc7+.",
+          "b": "Secure the center with c3/Qe2 and develop Be3 before castling.",
+          "r": "Nb5-d6 or Be3 and O-O-O put lasting pressure on c7 and d6.",
+          "w": "Watch checks on b4 or tricks against d4 before taking c7.",
+          "a": [
+            "b:d4-b5",
+            "b:e1-c1",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_qf6_4qf6_5qd8",
+        "n": "4...Qf6 (12.Qxe5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qf6 5.Nb5 Qd8 6.N1c3 a6 7.Nd4 Nxd4 8.Qxd4 d6 9.Bf4 Nf6 10.O-O-O Be7 11.e5 dxe5 12.Qxe5",
+        "i": "Unified Scotch branch: 4...Qf6 (12.Qxe5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Exploit Black's premature queen move with Nb5 threatening Nxc7+.",
+          "b": "Secure the center with c3/Qe2 and develop Be3 before castling.",
+          "r": "Nb5-d6 or Be3 and O-O-O put lasting pressure on c7 and d6.",
+          "w": "Watch checks on b4 or tricks against d4 before taking c7.",
+          "a": [
+            "b:d4-b5",
+            "b:e1-c1",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_d6_4d6",
+        "n": "Scotch 4...d6 (6.Bb5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d6 5.Nc3 Nf6 6.Bb5",
+        "i": "Transposes to 4...Nf6 5.Nc3 d6 6.Bb5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "10": "Transposes to 4...Nf6 5.Nc3 d6 6.Bb5."
+        }
+      },
+      {
+        "id": "sc_qh4_4qh4_8kd8_9a6",
+        "n": "Steinitz 4...Qh4 8...Kd8 9...a6 (18.Qb6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qh4 5.Nc3 Bb4 6.Be2 Qxe4 7.Nb5 Bxc3+ 8.bxc3 Kd8 9.O-O a6 10.Nd4 Nxd4 11.cxd4 Nf6 12.Re1 Re8 13.Bg5 d5 14.Qd2 Qg6 15.Bf3 Be6 16.c4 c6 17.Qa5+ Kd7 18.Qb6",
+        "i": "Unified Scotch branch: Steinitz 4...Qh4 8...Kd8 9...a6 (18.Qb6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Gambit Attack",
+          "g": "Meet the Steinitz 4...Qh4 actively with Nc3, Be2, Nb5!, catching Black's king in the center.",
+          "b": "Castle kingside, open the e-file with Re1, and strike with c4.",
+          "r": "Nb5, Be3, Re1, and Bf3 keep Black's king exposed on d8.",
+          "w": "Watch ...Bxc3+ and ...Qxe4 counterplay; keep calculating forcing checks.",
+          "a": [
+            "b:d4-b5",
+            "b:f1-e1",
+            "r:d8"
+          ]
+        }
+      },
+      {
+        "id": "sc_qh4_4qh4_8qe5",
+        "n": "Steinitz 4...Qh4 8...Qe5 (16.Re1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Qh4 5.Nc3 Bb4 6.Be2 Qxe4 7.Nb5 Bxc3+ 8.bxc3 Qe5 9.g3 a6 10.Bf4 Qe4 11.Nxc7+ Kd8 12.O-O Ra7 13.Nd5 Nge7 14.Bf3 Qe6 15.Bc7+ Ke8 16.Re1",
+        "i": "Unified Scotch branch: Steinitz 4...Qh4 8...Qe5 (16.Re1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Gambit Attack",
+          "g": "Meet the Steinitz 4...Qh4 actively with Nc3, Be2, Nb5!, catching Black's king in the center.",
+          "b": "Castle kingside, open the e-file with Re1, and strike with c4.",
+          "r": "Nb5, Be3, Re1, and Bf3 keep Black's king exposed on d8.",
+          "w": "Watch ...Bxc3+ and ...Qxe4 counterplay; keep calculating forcing checks.",
+          "a": [
+            "b:d4-b5",
+            "b:f1-e1",
+            "r:d8"
+          ]
+        }
+      },
+      {
+        "id": "sc_bb4_4bb4_5bc5_6bb6",
+        "n": "4...Bb4+ 6...Bb6 (10.c4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bb4+ 5.c3 Bc5 6.Be3 Bb6 7.Nf5 Bxe3 8.Nxe3 Nf6 9.f3 O-O 10.c4",
+        "i": "Unified Scotch branch: 4...Bb4+ 6...Bb6 (10.c4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain tempo with c3 and punish ...Bb4+ with active pieces and central control.",
+          "b": "Use Nxc6, Be3, and f3/e5 to restrict Black's dark-squared bishop.",
+          "r": "Nf5/Ne3 or a4-Nd2-c4 give crisp positional threats.",
+          "w": "Check ...Nxe4 tactics and queen forks on g4 before pushing pawns.",
+          "a": [
+            "g:c2-c3",
+            "b:c1-e3",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_bb4_4bb4_5bc5_6nf6_7bxc6",
+        "n": "4...Bb4+ 6...Nf6 7...bxc6 (14.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bb4+ 5.c3 Bc5 6.Be3 Nf6 7.Nxc6 bxc6 8.Bxc5 Nxe4 9.Qe2 d5 10.Nd2 Be6 11.Nxe4 dxe4 12.Qxe4 Qd5 13.Qxd5 Bxd5 14.O-O-O",
+        "i": "Unified Scotch branch: 4...Bb4+ 6...Nf6 7...bxc6 (14.O-O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain tempo with c3 and punish ...Bb4+ with active pieces and central control.",
+          "b": "Use Nxc6, Be3, and f3/e5 to restrict Black's dark-squared bishop.",
+          "r": "Nf5/Ne3 or a4-Nd2-c4 give crisp positional threats.",
+          "w": "Check ...Nxe4 tactics and queen forks on g4 before pushing pawns.",
+          "a": [
+            "g:c2-c3",
+            "b:c1-e3",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_bb4_4bb4_5bc5_6nf6_7bxe3",
+        "n": "4...Bb4+ 6...Nf6 7...Bxe3 (10.Qd4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bb4+ 5.c3 Bc5 6.Be3 Nf6 7.Nxc6 Bxe3 8.fxe3 bxc6 9.e5 Nd5 10.Qd4",
+        "i": "Unified Scotch branch: 4...Bb4+ 6...Nf6 7...Bxe3 (10.Qd4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain tempo with c3 and punish ...Bb4+ with active pieces and central control.",
+          "b": "Use Nxc6, Be3, and f3/e5 to restrict Black's dark-squared bishop.",
+          "r": "Nf5/Ne3 or a4-Nd2-c4 give crisp positional threats.",
+          "w": "Check ...Nxe4 tactics and queen forks on g4 before pushing pawns.",
+          "a": [
+            "g:c2-c3",
+            "b:c1-e3",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_bb4_4bb4_5ba5_13nxb6",
+        "n": "4...Bb4+ 13...Nxb6 (14.Bxf8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bb4+ 5.c3 Ba5 6.Nxc6 bxc6 7.a4 a6 8.Nd2 Nf6 9.e5 Nd5 10.Nc4 Bb6 11.Qg4 O-O 12.Bh6 g6 13.Nxb6 Nxb6 14.Bxf8",
+        "i": "Unified Scotch branch: 4...Bb4+ 13...Nxb6 (14.Bxf8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain tempo with c3 and punish ...Bb4+ with active pieces and central control.",
+          "b": "Use Nxc6, Be3, and f3/e5 to restrict Black's dark-squared bishop.",
+          "r": "Nf5/Ne3 or a4-Nd2-c4 give crisp positional threats.",
+          "w": "Check ...Nxe4 tactics and queen forks on g4 before pushing pawns.",
+          "a": [
+            "g:c2-c3",
+            "b:c1-e3",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_bb4_4bb4_5ba5_13re8",
+        "n": "4...Bb4+ 13...Re8 (16.Be2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bb4+ 5.c3 Ba5 6.Nxc6 bxc6 7.a4 a6 8.Nd2 Nf6 9.e5 Nd5 10.Nc4 Bb6 11.Qg4 O-O 12.Bh6 g6 13.Nxb6 Re8 14.Nxa8 d6 15.Qg3 Rxe5+ 16.Be2",
+        "i": "Unified Scotch branch: 4...Bb4+ 13...Re8 (16.Be2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain tempo with c3 and punish ...Bb4+ with active pieces and central control.",
+          "b": "Use Nxc6, Be3, and f3/e5 to restrict Black's dark-squared bishop.",
+          "r": "Nf5/Ne3 or a4-Nd2-c4 give crisp positional threats.",
+          "w": "Check ...Nxe4 tactics and queen forks on g4 before pushing pawns.",
+          "a": [
+            "g:c2-c3",
+            "b:c1-e3",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nb4_4nb4_5d6",
+        "n": "4...Nb4 (8.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nb4 5.Nc3 d6 6.Bf4 Nf6 7.Qe2 Be7 8.O-O-O",
+        "i": "Unified Scotch branch: 4...Nb4 (8.O-O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nb4_4nb4_5bc5",
+        "n": "4...Nb4 (8.Nd5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nb4 5.Nc3 Bc5 6.Nf5 Qf6 7.a3 Nc6 8.Nd5",
+        "i": "Unified Scotch branch: 4...Nb4 (8.Nd5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_d5_4d5_6be7",
+        "n": "4...d5 6...Be7 (12.Bxg7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d5 5.exd5 Qxd5 6.Qe2+ Be7 7.Nb5 Qd8 8.Bf4 Nd4 9.Nxd4 Qxd4 10.Be5 Qb4+ 11.c3 Qb6 12.Bxg7",
+        "i": "Unified Scotch branch: 4...d5 6...Be7 (12.Bxg7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_d5_4d5_6be6_8bb4",
+        "n": "4...d5 6...Be6 8...Bb4 (16.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d5 5.exd5 Qxd5 6.Qe2+ Be6 7.Nxe6 fxe6 8.Nc3 Bb4 9.Bd2 Bxc3 10.Bxc3 Nf6 11.Rd1 Qxa2 12.Qb5 O-O 13.Bc4 Qa6 14.Bxe6+ Kh8 15.Qxa6 bxa6 16.O-O",
+        "i": "Unified Scotch branch: 4...d5 6...Be6 8...Bb4 (16.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_d5_4d5_6be6_8qf5",
+        "n": "4...d5 6...Be6 8...Qf5 (11.Bg2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d5 5.exd5 Qxd5 6.Qe2+ Be6 7.Nxe6 fxe6 8.Nc3 Qf5 9.Be3 O-O-O 10.g4 Qg6 11.Bg2",
+        "i": "Unified Scotch branch: 4...d5 6...Be6 8...Qf5 (11.Bg2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use active piece play and central space against Black's inaccurate 4th move.",
+          "b": "Open lines with e5 or Bf4/Be3 while Black's king remains uncastled.",
+          "r": "Nc3, Bf4/Be3, Qe2/Qd2, and O-O-O exploit development lead.",
+          "w": "Don't trade down carelessly when you have an initiative.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7",
+        "n": "4K 5...d6 7...Bxc6 12...Nxf2 14...Bf6 (17.Rg3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Ng4 12.Qd3 Nxf2 13.Qe2 Be7 14.Nf5 Bf6 15.Rdg1 Qh3 16.Qxf2 O-O-O 17.Rg3",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 12...Nxf2 14...Bf6 (17.Rg3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9qg4_11ng4_12nxf2_14qg5",
+        "n": "4K 5...d6 7...Bxc6 12...Nxf2 14...Qg5 (15.Nxe7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Ng4 12.Qd3 Nxf2 13.Qe2 Be7 14.Nf5 Qg5 15.Nxe7",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 12...Nxf2 14...Qg5 (15.Nxe7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9qg4_11qxh1",
+        "n": "4K 5...d6 7...Bxc6 9...Qg4 11...Qxh1 (15.exd5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Qxh1 12.Rxh1 Ng4 13.Qg3 h5 14.Nd5 Bxd5 15.exd5",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 9...Qg4 11...Qxh1 (15.exd5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9qg4_11bxe4_12qxe4",
+        "n": "4K 5...d6 7...Bxc6 11...Bxe4 12...Qxe4 (17.Rxe4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Bxe4 12.Nxe4 Qxe4 13.Qxe4+ Nxe4 14.Rde1 d5 15.f3 O-O-O 16.fxe4 dxe4 17.Rxe4",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 11...Bxe4 12...Qxe4 (17.Rxe4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9qg4_11bxe4_12qg4",
+        "n": "4K 5...d6 7...Bxc6 11...Bxe4 12...Qg4 (14.Qe8#)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Bxe4 12.Nxe4 Qg4 13.Nxf6+ Kd8 14.Qe8#",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 11...Bxe4 12...Qg4 (14.Qe8#).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9qg4_11nxe4",
+        "n": "4K 5...d6 7...Bxc6 9...Qg4 11...Nxe4 (15.f3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O Nxe4 12.Nxe4 Qxe4 13.Qxe4+ Bxe4 14.Rde1 d5 15.f3",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 9...Qg4 11...Nxe4 (15.f3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qd7_9be7",
+        "n": "4K 5...d6 7...Bxc6 8...Qd7 9...Be7 (12.h3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qd7 9.Bd2 Be7 10.O-O-O O-O-O 11.Rhe1 Rde8 12.h3",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 8...Qd7 9...Be7 (12.h3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8be7",
+        "n": "4K 5...d6 7...Bxc6 8...Be7 10...Nd5 (17.Rhd1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Be7 9.Nxc6 bxc6 10.e5 Nd5 11.Nxd5 cxd5 12.Qxd5 O-O 13.Be3 dxe5 14.O-O-O Qxd5 15.Rxd5 Bd6 16.Bc5 Rfd8 17.Rhd1",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 8...Be7 10...Nd5 (17.Rhd1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8be7_10dxe5_11nd7",
+        "n": "4K 5...d6 7...Bxc6 10...dxe5 11...Nd7 (15.Nxc7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Be7 9.Nxc6 bxc6 10.e5 dxe5 11.Qxc6+ Nd7 12.Be3 O-O 13.O-O-O Bd6 14.Nb5 Nb6 15.Nxc7",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 10...dxe5 11...Nd7 (15.Nxc7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8be7_10dxe5_11kf8",
+        "n": "4K 5...d6 7...Bxc6 10...dxe5 11...Kf8 (14.Bc5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Be7 9.Nxc6 bxc6 10.e5 dxe5 11.Qxc6+ Kf8 12.Be3 Rb8 13.Rd1 Bd6 14.Bc5",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 10...dxe5 11...Kf8 (14.Bc5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_8qe7",
+        "n": "4K 5...d6 7...Bxc6 8...Qe7 (9.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 Bxc6 8.Qf3 Qe7 9.O-O",
+        "i": "Unified Scotch branch: 4K 5...d6 7...Bxc6 8...Qe7 (9.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_9dxe5",
+        "n": "4K 5...d6 7...bxc6 11...Nd7 14...Nf6 (19.Rxa6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 dxe5 10.Nxc6 Bxc6 11.Qxc6+ Nd7 12.Be3 O-O 13.O-O-O Bd6 14.Nb5 Nf6 15.Nxc7 Qxc7 16.Rxd6 Qa5 17.Rhd1 Qxa2 18.Qa6 Qxa6 19.Rxa6",
+        "i": "Unified Scotch branch: 4K 5...d6 7...bxc6 11...Nd7 14...Nf6 (19.Rxa6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_9nd5",
+        "n": "4K 5...d6 7...bxc6 9...Nd5 12...gxf6 (14.Qxa8+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 Nd5 10.Nxc6 Bxc6 11.Nxd5 dxe5 12.Nf6+ gxf6 13.Qxc6+ Qd7 14.Qxa8+",
+        "i": "Unified Scotch branch: 4K 5...d6 7...bxc6 9...Nd5 12...gxf6 (14.Qxa8+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d6_7bxc6_9nd5_12bxf6",
+        "n": "4K 5...d6 7...bxc6 9...Nd5 12...Bxf6 (19.Qxc7+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d6 6.Bb5 Bd7 7.Bxc6 bxc6 8.Qf3 Be7 9.e5 Nd5 10.Nxc6 Bxc6 11.Nxd5 dxe5 12.Nf6+ Bxf6 13.Qxc6+ Kf8 14.Be3 Rb8 15.Bxa7 Rxb2 16.Rd1 Qe8 17.Bc5+ Be7 18.Bxe7+ Kxe7 19.Qxc7+",
+        "i": "Unified Scotch branch: 4K 5...d6 7...bxc6 9...Nd5 12...Bxf6 (19.Qxc7+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Use Bb5 and Bxc6 to damage Black's structure, then pressure the center with Qf3 and e5.",
+          "b": "Break with e5 opening the long diagonal and hitting c6.",
+          "r": "Be3, O-O-O/Rd1, and Nb5-xc7 exploit Black's misplaced king.",
+          "w": "In 7...Bxc6 8.Qf3 Qd7 9.Bd2 Qg4 10.Qe3 Qxg2 11.O-O-O, trust the massive e/d-file lead.",
+          "a": [
+            "g:e4-e5",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d5",
+        "n": "4K Bb4 6...bxc6 8...Rb8 10...Bg4 (15.Bxe4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 Rb8 9.O-O O-O 10.Re1 Bg4 11.Qc1 Re8 12.a3 Bxc3 13.Bxc3 dxe4 14.Bxf6 Qxf6 15.Bxe4",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 8...Rb8 10...Bg4 (15.Bxe4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d5_8oo_10dxe4",
+        "n": "4K Bb4 6...bxc6 8...O-O 10...dxe4 (21.Bxf7)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 O-O 9.O-O Bxc3 10.Bxc3 dxe4 11.Bc4 Qxd1 12.Raxd1 Bf5 13.Bxf6 gxf6 14.Rd4 Rad8 15.Rfd1 Rxd4 16.Rxd4 Re8 17.Kf1 Kf8 18.Ke2 Ke7 19.Ke3 Rd8 20.Rxd8 Kxd8 21.Bxf7",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 8...O-O 10...dxe4 (21.Bxf7).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d5_8oo_10nxe4",
+        "n": "4K Bb4 6...bxc6 8...O-O 10...Nxe4 (14.Bd4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d5 8.Bd2 O-O 9.O-O Bxc3 10.Bxc3 Nxe4 11.Bxe4 dxe4 12.Qe2 Bf5 13.Qe3 Qe7 14.Bd4",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 8...O-O 10...Nxe4 (14.Bd4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d6",
+        "n": "4K Bb4 6...bxc6 7...d6 10...g5 (15.Rxf2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d6 8.O-O O-O 9.Bg5 h6 10.Bh4 g5 11.Bg3 Bg4 12.f3 Bh5 13.Ne2 Bc5+ 14.Bf2 Bxf2+ 15.Rxf2",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 7...d6 10...g5 (15.Rxf2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d6_10re8_16g5",
+        "n": "4K Bb4 6...bxc6 10...Re8 16...g5 (17.Rxf6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d6 8.O-O O-O 9.Bg5 h6 10.Bh4 Re8 11.f4 Bc5+ 12.Kh1 Bd4 13.Ne2 Bxb2 14.Rb1 Ba3 15.e5 dxe5 16.fxe5 g5 17.Rxf6",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 10...Re8 16...g5 (17.Rxf6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d6_10re8_16ng4",
+        "n": "4K Bb4 6...bxc6 10...Re8 16...Ng4 (17.Bxd8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d6 8.O-O O-O 9.Bg5 h6 10.Bh4 Re8 11.f4 Bc5+ 12.Kh1 Bd4 13.Ne2 Bxb2 14.Rb1 Ba3 15.e5 dxe5 16.fxe5 Ng4 17.Bxd8",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 10...Re8 16...Ng4 (17.Bxd8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7d6_10re8_16bg4",
+        "n": "4K Bb4 6...bxc6 10...Re8 16...Bg4 (17.exf6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 d6 8.O-O O-O 9.Bg5 h6 10.Bh4 Re8 11.f4 Bc5+ 12.Kh1 Bd4 13.Ne2 Bxb2 14.Rb1 Ba3 15.e5 dxe5 16.fxe5 Bg4 17.exf6",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 10...Re8 16...Bg4 (17.exf6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7oo",
+        "n": "4K Bb4 6...bxc6 7...O-O 8...d5 (15.Rfe1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 O-O 8.O-O d5 9.exd5 cxd5 10.h3 c6 11.Bf4 Bd6 12.Qd2 Rb8 13.b3 Rb4 14.Bxd6 Qxd6 15.Rfe1",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 7...O-O 8...d5 (15.Rfe1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7oo_8re8_10g5",
+        "n": "4K Bb4 6...bxc6 8...Re8 10...g5 (19.Be5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 O-O 8.O-O Re8 9.Bg5 h6 10.Bh4 g5 11.Bg3 Bxc3 12.bxc3 Nxe4 13.Qh5 Kg7 14.Bxe4 Rxe4 15.f4 f6 16.fxg5 hxg5 17.Rae1 d5 18.Rxe4 dxe4 19.Be5",
+        "i": "Threatens Rf7+ and Qh7#.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        },
+        "c": {
+          "36": "Threatens Rf7+ and Qh7#."
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7oo_8re8_10d5_11cxd5",
+        "n": "4K Bb4 6...bxc6 10...d5 11...cxd5 (18.Bf1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 O-O 8.O-O Re8 9.Bg5 h6 10.Bh4 d5 11.exd5 cxd5 12.Bxf6 Qxf6 13.Nxd5 Qd6 14.Nxb4 Qxb4 15.Re1 Bb7 16.b3 Rxe1+ 17.Qxe1 Qg4 18.Bf1",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 10...d5 11...cxd5 (18.Bf1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bb4_6bxc6_7oo_8re8_10d5_11g5",
+        "n": "4K Bb4 6...bxc6 10...d5 11...g5 (14.Qd2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Nxc6 bxc6 7.Bd3 O-O 8.O-O Re8 9.Bg5 h6 10.Bh4 d5 11.exd5 g5 12.Bg3 cxd5 13.a3 Bd6 14.Qd2",
+        "i": "Unified Scotch branch: 4K Bb4 6...bxc6 10...d5 11...g5 (14.Qd2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "In the Scotch Four Knights 5.Nc3 Bb4, Nxc6 opens lines while White develops cleanly with Bd3/Bd2.",
+          "b": "Strike with exd5 or e5 when Black lags, keeping f2-f4 ideas vs ...dxc6.",
+          "r": "Bd2, O-O, Re1, and Nb5/Bxf6 exploit Black's doubled c-pawns.",
+          "w": "Meet ...Rxb2 with exd5 and Nb5! attacking d6 and c7.",
+          "a": [
+            "b:d3-e4",
+            "b:c3-b5",
+            "r:c7"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6d6_7be7",
+        "n": "4K Nxd4 6...d6 9...Be6 10...c5 (15.Rd1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 d6 7.Bf4 Be7 8.O-O-O O-O 9.f3 Be6 10.Kb1 c5 11.Qf2 Qa5 12.Bxd6 Bxd6 13.Rxd6 Rfc8 14.e5 Ne8 15.Rd1",
+        "i": "Unified Scotch branch: 4K Nxd4 6...d6 9...Be6 10...c5 (15.Rd1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6d6_7be7_9be6_10a6",
+        "n": "4K Nxd4 6...d6 9...Be6 10...a6 (11.g4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 d6 7.Bf4 Be7 8.O-O-O O-O 9.f3 Be6 10.Kb1 a6 11.g4",
+        "i": "Unified Scotch branch: 4K Nxd4 6...d6 9...Be6 10...a6 (11.g4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6d6_7be7_9c5",
+        "n": "4K Nxd4 6...d6 7...Be7 9...c5 (15.Qxc5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 d6 7.Bf4 Be7 8.O-O-O O-O 9.f3 c5 10.Qe3 a6 11.e5 Nh5 12.exd6 Bf6 13.Be5 Re8 14.Bxf6 Nxf6 15.Qxc5",
+        "i": "Unified Scotch branch: 4K Nxd4 6...d6 7...Be7 9...c5 (15.Qxc5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6d6_7be7_9a6",
+        "n": "4K Nxd4 6...d6 7...Be7 9...a6 (18.Bxd6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 d6 7.Bf4 Be7 8.O-O-O O-O 9.f3 a6 10.g4 b5 11.Kb1 c5 12.Qf2 b4 13.Ne2 a5 14.Ng3 Be6 15.g5 Nd7 16.Nf5 Bxf5 17.exf5 Bxg5 18.Bxd6",
+        "i": "Unified Scotch branch: 4K Nxd4 6...d6 7...Be7 9...a6 (18.Bxd6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6d6_7be6",
+        "n": "4K Nxd4 6...d6 7...Be6 (21.Qxf4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 d6 7.Bf4 Be6 8.O-O-O Be7 9.e5 dxe5 10.Qxe5 Bd6 11.Bb5+ Nd7 12.Qxg7 Bxf4+ 13.Kb1 Rf8 14.Bxd7+ Bxd7 15.Nd5 c6 16.Nf6+ Ke7 17.Nxd7 Qxd7 18.Rhe1+ Qe6 19.Rxe6+ Kxe6 20.Qg4+ f5 21.Qxf4",
+        "i": "Unified Scotch branch: 4K Nxd4 6...d6 7...Be6 (21.Qxf4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6c5_11qxd6",
+        "n": "4K Nxd4 6...c5 11...Qxd6 (15.Rd1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 c5 7.Qd3 d6 8.Bf4 Be7 9.O-O-O O-O 10.Bxd6 Bxd6 11.Qxd6 Qxd6 12.Rxd6 Be6 13.Be2 a6 14.Rb6 Rab8 15.Rd1",
+        "i": "Unified Scotch branch: 4K Nxd4 6...c5 11...Qxd6 (15.Rd1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6c5_11qa5",
+        "n": "4K Nxd4 6...c5 11...Qa5 (15.Qxd5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 c5 7.Qd3 d6 8.Bf4 Be7 9.O-O-O O-O 10.Bxd6 Bxd6 11.Qxd6 Qa5 12.Bc4 Bg4 13.f3 Bh5 14.Nd5 Nxd5 15.Qxd5",
+        "i": "Unified Scotch branch: 4K Nxd4 6...c5 11...Qa5 (15.Qxd5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6b6_8nh5",
+        "n": "4K Nxd4 6...b6 8...Nh5 (11.Bh6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 b6 7.e5 Bc5 8.Qf4 Nh5 9.Qf3 g6 10.Qxa8 O-O 11.Bh6",
+        "i": "Unified Scotch branch: 4K Nxd4 6...b6 8...Nh5 (11.Bh6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6b6_8qe7",
+        "n": "4K Nxd4 6...b6 8...Qe7 (9.Be2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 b6 7.e5 Bc5 8.Qf4 Qe7 9.Be2",
+        "i": "Unified Scotch branch: 4K Nxd4 6...b6 8...Qe7 (9.Be2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6b6_8ng8",
+        "n": "4K Nxd4 6...b6 8...Ng8 13...Rb8 (14.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 b6 7.e5 Bc5 8.Qf4 Ng8 9.Bc4 Qe7 10.Nd5 Qd8 11.Nxb6 Qe7 12.Nd5 g5 13.Qg3 Rb8 14.O-O",
+        "i": "Unified Scotch branch: 4K Nxd4 6...b6 8...Ng8 13...Rb8 (14.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6b6_8ng8_13qe6",
+        "n": "4K Nxd4 6...b6 8...Ng8 13...Qe6 (14.Nxc7+)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 b6 7.e5 Bc5 8.Qf4 Ng8 9.Bc4 Qe7 10.Nd5 Qd8 11.Nxb6 Qe7 12.Nd5 g5 13.Qg3 Qe6 14.Nxc7+",
+        "i": "Unified Scotch branch: 4K Nxd4 6...b6 8...Ng8 13...Qe6 (14.Nxc7+).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6b6_8ng8_13qf8",
+        "n": "4K Nxd4 6...b6 8...Ng8 13...Qf8 (15.Nxa8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 b6 7.e5 Bc5 8.Qf4 Ng8 9.Bc4 Qe7 10.Nd5 Qd8 11.Nxb6 Qe7 12.Nd5 g5 13.Qg3 Qf8 14.Nxc7+ Kd8 15.Nxa8",
+        "i": "Unified Scotch branch: 4K Nxd4 6...b6 8...Ng8 13...Qf8 (15.Nxa8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxd4_6be7",
+        "n": "4K Nxd4 6...Be7 (14.Ne4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxd4 6.Qxd4 Be7 7.e5 Ng8 8.Bf4 d6 9.exd6 Bxd6 10.Bxd6 Qxd6 11.Qxg7 Qf6 12.Qg3 Be6 13.O-O-O Ne7 14.Ne4",
+        "i": "Unified Scotch branch: 4K Nxd4 6...Be7 (14.Ne4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d5_6bd7",
+        "n": "4K 5...d5 6...Bd7 (16.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d5 6.Bb5 Bd7 7.exd5 Nxd4 8.Qxd4 Bxb5 9.Nxb5 a6 10.Qe5+ Be7 11.Nxc7+ Kf8 12.Nxa8 Qxa8 13.d6 Bd8 14.d7 Nxd7 15.Qd6+ Ke8 16.O-O",
+        "i": "Unified Scotch branch: 4K 5...d5 6...Bd7 (16.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5d5_6dxe4",
+        "n": "4K 5...d5 6...dxe4 (11.Ke2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 d5 6.Bb5 dxe4 7.Nxc6 Qxd1+ 8.Kxd1 Bd7 9.Ne5 Bxb5 10.Nxb5 O-O-O+ 11.Ke2",
+        "i": "Unified Scotch branch: 4K 5...d5 6...dxe4 (11.Ke2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bc5_15qxd6",
+        "n": "4K 5...Bc5 15...Qxd6 (20.Be4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bc5 6.Be3 Nxd4 7.Bxd4 Qe7 8.Be2 O-O 9.e5 Bxd4 10.Qxd4 Ne8 11.Nd5 Qd8 12.O-O-O d6 13.exd6 Nxd6 14.Nxc7 Qxc7 15.Qxd6 Qxd6 16.Rxd6 Bf5 17.Rhd1 Rac8 18.Bd3 Be6 19.b3 Rc5 20.Be4",
+        "i": "Unified Scotch branch: 4K 5...Bc5 15...Qxd6 (20.Be4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5bc5_15qa5",
+        "n": "4K 5...Bc5 15...Qa5 (16.Kb1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bc5 6.Be3 Nxd4 7.Bxd4 Qe7 8.Be2 O-O 9.e5 Bxd4 10.Qxd4 Ne8 11.Nd5 Qd8 12.O-O-O d6 13.exd6 Nxd6 14.Nxc7 Qxc7 15.Qxd6 Qa5 16.Kb1",
+        "i": "Unified Scotch branch: 4K 5...Bc5 15...Qa5 (16.Kb1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxe4_12qb4",
+        "n": "4K 5...Nxe4 12...Qb4 (15.Be3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxe4 6.Nxe4 Qe7 7.f3 d5 8.Bb5 Bd7 9.Bxc6 bxc6 10.O-O dxe4 11.Re1 O-O-O 12.Rxe4 Qb4 13.Nb3 Qb5 14.Qe1 c5 15.Be3",
+        "i": "Unified Scotch branch: 4K 5...Nxe4 12...Qb4 (15.Be3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxe4_12qf6_18qd5",
+        "n": "4K 5...Nxe4 12...Qf6 18...Qd5 (20.Qxb7#)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxe4 6.Nxe4 Qe7 7.f3 d5 8.Bb5 Bd7 9.Bxc6 bxc6 10.O-O dxe4 11.Re1 O-O-O 12.Rxe4 Qf6 13.Qe2 c5 14.Nb3 Qb6 15.Be3 Bd6 16.c3 f5 17.Rb4 Qc6 18.Na5 Qd5 19.Qa6+ Qb7 20.Qxb7#",
+        "i": "Unified Scotch branch: 4K 5...Nxe4 12...Qf6 18...Qd5 (20.Qxb7#).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_nf6_4nf6_5nxe4_12qf6_18cxb4",
+        "n": "4K 5...Nxe4 12...Qf6 18...cxb4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Nxe4 6.Nxe4 Qe7 7.f3 d5 8.Bb5 Bd7 9.Bxc6 bxc6 10.O-O dxe4 11.Re1 O-O-O 12.Rxe4 Qf6 13.Qe2 c5 14.Nb3 Qb6 15.Be3 Bd6 16.c3 f5 17.Rb4 Qc6 18.Na5 cxb4 19.Nxc6 Bxc6 20.cxb4",
+        "i": "Unified Scotch branch: 4K 5...Nxe4 12...Qf6 18...cxb4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Handle Black's 5th-move alternatives in the Four Knights with central pressure and fast castling.",
+          "b": "Keep e5 breaks ready and use the open d/e files after trades.",
+          "r": "Be3/Bf4, Qd2/Qf3, and O-O-O or O-O yield clean advantages.",
+          "w": "Double-check early ...Nxe4 and ...Qxd4 tactics.",
+          "a": [
+            "b:c1-e3",
+            "b:e1-c1",
+            "r:c6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nb4_6c6_11rxb2",
+        "n": "3...d6 4...Nb4 6...c6 11...Rxb2 (12.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 c6 7.c3 Na6 8.Bxa6 bxa6 9.dxc6 Qc7 10.Qa4 Rb8 11.Nbd2 Rxb2 12.O-O",
+        "i": "Unified Scotch branch: 3...d6 4...Nb4 6...c6 11...Rxb2 (12.O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Punish Black's premature ...Nb4 knight hop with tempo moves and pressure along the queenside.",
+          "b": "Strike with c2-c3 kicking the knight, then c4 or dxe5/dxc6 to open lines.",
+          "r": "Bc1-e3, Qd1-a4+, and Nbd2 keep pressure on the backward d6 pawn and b-file.",
+          "w": "Meet ...Nxe4 with c3 and Qa4+; watch queenside counterplay on b2.",
+          "a": [
+            "g:c2-c3",
+            "b:d1-a4",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nb4_6nxe4_7na6",
+        "n": "3...d6 4...Nb4 6...Nxe4 7...Na6 (9.Qxe4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 Nxe4 7.c3 Na6 8.Qa4+ Bd7 9.Qxe4",
+        "i": "Unified Scotch branch: 3...d6 4...Nb4 6...Nxe4 7...Na6 (9.Qxe4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Punish Black's premature ...Nb4 knight hop with tempo moves and pressure along the queenside.",
+          "b": "Strike with c2-c3 kicking the knight, then c4 or dxe5/dxc6 to open lines.",
+          "r": "Bc1-e3, Qd1-a4+, and Nbd2 keep pressure on the backward d6 pawn and b-file.",
+          "w": "Meet ...Nxe4 with c3 and Qa4+; watch queenside counterplay on b2.",
+          "a": [
+            "g:c2-c3",
+            "b:d1-a4",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nb4_6nxe4_7nxc3",
+        "n": "3...d6 4...Nb4 6...Nxe4 7...Nxc3",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 Nxe4 7.c3 Nxc3 8.Nxc3",
+        "i": "Unified Scotch branch: 3...d6 4...Nb4 6...Nxe4 7...Nxc3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Punish Black's premature ...Nb4 knight hop with tempo moves and pressure along the queenside.",
+          "b": "Strike with c2-c3 kicking the knight, then c4 or dxe5/dxc6 to open lines.",
+          "r": "Bc1-e3, Qd1-a4+, and Nbd2 keep pressure on the backward d6 pawn and b-file.",
+          "w": "Meet ...Nxe4 with c3 and Qa4+; watch queenside counterplay on b2.",
+          "a": [
+            "g:c2-c3",
+            "b:d1-a4",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nb4_6nxe4_7nxd5",
+        "n": "3...d6 4...Nb4 6...Nxe4 7...Nxd5 (10.c4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb4 5.h3 Nf6 6.Be3 Nxe4 7.c3 Nxd5 8.Qxd5 Nf6 9.Qd2 Be6 10.c4",
+        "i": "Unified Scotch branch: 3...d6 4...Nb4 6...Nxe4 7...Nxd5 (10.c4).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Punish Black's premature ...Nb4 knight hop with tempo moves and pressure along the queenside.",
+          "b": "Strike with c2-c3 kicking the knight, then c4 or dxe5/dxc6 to open lines.",
+          "r": "Bc1-e3, Qd1-a4+, and Nbd2 keep pressure on the backward d6 pawn and b-file.",
+          "w": "Meet ...Nxe4 with c3 and Qa4+; watch queenside counterplay on b2.",
+          "a": [
+            "g:c2-c3",
+            "b:d1-a4",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nb8_7c6_8b5_9bxc4",
+        "n": "3...d6 4...Nb8 8...b5 9...bxc4 (11.dxc6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb8 5.Be3 Be7 6.Bd3 Nf6 7.h3 c6 8.c4 b5 9.O-O bxc4 10.Bxc4 Nxe4 11.dxc6",
+        "i": "Develop actively to e3 first to control d4/b6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Use the c4+d5 bind and lead in development against the retreating knight.",
+          "b": "Expand with c4 and push dxc6 when Black plays ...b5 or ...c6.",
+          "r": "Be3, Bd3, Nc3, and O-O dominate the center while Black lags on the queenside.",
+          "w": "Keep dxc6 timed so Black cannot smoothly recapture and equalize on d5.",
+          "a": [
+            "g:c2-c4",
+            "b:c1-e3",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Develop actively to e3 first to control d4/b6."
+        }
+      },
+      {
+        "id": "sc_3d6_4nb8_7c6_8cxd5",
+        "n": "3...d6 4...Nb8 7...c6 8...cxd5 (11.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb8 5.Be3 Be7 6.Bd3 Nf6 7.h3 c6 8.c4 cxd5 9.cxd5 O-O 10.Nc3 Nbd7 11.O-O",
+        "i": "Develop actively to e3 first to control d4/b6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Use the c4+d5 bind and lead in development against the retreating knight.",
+          "b": "Expand with c4 and push dxc6 when Black plays ...b5 or ...c6.",
+          "r": "Be3, Bd3, Nc3, and O-O dominate the center while Black lags on the queenside.",
+          "w": "Keep dxc6 timed so Black cannot smoothly recapture and equalize on d5.",
+          "a": [
+            "g:c2-c4",
+            "b:c1-e3",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Develop actively to e3 first to control d4/b6."
+        }
+      },
+      {
+        "id": "sc_3d6_4nb8_7oo",
+        "n": "3...d6 4...Nb8 7...O-O (8.c4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nb8 5.Be3 Be7 6.Bd3 Nf6 7.h3 O-O 8.c4",
+        "i": "Develop actively to e3 first to control d4/b6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Use the c4+d5 bind and lead in development against the retreating knight.",
+          "b": "Expand with c4 and push dxc6 when Black plays ...b5 or ...c6.",
+          "r": "Be3, Bd3, Nc3, and O-O dominate the center while Black lags on the queenside.",
+          "w": "Keep dxc6 timed so Black cannot smoothly recapture and equalize on d5.",
+          "a": [
+            "g:c2-c4",
+            "b:c1-e3",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Develop actively to e3 first to control d4/b6."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5nf6_6g6_9ne8",
+        "n": "3...d6 4...Nce7 6...g6 9...Ne8 (10.b4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Nf6 6.Nc3 g6 7.a4 Bg7 8.a5 O-O 9.Bd3 Ne8 10.b4",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5nf6_6g6_9a6",
+        "n": "3...d6 4...Nce7 6...g6 9...a6 (12.Qxf3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Nf6 6.Nc3 g6 7.a4 Bg7 8.a5 O-O 9.Bd3 a6 10.O-O Bg4 11.h3 Bxf3 12.Qxf3",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5ng6_6nf6_8oo",
+        "n": "3...d6 4...Nce7 6...Nf6 8...O-O (12.Qxe2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Ng6 6.h4 Nf6 7.Nc3 Be7 8.g3 O-O 9.h5 Nh8 10.Nh4 Bg4 11.Be2 Bxe2 12.Qxe2",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5ng6_6nf6_8bg4",
+        "n": "3...d6 4...Nce7 6...Nf6 8...Bg4 (16.O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Ng6 6.h4 Nf6 7.Nc3 Be7 8.g3 Bg4 9.Be2 c6 10.a4 Qd7 11.Bg5 O-O 12.Bxf6 Bxf6 13.h5 Bxf3 14.Bxf3 Ne7 15.Bg4 Qc7 16.O-O",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5ng6_6nf6_8h5",
+        "n": "3...d6 4...Nce7 6...Nf6 8...h5 (13.Bd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Ng6 6.h4 Nf6 7.Nc3 Be7 8.g3 h5 9.Ng5 Bg4 10.f3 Bd7 11.a4 a6 12.Be3 c6 13.Bd3",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5ng6_6h5",
+        "n": "3...d6 4...Nce7 5...Ng6 6...h5 (12.Nc3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Ng6 6.h4 h5 7.Be2 Nf6 8.Ng5 Be7 9.g3 Bg4 10.f3 Bd7 11.Be3 O-O 12.Nc3",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5f5_12b6",
+        "n": "3...d6 4...Nce7 5...f5 12...b6 (13.Nxd4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 f5 6.exf5 Nxf5 7.h3 Nf6 8.Nc3 Be7 9.g4 Nd4 10.Nxd4 exd4 11.Ne2 O-O 12.Bg2 b6 13.Nxd4",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5f5_12c6_14c5",
+        "n": "3...d6 4...Nce7 12...c6 14...c5 (15.Bxa8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 f5 6.exf5 Nxf5 7.h3 Nf6 8.Nc3 Be7 9.g4 Nd4 10.Nxd4 exd4 11.Ne2 O-O 12.Bg2 c6 13.dxc6 bxc6 14.O-O c5 15.Bxa8",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5f5_12c6_14d5",
+        "n": "3...d6 4...Nce7 12...c6 14...d5 (16.cxd5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 f5 6.exf5 Nxf5 7.h3 Nf6 8.Nc3 Be7 9.g4 Nd4 10.Nxd4 exd4 11.Ne2 O-O 12.Bg2 c6 13.dxc6 bxc6 14.O-O d5 15.Nxd4 Qd6 16.cxd5",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5bg4_9c6_11bxe4",
+        "n": "3...d6 4...Nce7 9...c6 11...Bxe4 (18.Bxc8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Bg4 6.Nc3 Nf6 7.h3 Bh5 8.g4 Bg6 9.Qa4+ c6 10.c5 Nxe4 11.Nxe4 Bxe4 12.Qxe4 cxd5 13.Qa4+ Nc6 14.Qb3 dxc5 15.Qxb7 Qc8 16.Ba6 Be7 17.Qxc8+ Rxc8 18.Bxc8",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5bg4_9c6_11nxd5",
+        "n": "3...d6 4...Nce7 9...c6 11...Nxd5 (12.Bg2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Bg4 6.Nc3 Nf6 7.h3 Bh5 8.g4 Bg6 9.Qa4+ c6 10.c5 Nxe4 11.Nxe4 Nxd5 12.Bg2",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nce7_5bg4_9nd7",
+        "n": "3...d6 4...Nce7 5...Bg4 9...Nd7 (10.Be3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nce7 5.c4 Bg4 6.Nc3 Nf6 7.h3 Bh5 8.g4 Bg6 9.Qa4+ Nd7 10.Be3",
+        "i": "Stake out the c4+d5 space bind immediately.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Hold the c4+d5 space wedge, cramping Black's pieces while developing harmoniously.",
+          "b": "Prepare f2-f4 after Ne1 or g2-g4/h4-h5 against early ...Ng6.",
+          "r": "Nc3, Be3/Be2, O-O, and maneuver Ne1-d3 to support c4-c5 or f2-f4.",
+          "w": "Don't let Black land ...f5 unchallenged; answer with exf5 or keep the central bind.",
+          "a": [
+            "g:f2-f4",
+            "b:f3-e1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Stake out the c4+d5 space bind immediately."
+        }
+      },
+      {
+        "id": "sc_3d6_4nd4_7be7_9c5",
+        "n": "3...d6 4...Nd4 7...Be7 9...c5 (14.Qg3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nd4 5.Nxd4 exd4 6.Qxd4 Nf6 7.Nc3 Be7 8.b3 O-O 9.Bb2 c5 10.dxc6 bxc6 11.O-O-O c5 12.Qe3 Bb7 13.h4 Ng4 14.Qg3",
+        "i": "Unified Scotch branch: 3...d6 4...Nd4 7...Be7 9...c5 (14.Qg3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Open the center with dxc6 and rapid piece activity against ...Nd4.",
+          "b": "Use Bb2/Bf4 pressure against d6 and e5, preparing O-O-O.",
+          "r": "Qd4-e3, Bb2, and O-O-O coordinate nicely on the central files.",
+          "w": "Mind ...c5 counterattacks and keep your queen on active central squares.",
+          "a": [
+            "b:c1-b2",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nd4_7be7_9c6",
+        "n": "3...d6 4...Nd4 7...Be7 9...c6 (11.Qd2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nd4 5.Nxd4 exd4 6.Qxd4 Nf6 7.Nc3 Be7 8.b3 O-O 9.Bb2 c6 10.O-O-O c5 11.Qd2",
+        "i": "Unified Scotch branch: 3...d6 4...Nd4 7...Be7 9...c6 (11.Qd2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Open the center with dxc6 and rapid piece activity against ...Nd4.",
+          "b": "Use Bb2/Bf4 pressure against d6 and e5, preparing O-O-O.",
+          "r": "Qd4-e3, Bb2, and O-O-O coordinate nicely on the central files.",
+          "w": "Mind ...c5 counterattacks and keep your queen on active central squares.",
+          "a": [
+            "b:c1-b2",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3d6_4nd4_7c5",
+        "n": "3...d6 4...Nd4 7...c5 (18.Rhf1)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 d6 4.d5 Nd4 5.Nxd4 exd4 6.Qxd4 Nf6 7.Nc3 c5 8.dxc6 bxc6 9.Bf4 c5 10.Bb5+ Bd7 11.Bxd7+ Qxd7 12.Qc4 Be7 13.O-O-O O-O 14.e5 Ng4 15.exd6 Nxf2 16.dxe7 Qxe7 17.Rde1 Qd7 18.Rhf1",
+        "i": "Unified Scotch branch: 3...d6 4...Nd4 7...c5 (18.Rhf1).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Open the center with dxc6 and rapid piece activity against ...Nd4.",
+          "b": "Use Bb2/Bf4 pressure against d6 and e5, preparing O-O-O.",
+          "r": "Qd4-e3, Bb2, and O-O-O coordinate nicely on the central files.",
+          "w": "Mind ...c5 counterattacks and keep your queen on active central squares.",
+          "a": [
+            "b:c1-b2",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "sc_3bd6_11qd2",
+        "n": "3...Bd6 (11.Qd2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Bd6 4.dxe5 Nxe5 5.Nc3 Nf6 6.Nb5 Nxf3+ 7.gxf3 Bb4+ 8.c3 Ba5 9.Rg1 O-O 10.Bg5 Kh8 11.Qd2",
+        "i": "Unified Scotch branch: 3...Bd6 (11.Qd2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f6_6dxc3_8bxf2",
+        "n": "3...f6 6...dxc3 8...Bxf2+ (12.Bxb2)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f6 4.Bc4 exd4 5.O-O Bc5 6.c3 dxc3 7.Bxg8 Rxg8 8.Qd5 Bxf2+ 9.Rxf2 Ne7 10.Qh5+ g6 11.Qxh7 cxb2 12.Bxb2",
+        "i": "Unified Scotch branch: 3...f6 6...dxc3 8...Bxf2+ (12.Bxb2).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f6_6dxc3_8rf8",
+        "n": "3...f6 6...dxc3 8...Rf8 (14.Qb3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f6 4.Bc4 exd4 5.O-O Bc5 6.c3 dxc3 7.Bxg8 Rxg8 8.Qd5 Rf8 9.Qxc5 cxb2 10.Bxb2 d6 11.Qh5+ Rf7 12.Nc3 g6 13.Qb5 Kf8 14.Qb3",
+        "i": "Unified Scotch branch: 3...f6 6...dxc3 8...Rf8 (14.Qb3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f6_6nge7",
+        "n": "3...f6 6...Nge7 (12.Qxg5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f6 4.Bc4 exd4 5.O-O Bc5 6.c3 Nge7 7.cxd4 Bb6 8.d5 Ne5 9.Nxe5 fxe5 10.Qh5+ Ng6 11.Bg5 Qxg5 12.Qxg5",
+        "i": "Unified Scotch branch: 3...f6 6...Nge7 (12.Qxg5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f5_4fxe4",
+        "n": "3...f5 4...fxe4 (17.Qxb5#)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f5 4.Nxe5 fxe4 5.Nc3 Nf6 6.Bc4 d5 7.Nxd5 Nxd5 8.Qh5+ g6 9.Nxg6 Nf6 10.Bf7+ Kd7 11.Qh3+ Kd6 12.Bf4+ Ne5 13.Qa3+ Kc6 14.Nxe5+ Kb6 15.Qb3+ Ka6 16.Bc4+ b5 17.Qxb5#",
+        "i": "Unified Scotch branch: 3...f5 4...fxe4 (17.Qxb5#).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f5_4nxe5_6qe7_8qxb2",
+        "n": "3...f5 4...Nxe5 6...Qe7 8...Qxb2 (13.Bb5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f5 4.Nxe5 Nxe5 5.dxe5 fxe4 6.Nc3 Qe7 7.Nd5 Qxe5 8.Bf4 Qxb2 9.Rb1 Qxa2 10.Nxc7+ Kd8 11.Nxa8 Nf6 12.Bc7+ Ke7 13.Bb5",
+        "i": "Unified Scotch branch: 3...f5 4...Nxe5 6...Qe7 8...Qxb2 (13.Bb5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f5_4nxe5_6qe7_8qf5",
+        "n": "3...f5 4...Nxe5 6...Qe7 8...Qf5 (10.Nxa8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f5 4.Nxe5 Nxe5 5.dxe5 fxe4 6.Nc3 Qe7 7.Nd5 Qxe5 8.Bf4 Qf5 9.Nxc7+ Kd8 10.Nxa8",
+        "i": "Unified Scotch branch: 3...f5 4...Nxe5 6...Qe7 8...Qf5 (10.Nxa8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3f5_4nxe5_6bb4",
+        "n": "3...f5 4...Nxe5 6...Bb4 (14.Bxf8)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 f5 4.Nxe5 Nxe5 5.dxe5 fxe4 6.Nc3 Bb4 7.Qd4 Bxc3+ 8.Qxc3 Ne7 9.Bc4 d5 10.exd6 Qxd6 11.Qxg7 Rf8 12.Bh6 Nf5 13.Qxf8+ Qxf8 14.Bxf8",
+        "i": "Unified Scotch branch: 3...f5 4...Nxe5 6...Bb4 (14.Bxf8).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3bc5_10bb3",
+        "n": "3...Bc5 (10.Bb3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Bc5 4.dxc5 Nf6 5.Nc3 O-O 6.Bb5 a6 7.Ba4 b5 8.cxb6 cxb6 9.Bg5 b5 10.Bb3",
+        "i": "Unified Scotch branch: 3...Bc5 (10.Bb3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3qe7_4nc3",
+        "n": "3...Qe7 (4.Nc3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Qe7 4.Nc3",
+        "i": "Unified Scotch branch: 3...Qe7 (4.Nc3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4nxe4_8d6",
+        "n": "3...Nf6 4...Nxe4 8...d6 (9.Bxc5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Nxe4 5.Qe2 Nc5 6.Nc3 Be7 7.Be3 O-O 8.O-O-O d6 9.Bxc5",
+        "i": "Unified Scotch branch: 3...Nf6 4...Nxe4 8...d6 (9.Bxc5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4nxe4_8ne6_9d6_10dxe5",
+        "n": "3...Nf6 4...Nxe4 10...dxe5 14...hxg5 (17.Qf5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Nxe4 5.Qe2 Nc5 6.Nc3 Be7 7.Be3 O-O 8.O-O-O Ne6 9.h4 d6 10.Nd5 dxe5 11.Nf6+ Bxf6 12.Rxd8 Rxd8 13.Ng5 h6 14.Qh5 hxg5 15.hxg5 Kf8 16.gxf6 gxf6 17.Qf5",
+        "i": "Unified Scotch branch: 3...Nf6 4...Nxe4 10...dxe5 14...hxg5 (17.Qf5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4nxe4_8ne6_9d6_10dxe5_14nf4",
+        "n": "3...Nf6 4...Nxe4 10...dxe5 14...Nf4 (17.Qg6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Nxe4 5.Qe2 Nc5 6.Nc3 Be7 7.Be3 O-O 8.O-O-O Ne6 9.h4 d6 10.Nd5 dxe5 11.Nf6+ Bxf6 12.Rxd8 Rxd8 13.Ng5 h6 14.Qh5 Nf4 15.Bxf4 exf4 16.Qxf7+ Kh8 17.Qg6",
+        "i": "Unified Scotch branch: 3...Nf6 4...Nxe4 10...dxe5 14...Nf4 (17.Qg6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4nxe4_8ne6_9d6_10bd7",
+        "n": "3...Nf6 4...Nxe4 9...d6 10...Bd7 (11.Qd3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Nxe4 5.Qe2 Nc5 6.Nc3 Be7 7.Be3 O-O 8.O-O-O Ne6 9.h4 d6 10.Nd5 Bd7 11.Qd3",
+        "i": "Unified Scotch branch: 3...Nf6 4...Nxe4 9...d6 10...Bd7 (11.Qd3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4nxe4_8ne6_9h6",
+        "n": "3...Nf6 4...Nxe4 8...Ne6 9...h6 (13.h5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Nxe4 5.Qe2 Nc5 6.Nc3 Be7 7.Be3 O-O 8.O-O-O Ne6 9.h4 h6 10.Qc4 a6 11.Qe4 b5 12.Bd3 g6 13.h5",
+        "i": "Unified Scotch branch: 3...Nf6 4...Nxe4 8...Ne6 9...h6 (13.h5).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4ng4_9nd4",
+        "n": "3...Nf6 4...Ng4 9...Nd4 (11.O-O-O)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Ng4 5.Qd5 Qe7 6.Nc3 Ngxe5 7.Bf4 Nxf3+ 8.gxf3 d6 9.Qb3 Nd4 10.Qa4+ Nc6 11.O-O-O",
+        "i": "Unified Scotch branch: 3...Nf6 4...Ng4 9...Nd4 (11.O-O-O).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4ng4_9qf6_14qd7",
+        "n": "3...Nf6 4...Ng4 9...Qf6 14...Qd7 (15.Qc3)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Ng4 5.Qd5 Qe7 6.Nc3 Ngxe5 7.Bf4 Nxf3+ 8.gxf3 d6 9.Qb3 Qf6 10.Nd5 Qd8 11.O-O-O Be6 12.Qxb7 Bxd5 13.Rxd5 Rb8 14.Qxc6+ Qd7 15.Qc3",
+        "i": "Unified Scotch branch: 3...Nf6 4...Ng4 9...Qf6 14...Qd7 (15.Qc3).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nf6_4ng4_9qf6_14ke7",
+        "n": "3...Nf6 4...Ng4 9...Qf6 14...Ke7 (17.Rxd6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nf6 4.dxe5 Ng4 5.Qd5 Qe7 6.Nc3 Ngxe5 7.Bf4 Nxf3+ 8.gxf3 d6 9.Qb3 Qf6 10.Nd5 Qd8 11.O-O-O Be6 12.Qxb7 Bxd5 13.Rxd5 Rb8 14.Qxc6+ Ke7 15.e5 f5 16.exd6+ cxd6 17.Rxd6",
+        "i": "Unified Scotch branch: 3...Nf6 4...Ng4 9...Qf6 14...Ke7 (17.Rxd6).",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Punish Black's offbeat 3rd move with concrete central threats and fast development.",
+          "b": "Open lines immediately with dxe5, Bc4, or Nc3 toward Black's exposed king.",
+          "r": "Develop with tempo (Nc3, Nb5, Bc4, Qh5+/Qd5) before Black can castle.",
+          "w": "Verify forcing tactical checks and don't hang e4 or f2 on the counter.",
+          "a": [
+            "b:f1-c4",
+            "b:b1-c3",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "sc_3nxd4_5qxd4",
+        "n": "3...Nxd4 (5.Qxd4)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.d4 Nxd4 4.Nxd4 exd4 5.Qxd4",
+        "i": "Transposes to 3...exd4 4.Nxd4 Nxd4 5.Qxd4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold strong central queen control after 4...Nxd4 5.Qxd4 with fast O-O-O development.",
+          "b": "Push e5 or f4/g4 depending on Black's setup.",
+          "r": "Nc3, Bf4/Be3, and O-O-O target d6 and c7 immediately.",
+          "w": "Stay sharp for ...Ng4 and ...c5 queen harassment.",
+          "a": [
+            "b:c1-f4",
+            "b:e1-c1",
+            "r:d6"
+          ]
+        },
+        "c": {
+          "8": "Transposes to 3...exd4 4.Nxd4 Nxd4 5.Qxd4."
         }
       }
     ]
