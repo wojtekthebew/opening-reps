@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 WWW_DIR = os.environ.get("OPENING_REPS_WWW", str(Path(__file__).resolve().parent.parent / "assets" / "www"))
-BACKUP_PATH = "/home/antigravity/upload/0900b698-95d8-4d92-8671-4c25143aa0e0/nara-progress-2026-12-26_(2)-zllf46.json"
+BACKUP_PATH = os.environ.get("OPENING_REPS_BACKUP", "")
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):

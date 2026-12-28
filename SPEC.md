@@ -1,12 +1,11 @@
 # Opening Reps — Project Spec & Invariants
 
-- **Repo:** `/home/antigravity/opening-reps` (single Git repo on `main`, starting at tag `v32` = `versionCode 48` / `versionName "1.32.0"`).
+- **Repo:** `wojtekthebew/opening-reps` on GitHub (`main` branch, starting at tag `v32` = `versionCode 48` / `versionName "1.32.0"`). Auto-cloned in every chat of the **Opening Reps** project at `/home/antigravity/wojtekthebew/opening-reps`.
 - **Package:** `com.nara.openingreps` (Android WebView offline chess opening trainer).
-- **Keystore:** `nara-release.jks` stays **outside** Git and **outside** all source `.zip` exports (kept locally in archived `opening-reps-v29`/`v30` only).
-- **Archived legacy folders:** `/home/antigravity/opening-reps-v24`..`v32` and older `opening-reps-v*-source.zip` files are read-only archives — never modify them.
+- **Keystore:** `nara-release.jks` stays **outside** Git and **outside** all source `.zip` exports (kept locally by the user for sideloaded builds).
 
 ## 1. Workflow Rules
-- **No folder cloning (`vN -> v(N+1)`):** Work directly on `/home/antigravity/opening-reps` with clean Git commits.
+- **No folder cloning (`vN -> v(N+1)`):** Work directly in the Git repo with clean commits and push to `origin` when requested.
 - **No automatic zipping:** Do **not** build a `.zip` after every edit or discussion. Only run `scripts/release.sh` (which tags and exports a clean source `.zip` via `git archive`) when explicitly asked to cut a release.
 - **Deliverable:** Source `.zip` only (no APK build unless explicitly requested).
 - **Repertoire tweaks = JSON patches first:** Opening line edits (e.g., Dragon `...Nxd4`) do **not** require a new app release. Deliver standalone AI Sync JSON patches (`{add, update, remove}`) unless asked to bake them into `assets/www/repertoire.js`.
@@ -46,7 +45,7 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
 ## 5. Session Workflow Protocol (How We Work Together)
 1. **Start of every chat:** Read `SPEC.md` and `git log -n 5 --oneline`, then confirm scope before editing code.
 2. **Design / SRS / Queue changes:** Audit first (read the real code + any user-supplied backup JSON / screenshot / FEN), present findings or a `/plan`, and wait for approval before modifying code.
-3. **Implementation:** Edit directly inside `/home/antigravity/opening-reps` on `main` (or a feature branch if large). Never clone `opening-reps-vN` folders. Make small, focused commits with clear messages.
+3. **Implementation:** Edit directly inside the repo on `main` (or a feature branch if large). Never clone `opening-reps-vN` folders. Make small, focused commits with clear messages.
 4. **Verification (mandatory before claiming done):**
    - `node tests/verify.js` — syntax (`node --check` all 8 JS files), `javac` on `MainActivity.java`, hygiene (no `.jks`, no `app.js`, no duplicate HTML IDs, no `var(--text)`, no curly apostrophes in code JS, Android persistence keys preserved), 460-line repertoire integrity (`0` conflicts on `nara` & `yatta`), all SRS/queue/grading unit tests, PGN tree round-trip, and 10-day / 250+ rep lifecycle simulation (`0` issues).
    - `python3 tests/e2e_chrome.py` — real headless Chrome Playwright at `360x800` and `390x844` (64 squares, `0` horizontal overflow, header/Filter/Tree/Stats layout, single Spar button, disabled Hint states, real tap-through drill to Finish Card, backup import + reload persistence, Spot Drill, PGN export, profile switch, Blitz, `0` `pageerror`, `0` HTTP `>=400`, `0` `console.error`).
