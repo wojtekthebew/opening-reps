@@ -135,6 +135,7 @@ function rebuildRepertoire(){
   }
   if(typeof migrateLineWmToPosErr==='function') migrateLineWmToPosErr();
   if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
+  if(typeof recomputeGameScan==='function') recomputeGameScan();
 }
 
 function tabIndexForGid(gid){
@@ -375,15 +376,31 @@ function buildCoachContextText(groups){
   if(GAME_SCAN && GAME_SCAN.gaps){
     [...GAME_SCAN.gaps.values()]
       .filter(gp=>gp && gidSet.has(gp.gid) && !GAP_SKIP.has(gp.key))
-      .sort((a,b)=>(b.count-a.count)||(a.gapPly-b.gapPly))
+      .sort((a,b)=>((b.pain||0)-(a.pain||0))||(b.count-a.count)||(a.gapPly-b.gapPly))
       .slice(0, 8)
       .forEach(gp=>{
-        const last = gp.gapPly>0 ? plyLabel(gp.gapPly-1, gp.prefix[gp.gapPly-1]) : 'start';
+        const last = gp.gapPly>0 ? plyLabel(gp.gapPly-1, gp.oppMove || gp.prefix[gp.gapPly-1]) : 'start';
         const reps = Object.entries(gp.replies||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([m,c])=>m+'('+c+'x)').join(', ');
-        gaps.push('- '+gp.count+'x after '+last+(reps?' (opp: '+reps+')':'')+' · '+formatMovesStr(gp.prefix));
+        const scoreTxt = gp.scoreN ? (' ['+Math.round(100*gp.scored/gp.scoreN)+'%/'+gp.scoreN+']') : '';
+        gaps.push('- '+gp.count+'x after '+last+scoreTxt+(reps?' (you: '+reps+')':'')+' · '+formatMovesStr(gp.prefix));
       });
   }
-  if(!weak.length && !hardLines.length && !gaps.length) return '';
+  const lapses = [];
+  const lapseMap = GAME_SCAN && (GAME_SCAN.lapses || GAME_SCAN.errs);
+  if(lapseMap){
+    [...lapseMap.values()]
+      .filter(e=>e && gidSet.has(e.gid || (e.line && e.line.gid)))
+      .sort((a,b)=>(b.count-a.count)||(a.k-b.k))
+      .slice(0, 6)
+      .forEach(e=>{
+        const bookStr = Array.isArray(e.book) ? e.book.join('/') : '';
+        const played = Object.entries(e.played||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([m,c])=>m+'('+c+'x)').join(', ');
+        const scoreTxt = e.scoreN ? (' ['+Math.round(100*e.scored/e.scoreN)+'%/'+e.scoreN+']') : '';
+        const gid = e.gid || (e.line && e.line.gid) || '?';
+        lapses.push('- ['+gid+'] '+e.count+'x at '+plyLabel(e.k, bookStr)+scoreTxt+(played?' (played '+played+')':'')+(e.line?' · "'+e.line.n+'"':''));
+      });
+  }
+  if(!weak.length && !hardLines.length && !gaps.length && !lapses.length) return '';
   const out = ['', '# === COACH CONTEXT (WEAK SPOTS & GAME GAPS) ==='];
   if(weak.length){
     out.push('# Top unresolved weak positions:');
@@ -393,8 +410,12 @@ function buildCoachContextText(groups){
     out.push('# Hardest lines (high FSRS D / lapses):');
     hardLines.slice(0, 5).forEach(h=>out.push('- '+h.id+' | "'+h.n+'" | '+h.st+', D='+h.D+', lapses='+h.lapses));
   }
+  if(lapses.length){
+    out.push('# Recent From Games live recall lapses:');
+    lapses.forEach(l=>out.push(l));
+  }
   if(gaps.length){
-    out.push('# Recent From Games gaps:');
+    out.push('# Recent From Games opponent sidelines:');
     gaps.forEach(g=>out.push(g));
   }
   return out.join('\n');
@@ -762,66 +783,622 @@ function bookWalk(side, keys, moves){
   return {dev:moves.length, inPos:true, turn:null, ents:[]};
 }
 function guessGid(side, keys, ply){
-  const tally={};
+  const idx = ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side];
   for(let k=Math.min(ply, keys.length-1); k>=1; k--){
-    ALL.forEach(l=>{ if(l.side===side && tierOf(l)==='core' && isActiveLine(l) && l.keys[k]===keys[k]) tally[l.gid]=(tally[l.gid]||0)+1; });
-    const best=Object.keys(tally).sort((a,b)=>tally[b]-tally[a])[0];
-    if(best) return best;
+    const ents = idx ? idx.get(keys[k]) : null;
+    if(ents && ents.length){
+      const tally={}, seen=new Set();
+      for(let i=0; i<ents.length; i++){
+        const ls = ents[i].lines;
+        for(let j=0; j<ls.length; j++){
+          const l = ls[j].l;
+          if(tierOf(l)==='core' && isActiveLine(l) && !seen.has(l.id)){
+            seen.add(l.id);
+            tally[l.gid]=(tally[l.gid]||0)+1;
+          }
+        }
+      }
+      const best=Object.keys(tally).sort((a,b)=>tally[b]-tally[a])[0];
+      if(best) return best;
+    }
   }
   const _ag=allGroups(); const g=_ag.find(x=>x.side===side && S.activeGids.includes(x.id)) || _ag.find(x=>x.side===side);
   return g ? g.id : null;
 }
 const plyLabel=(ply, san)=>(Math.floor(ply/2)+1)+(ply%2===0?'. ':'... ')+san;
 
-function analyzeGames(raw, user){
-  const u=(user||'').trim().toLowerCase();
-  const res={games:0, skipped:0, fully:0, depthSum:0, gaps:new Map(), errs:new Map()};
-  splitPgnGames(raw).forEach(gm=>{
-    const {headers, body}=pgnHeaders(gm);
-    if(headers.Variant && !/^standard$/i.test(headers.Variant.trim())){ res.skipped++; return; }
-    if(headers.FEN && !headers.FEN.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')){ res.skipped++; return; }
-    const toks=tokenizePgnBody(body); if(!toks.length) return;
-    let node=parsePgnTree(toks); const raws=[];
-    while(node.children.length){ node=node.children[0]; raws.push(node.san); }   // main line only
-    let pos=startPos(); const moves=[], sans=[], keys=[posKey(pos)];
-    for(const s of raws){ const m=parseSAN(pos, s); if(!m) break; sans.push(moveToSAN(pos,m)); moves.push(m); pos=makeMove(pos,m); keys.push(posKey(pos)); }
-    if(moves.length<2){ res.skipped++; return; }
-    let side=null;
-    if(u){ if((headers.White||'').toLowerCase()===u) side='w'; else if((headers.Black||'').toLowerCase()===u) side='b'; }
+const GAME_REPLAY_CACHE = new Map();
+
+function parseClkSec(comment){
+  if(!comment) return null;
+  const m = String(comment).match(/\[%clk\s+(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*\]/i);
+  if(!m) return null;
+  const sec = (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]);
+  return isFinite(sec) ? Math.round(sec * 10) / 10 : null;
+}
+
+function parsePgnTimeControl(tcStr, eventStr){
+  let initSec = 0, incSec = 0, speed = '';
+  const tc = (tcStr || '').trim();
+  const tm = tc.match(/^(\d+)(?:\+(\d+))?$/);
+  if(tm){
+    initSec = parseInt(tm[1], 10) || 0;
+    incSec = parseInt(tm[2] || '0', 10) || 0;
+  }
+  if(initSec > 0){
+    const est = initSec + 40 * incSec;
+    if(est < 180) speed = 'bullet';
+    else if(est < 480) speed = 'blitz';
+    else if(est < 1500) speed = 'rapid';
+    else speed = 'classical';
+  } else if(eventStr){
+    const em = String(eventStr).match(/(bullet|blitz|rapid|classical)/i);
+    if(em) speed = em[1].toLowerCase();
+  }
+  return { initSec, incSec, speed };
+}
+
+function parsePgnTs(headers){
+  const dateRe = /^(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})$/;
+  const dm = (headers.UTCDate || '').trim().match(dateRe) || (headers.Date || '').trim().match(dateRe);
+  if(dm){
+    const y = +dm[1], mo = +dm[2], d = +dm[3];
+    let hh = 0, mm = 0, ss = 0;
+    const tStr = (headers.UTCTime || headers.StartTime || '').trim();
+    const tm = tStr.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if(tm){ hh = +tm[1]; mm = +tm[2]; ss = +(tm[3] || 0); }
+    const ms = Date.UTC(y, mo - 1, d, hh, mm, ss);
+    if(isFinite(ms) && ms > 0) return ms;
+  }
+  return Date.now();
+}
+
+function extractPgnGameId(headers, sans){
+  const site = (headers.Site || '').trim();
+  const li = site.match(/lichess\.org\/([A-Za-z0-9_-]+)/i);
+  if(li && li[1]) return li[1];
+  const gid = (headers.GameId || '').trim();
+  if(gid && gid !== '?') return gid;
+  const urlStr = /^https?:\/\/[^/]+\/.+/.test(site) ? site : (headers.Link || '').trim();
+  if(/^https?:\/\/[^/]+\/.+/.test(urlStr)){
+    const cleaned = urlStr.replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const seg = cleaned.split('/').pop();
+    if(seg && seg.length >= 4) return seg;
+  }
+  const basis = [
+    headers.UTCDate || headers.Date || '',
+    headers.UTCTime || '',
+    headers.White || '',
+    headers.Black || '',
+    headers.Result || '',
+    headers.TimeControl || '',
+    (sans || []).slice(0, 10).join(' ')
+  ].join('|');
+  let h = 0x811c9dc5;
+  for(let i = 0; i < basis.length; i++){
+    h ^= basis.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return 'g_' + (h >>> 0).toString(36);
+}
+
+function parsePgnToCompactGames(raw, user){
+  if(!raw || typeof raw !== 'string') return [];
+  const u = (user || '').trim().toLowerCase();
+  const out = [];
+  const blocks = splitPgnGames(raw);
+  for(let bIdx = 0; bIdx < blocks.length; bIdx++){
+    const { headers, body } = pgnHeaders(blocks[bIdx]);
+    if(headers.Variant && !/^standard$/i.test(headers.Variant.trim())) continue;
+    if(headers.FEN && !headers.FEN.trim().startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')) continue;
+    const toks = tokenizePgnBody(body);
+    if(!toks.length) continue;
+    let node = parsePgnTree(toks);
+    const rawNodes = [];
+    while(node.children.length && rawNodes.length < 40){
+      node = node.children[0];
+      rawNodes.push(node);
+    }
+    let pos = startPos();
+    const sans = [], clkArr = [];
+    let hasClk = false;
+    for(let i = 0; i < rawNodes.length; i++){
+      const nd = rawNodes[i];
+      const m = parseSAN(pos, nd.san);
+      if(!m) break;
+      sans.push(moveToSAN(pos, m));
+      pos = makeMove(pos, m);
+      const cSec = parseClkSec(nd.comment);
+      if(cSec !== null) hasClk = true;
+      clkArr.push(cSec);
+    }
+    if(sans.length < 2) continue;
+    let side = null;
+    if(u){
+      if((headers.White || '').trim().toLowerCase() === u) side = 'w';
+      else if((headers.Black || '').trim().toLowerCase() === u) side = 'b';
+    }
+    const { initSec, incSec, speed } = parsePgnTimeControl(headers.TimeControl, headers.Event);
+    const rated = headers.Event ? !/casual/i.test(headers.Event) : true;
+    const rawOppElo = side === 'w' ? headers.BlackElo : (side === 'b' ? headers.WhiteElo : '');
+    const oppElo = parseInt(rawOppElo, 10) || 0;
+    const resHdr = (headers.Result || '*').trim();
+    let score = null;
+    if(side){
+      if(resHdr === '1-0') score = side === 'w' ? 1 : 0;
+      else if(resHdr === '0-1') score = side === 'b' ? 1 : 0;
+      else if(resHdr === '1/2-1/2') score = 0.5;
+    }
+    const id = extractPgnGameId(headers, sans);
+    const ts = parsePgnTs(headers);
+    const rec = { id, ts, side, speed, rated, oppElo, score, initSec, incSec, sans, clk: hasClk ? clkArr : null };
+    if(!side) rec.result = resHdr;
+    out.push(rec);
+  }
+  return out;
+}
+
+function replayCompactSans(sansArr){
+  if(!Array.isArray(sansArr) || sansArr.length < 2) return null;
+  const sig = sansArr.join(' ');
+  const cached = GAME_REPLAY_CACHE.get(sig);
+  if(cached) return cached;
+  let pos = startPos();
+  const moves = [], sans = [], keys = [posKey(pos)];
+  for(let i = 0; i < sansArr.length && i < 40; i++){
+    const m = parseSAN(pos, sansArr[i]);
+    if(!m) break;
+    sans.push(moveToSAN(pos, m));
+    moves.push(m);
+    pos = makeMove(pos, m);
+    keys.push(posKey(pos));
+  }
+  const compiled = { moves, sans, keys };
+  if(GAME_REPLAY_CACHE.size >= 300) GAME_REPLAY_CACHE.clear();
+  GAME_REPLAY_CACHE.set(sig, compiled);
+  return compiled;
+}
+
+function findMatchingHorizonLine(side, keys, maxPly, leafMap){
+  let bestExact = null, bestLeaf = null;
+  if(leafMap){
+    const atMax = leafMap.get(keys[maxPly]);
+    if(atMax){
+      for(let i = 0; i < atMax.length; i++){
+        const l = atMax[i];
+        const len = l.moves.length;
+        if(len <= maxPly && l.keys[len] === keys[len]){
+          let exact = true;
+          for(let j = 1; j < len; j++){ if(l.keys[j] !== keys[j]){ exact = false; break; } }
+          if(exact){
+            if(!bestExact || len > bestExact.moves.length) bestExact = l;
+            continue;
+          }
+        }
+        if(!bestLeaf || len > bestLeaf.moves.length) bestLeaf = l;
+      }
+      if(bestExact) return bestExact;
+    }
+    for(let k = maxPly - 1; k >= 1; k--){
+      const hits = leafMap.get(keys[k]);
+      if(!hits) continue;
+      for(let i = 0; i < hits.length; i++){
+        const l = hits[i];
+        const len = l.moves.length;
+        if(len !== k) continue;
+        let exact = true;
+        for(let j = 1; j < len; j++){ if(l.keys[j] !== keys[j]){ exact = false; break; } }
+        if(exact && (!bestExact || len > bestExact.moves.length)) bestExact = l;
+      }
+      if(bestExact) return bestExact;
+    }
+    return bestLeaf;
+  }
+  for(let i = 0; i < ALL.length; i++){
+    const l = ALL[i];
+    if(l.side !== side || !isActiveLine(l) || tierOf(l) !== 'core') continue;
+    if(!l.keys || !l.moves || !l.moves.length || l.moves.length > maxPly) continue;
+    const len = l.moves.length;
+    if(l.keys[len] === keys[len]){
+      let exact = true;
+      for(let j = 1; j < len; j++){
+        if(l.keys[j] !== keys[j]){ exact = false; break; }
+      }
+      if(exact){
+        if(!bestExact || len > bestExact.moves.length) bestExact = l;
+        continue;
+      }
+    }
+    if(l.keys[len] === keys[maxPly]){
+      if(!bestLeaf || len > bestLeaf.moves.length) bestLeaf = l;
+    }
+  }
+  return bestExact || bestLeaf;
+}
+
+function analyzeGames(rawOrGames, user, filterOpt){
+  const now = Date.now();
+  const isRaw = typeof rawOrGames === 'string';
+  let gamesArr = [];
+  let totalInput = 0;
+  let preSkipped = 0;
+  if(isRaw){
+    const blocks = splitPgnGames(rawOrGames);
+    totalInput = blocks.length;
+    gamesArr = parsePgnToCompactGames(rawOrGames, user);
+    preSkipped = Math.max(0, totalInput - gamesArr.length);
+  } else if(Array.isArray(rawOrGames)){
+    gamesArr = rawOrGames;
+    totalInput = gamesArr.length;
+  }
+
+  const flt = (filterOpt && typeof filterOpt === 'object') ? filterOpt : (S.gmFilter || {});
+  const speedSet = Array.isArray(flt.speeds) ? new Set(flt.speeds) : null;
+  const ratedOnly = !!flt.ratedOnly;
+  const lineIsNew = (typeof isNew === 'function') ? isNew : (() => true);
+
+  const lapses = new Map();
+  const res = {
+    games: 0,
+    totalInput,
+    filteredOut: 0,
+    skipped: preSkipped,
+    fully: 0,
+    depthSum: 0,
+    ts: now,
+    unseenHits: new Map(),
+    lapses,
+    errs: lapses,
+    gaps: new Map(),
+    transpositions: new Map(),
+    horizons: new Map(),
+    strugglingHorizons: [],
+    hesitations: new Map(),
+    blindSpots: new Map(),
+    lapsePks: new Set(),
+    hesPks: new Set(),
+    hubGapPks: new Map(),
+    unseenByLineId: new Map(),
+    lapseByLineId: new Map()
+  };
+
+  const groupNameById = new Map(allGroups().map(g => [g.id, g.name]));
+  const leafBySide = { w: new Map(), b: new Map() };
+  for(let i = 0; i < ALL.length; i++){
+    const l = ALL[i];
+    if(!isActiveLine(l) || tierOf(l) !== 'core' || !l.keys || !l.moves || !l.moves.length) continue;
+    const lm = leafBySide[l.side];
+    if(!lm) continue;
+    const leafPk = l.keys[l.moves.length];
+    let arr = lm.get(leafPk);
+    if(!arr){ arr = []; lm.set(leafPk, arr); }
+    arr.push(l);
+  }
+  const recordHorizon = (hLine, side, score, gameTs) => {
+    if(!hLine) return;
+    let h = res.horizons.get(hLine.id);
+    if(!h){
+      h = {
+        lineId: hLine.id, line: hLine, gid: hLine.gid, side,
+        leafPly: hLine.moves.length, struct: (hLine.p && hLine.p.st) || '',
+        count: 0, scored: 0, scoreN: 0, lastTs: 0
+      };
+      res.horizons.set(hLine.id, h);
+    }
+    h.count++;
+    if(score !== null){ h.scored += score; h.scoreN++; }
+    if(gameTs > h.lastTs) h.lastTs = gameTs;
+  };
+
+  for(let gi = 0; gi < gamesArr.length; gi++){
+    const g = gamesArr[gi];
+    if(!g || typeof g !== 'object'){ res.skipped++; continue; }
+    if(ratedOnly && g.rated === false){ res.filteredOut++; continue; }
+    if(speedSet){
+      if(speedSet.size === 0){ res.filteredOut++; continue; }
+      if(g.speed && !speedSet.has(g.speed)){ res.filteredOut++; continue; }
+    }
+    const rep = replayCompactSans(g.sans);
+    if(!rep || rep.moves.length < 2){ res.skipped++; continue; }
+    const { moves, sans, keys } = rep;
+
+    let side = (g.side === 'w' || g.side === 'b') ? g.side : null;
     let walk;
-    if(side) walk=bookWalk(side, keys, moves);
-    else {
-      const ww=bookWalk('w', keys, moves), wb=bookWalk('b', keys, moves);
-      if(Math.max(ww.dev, wb.dev)<2){ res.skipped++; return; }
-      if(ww.dev>=wb.dev){ side='w'; walk=ww; } else { side='b'; walk=wb; }
+    if(side){
+      walk = bookWalk(side, keys, moves);
+    } else {
+      const ww = bookWalk('w', keys, moves), wb = bookWalk('b', keys, moves);
+      if(Math.max(ww.dev, wb.dev) < 2){ res.skipped++; continue; }
+      if(ww.dev >= wb.dev){ side = 'w'; walk = ww; } else { side = 'b'; walk = wb; }
     }
-    res.games++; res.depthSum+=Math.min(walk.dev, moves.length);
-    const result=headers.Result||'*';
-    const score=result==='1-0'?(side==='w'?1:0):result==='0-1'?(side==='b'?1:0):result==='1/2-1/2'?0.5:null;
-    const label=(headers.White&&headers.Black)?(headers.White+' vs '+headers.Black):('Game '+res.games);
-    if(walk.dev>=moves.length){ res.fully++; return; }
-    if(walk.inPos && walk.turn===side){
-      // You left your own book here
-      const k=walk.dev, key=side+'|'+keys[k];
-      const e=res.errs.get(key)||{side, k, prefix:sans.slice(0,k), book:[...new Set(walk.ents.map(x=>x.san))], played:{}, count:0,
-        line:(walk.ents[0].lines.find(x=>tierOf(x.l)==='core')||walk.ents[0].lines[0]).l};
-      e.count++; e.played[sans[k]]=(e.played[sans[k]]||0)+1;
-      res.errs.set(key, e);
-      return;
+
+    res.games++;
+    res.depthSum += Math.min(walk.dev, moves.length);
+
+    let score = (g.score === 1 || g.score === 0.5 || g.score === 0) ? g.score : null;
+    if(score === null && g.result){
+      if(g.result === '1-0') score = side === 'w' ? 1 : 0;
+      else if(g.result === '0-1') score = side === 'b' ? 1 : 0;
+      else if(g.result === '1/2-1/2') score = 0.5;
     }
-    // Opponent left the book (or your book ended): you need an answer at gapPly
-    const gapPly = walk.turn===side ? walk.dev : walk.dev+1;
-    if(gapPly>moves.length) return;
-    const key=side+'|'+keys[gapPly];
-    const gid=guessGid(side, keys, gapPly);
-    if(!gid) return;
-    const g=res.gaps.get(key)||{key, side, gapPly, prefix:sans.slice(0,gapPly), gid, replies:{}, count:0, scored:0, scoreN:0, games:[]};
-    g.count++; g.games.push(label);
-    if(score!==null){ g.scored+=score; g.scoreN++; }
-    if(gapPly<sans.length) g.replies[sans[gapPly]]=(g.replies[sans[gapPly]]||0)+1;
-    res.gaps.set(key, g);
+    const gameTs = (+g.ts > 0) ? +g.ts : now;
+    const label = g.id || ('Game ' + res.games);
+
+    // Mix Blind Spots: when active bookWalk exits early (<4 plies), check ALL_POS_INDEX (inactive groups or Alt lines)
+    if(walk.dev < 4 && ALL_POS_INDEX && ALL_POS_INDEX[side]){
+      let bestBs = null;
+      for(let k = 0; k < moves.length; k++){
+        const arr = ALL_POS_INDEX[side].get(keys[k]);
+        if(!arr) break;
+        const mv = moves[k];
+        const ent = arr.find(e => e.move.from === mv.from && e.move.to === mv.to && (e.move.promo || '') === (mv.promo || ''));
+        if(!ent) break;
+        const cands = ent.lines.filter(x => tierOf(x.l) !== 'off' && (!isActiveLine(x.l) || tierOf(x.l) !== 'core'));
+        if(cands.length){
+          const pick = cands.find(x => !isActiveLine(x.l) && tierOf(x.l) === 'core')
+            || cands.find(x => !isActiveLine(x.l))
+            || cands.find(x => tierOf(x.l) === 'alt')
+            || cands[0];
+          bestBs = { allDev: k + 1, gid: pick.l.gid, line: pick.l, isInactive: !isActiveLine(pick.l) };
+        }
+      }
+      if(bestBs && bestBs.allDev >= Math.max(4, walk.dev + 2)){
+        let bs = res.blindSpots.get(bestBs.gid);
+        if(!bs){
+          bs = {
+            gid: bestBs.gid,
+            name: groupNameById.get(bestBs.gid) || bestBs.line.group || bestBs.gid,
+            side,
+            reason: bestBs.isInactive ? 'inactive' : 'alt',
+            count: 0, scored: 0, scoreN: 0, maxDepth: 0,
+            sampleLine: bestBs.line,
+            samplePrefix: sans.slice(0, bestBs.allDev)
+          };
+          res.blindSpots.set(bestBs.gid, bs);
+        }
+        bs.count++;
+        if(score !== null){ bs.scored += score; bs.scoreN++; }
+        if(bestBs.allDev > bs.maxDepth){
+          bs.maxDepth = bestBs.allDev;
+          bs.sampleLine = bestBs.line;
+          bs.samplePrefix = sans.slice(0, bestBs.allDev);
+        }
+        if(bestBs.isInactive) bs.reason = 'inactive';
+        continue;
+      }
+    }
+
+    // In-book clock hesitations (Blitz & Rapid only; Classical >=30m and Bullet never flagged)
+    if(g.clk && Array.isArray(g.clk) && g.initSec > 0 && g.initSec < 1800 && (g.speed === 'blitz' || g.speed === 'rapid')){
+      const thresh = g.speed === 'blitz' ? Math.max(g.initSec * 0.12, 12) : Math.max(g.initSec * 0.15, 45);
+      const maxK = Math.min(walk.dev, moves.length);
+      const gameGid = guessGid(side, keys, maxK);
+      for(let k = (side === 'w' ? 0 : 1); k < maxK; k += 2){
+        if(g.clk[k] == null) continue;
+        const thinkSec = (k < 2)
+          ? Math.max(0, g.initSec - g.clk[k] + (g.incSec || 0))
+          : (g.clk[k - 2] != null ? Math.max(0, g.clk[k - 2] - g.clk[k] + (g.incSec || 0)) : -1);
+        if(thinkSec < thresh) continue;
+        const pk = keys[k];
+        const eligible = (k <= 12) || (typeof isAutoPos === 'function' && isAutoPos(pk, now, moves[k]));
+        if(!eligible) continue;
+        const mv = moves[k];
+        const ents = coreEntriesAt(side, pk);
+        const matchEnt = ents.find(e => e.move.from === mv.from && e.move.to === mv.to && (e.move.promo || '') === (mv.promo || ''));
+        const hLines = matchEnt ? matchEnt.lines.filter(x => tierOf(x.l) === 'core' && isActiveLine(x.l)).map(x => x.l) : [];
+        const hLine = hLines.find(l => l.gid === gameGid && !lineIsNew(l))
+          || hLines.find(l => l.gid === gameGid)
+          || hLines.find(l => !lineIsNew(l))
+          || hLines[0] || null;
+        const hGid = hLine ? hLine.gid : (gameGid || guessGid(side, keys, k));
+        const hKey = side + '|' + pk;
+        let h = res.hesitations.get(hKey);
+        if(!h){
+          h = {
+            key: hKey, pk, side, k, gid: hGid, san: sans[k], prefix: sans.slice(0, k),
+            speed: g.speed, count: 0, totalThink: 0, maxThink: 0, avgThink: 0, lastTs: 0, line: hLine
+          };
+          res.hesitations.set(hKey, h);
+        }
+        h.count++;
+        h.totalThink = Math.round((h.totalThink + thinkSec) * 10) / 10;
+        if(thinkSec > h.maxThink) h.maxThink = Math.round(thinkSec * 10) / 10;
+        h.avgThink = Math.round((h.totalThink / h.count) * 10) / 10;
+        if(gameTs > h.lastTs){ h.lastTs = gameTs; h.speed = g.speed; }
+        res.hesPks.add(pk);
+      }
+    }
+
+    // 1. Fully in book or clean Book Horizon (!walk.inPos)
+    if(walk.dev >= moves.length){
+      res.fully++;
+      const hLine = findMatchingHorizonLine(side, keys, moves.length, leafBySide[side]);
+      if(hLine) recordHorizon(hLine, side, score, gameTs);
+      continue;
+    }
+    if(!walk.inPos){
+      const hLine = walk.dev > 0 ? findMatchingHorizonLine(side, keys, walk.dev, leafBySide[side]) : null;
+      if(hLine){
+        res.fully++;
+        recordHorizon(hLine, side, score, gameTs);
+      }
+      continue;
+    }
+
+    // 2. User left Core book -> split into Live Recall Lapse (studied) vs Unseen Book Hit (all isNew)
+    if(walk.turn === side){
+      const k = walk.dev;
+      const pk = keys[k];
+      const key = side + '|' + pk;
+      const lineMap = new Map();
+      walk.ents.forEach(ent => {
+        ent.lines.forEach(x => {
+          if(tierOf(x.l) === 'core' && isActiveLine(x.l) && !lineMap.has(x.l.id)) lineMap.set(x.l.id, x.l);
+        });
+      });
+      const coreLines = [...lineMap.values()];
+      const studiedLines = coreLines.filter(l => !lineIsNew(l));
+      const book = [...new Set(walk.ents.map(x => x.san))];
+      if(studiedLines.length > 0){
+        const chosenLine = studiedLines.find(l => l.keys && l.keys[k] === pk) || studiedLines[0];
+        const gid = chosenLine ? chosenLine.gid : guessGid(side, keys, k);
+        let e = res.lapses.get(key);
+        if(!e){
+          e = {
+            key, pk, side, k, gid, prefix: sans.slice(0, k), book, played: {},
+            count: 0, scored: 0, scoreN: 0, lastTs: 0, line: chosenLine, lines: studiedLines
+          };
+          res.lapses.set(key, e);
+        }
+        e.count++;
+        e.played[sans[k]] = (e.played[sans[k]] || 0) + 1;
+        if(score !== null){ e.scored += score; e.scoreN++; }
+        if(gameTs > e.lastTs) e.lastTs = gameTs;
+        res.lapsePks.add(pk);
+      } else {
+        const chosenLine = coreLines.find(l => l.keys && l.keys[k] === pk) || coreLines[0] || null;
+        const gid = chosenLine ? chosenLine.gid : guessGid(side, keys, k);
+        let u = res.unseenHits.get(key);
+        if(!u){
+          u = {
+            key, pk, side, k, gid, prefix: sans.slice(0, k), book, played: {},
+            count: 0, scored: 0, scoreN: 0, lastTs: 0, line: chosenLine, lines: coreLines,
+            urgent: false, score: 0
+          };
+          res.unseenHits.set(key, u);
+        }
+        u.count++;
+        u.played[sans[k]] = (u.played[sans[k]] || 0) + 1;
+        if(score !== null){ u.scored += score; u.scoreN++; }
+        if(gameTs > u.lastTs) u.lastTs = gameTs;
+      }
+      continue;
+    }
+
+    // 3. Opponent left Core book -> check Transposition Recovery vs True Opponent Sideline
+    const dev = walk.dev;
+    const gapPly = dev + 1;
+    if(gapPly > moves.length) continue;
+    const hubPk = keys[dev];
+    const gapKey = side + '|' + keys[gapPly];
+    const gid = guessGid(side, keys, gapPly);
+    if(!gid) continue;
+
+    let trPly = -1, trEnts = null;
+    const maxR = Math.min(moves.length, dev + 6);
+    for(let r = dev + 1; r <= maxR; r++){
+      const rEnts = coreEntriesAt(side, keys[r]);
+      if(rEnts.length > 0){
+        trPly = r;
+        trEnts = rEnts;
+        break;
+      }
+    }
+    if(trPly > 0){
+      let trLine = null;
+      for(let ei = 0; ei < trEnts.length; ei++){
+        const sameG = trEnts[ei].lines.find(x => tierOf(x.l) === 'core' && isActiveLine(x.l) && x.l.gid === gid);
+        if(sameG){ trLine = sameG.l; break; }
+        if(!trLine){
+          const anyC = trEnts[ei].lines.find(x => tierOf(x.l) === 'core' && isActiveLine(x.l));
+          if(anyC) trLine = anyC.l;
+        }
+      }
+      const trGid = trLine ? trLine.gid : gid;
+      let tr = res.transpositions.get(gapKey);
+      if(!tr){
+        tr = {
+          key: gapKey, hubPk, returnPk: keys[trPly], returnPly: trPly,
+          movesToReturn: Math.ceil((trPly - dev) / 2),
+          side, dev, gapPly, prefix: sans.slice(0, gapPly), oppMove: sans[dev],
+          returnSan: sans[trPly] || '', gid: trGid, replies: {},
+          count: 0, scored: 0, scoreN: 0, lastTs: 0, line: trLine
+        };
+        res.transpositions.set(gapKey, tr);
+      } else if(trPly < tr.returnPly){
+        tr.returnPk = keys[trPly];
+        tr.returnPly = trPly;
+        tr.movesToReturn = Math.ceil((trPly - dev) / 2);
+        tr.returnSan = sans[trPly] || '';
+        if(trLine) tr.line = trLine;
+      }
+      tr.count++;
+      if(score !== null){ tr.scored += score; tr.scoreN++; }
+      if(gapPly < sans.length) tr.replies[sans[gapPly]] = (tr.replies[sans[gapPly]] || 0) + 1;
+      if(gameTs > tr.lastTs) tr.lastTs = gameTs;
+      continue;
+    }
+
+    let gp = res.gaps.get(gapKey);
+    if(!gp){
+      gp = {
+        key: gapKey, hubPk, side, dev, gapPly,
+        prefix: sans.slice(0, gapPly), oppMove: sans[dev],
+        gid, replies: {}, count: 0, scored: 0, scoreN: 0, lastTs: 0, pain: 0, games: []
+      };
+      res.gaps.set(gapKey, gp);
+    }
+    gp.count++;
+    gp.games.push(label);
+    if(score !== null){ gp.scored += score; gp.scoreN++; }
+    if(gapPly < sans.length) gp.replies[sans[gapPly]] = (gp.replies[sans[gapPly]] || 0) + 1;
+    if(gameTs > gp.lastTs) gp.lastTs = gameTs;
+  }
+
+  // Finalize scores, pain, strugglingHorizons, and O(1) lookup structures
+  res.unseenHits.forEach(u => {
+    const winRate = u.scoreN > 0 ? (u.scored / u.scoreN) : 0.5;
+    const effTs = u.lastTs || now;
+    const recency = Math.max(0.35, 1 / (1 + Math.max(0, (now - effTs) / DAY) / 30));
+    u.urgent = (u.count >= 2) || (u.scoreN > 0 && (u.scored / u.scoreN) <= 0.5) || (u.k <= 14);
+    u.score = u.count * recency * (1.2 - winRate);
+    (u.lines || []).forEach(l => {
+      if(!lineIsNew(l)) return;
+      const cand = { count: u.count, urgent: u.urgent, score: u.score, lastTs: u.lastTs, dev: u.k, pk: u.pk };
+      const prev = res.unseenByLineId.get(l.id);
+      if(!prev || (cand.urgent && !prev.urgent) || (cand.urgent === prev.urgent && cand.score > prev.score)){
+        res.unseenByLineId.set(l.id, cand);
+      }
+    });
   });
+
+  res.lapses.forEach(e => {
+    if(e.pk) res.lapsePks.add(e.pk);
+    (e.lines || []).forEach(l => {
+      if(lineIsNew(l)) return;
+      const cand = { count: e.count, lastTs: e.lastTs, pk: e.pk, k: e.k };
+      const prev = res.lapseByLineId.get(l.id);
+      if(!prev || cand.count > prev.count || (cand.count === prev.count && cand.lastTs > prev.lastTs)){
+        res.lapseByLineId.set(l.id, cand);
+      }
+    });
+  });
+
+  res.gaps.forEach(gp => {
+    const winRate = gp.scoreN > 0 ? (gp.scored / gp.scoreN) : 0.5;
+    const effTs = gp.lastTs || now;
+    const recency = Math.max(0.35, 1 / (1 + Math.max(0, (now - effTs) / DAY) / 30));
+    gp.pain = gp.count * recency * (1 - winRate);
+    if(!GAP_SKIP.has(gp.key) && gp.hubPk){
+      const prev = res.hubGapPks.get(gp.hubPk);
+      if(prev === undefined || gp.pain > prev) res.hubGapPks.set(gp.hubPk, gp.pain);
+    }
+  });
+
+  res.strugglingHorizons = [...res.horizons.values()]
+    .filter(h => h.scoreN >= 2 && (h.scored / h.scoreN) <= 0.40)
+    .sort((a, b) => ((a.scored / a.scoreN) - (b.scored / b.scoreN)) || (b.count - a.count) || (b.lastTs - a.lastTs));
+
   return res;
+}
+
+function recomputeGameScan(){
+  if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length){
+    GAME_SCAN = analyzeGames(GAME_CACHE.games, GAME_CACHE.user, S.gmFilter);
+  } else {
+    GAME_SCAN = null;
+  }
+  return GAME_SCAN;
 }
 
 // Save a new line (moves from move 1) into a group; auto-tier keeps "one position = one answer"
@@ -905,12 +1482,12 @@ function renderRepCustomizer(){
   $('repPresets').querySelectorAll('[data-rp]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.rp;
-      if(k==='nara'){ S.activeGids = PROFILE_PRESETS.nara.slice(); PROFILE_TIERS = {}; }
-      else if(k==='yatta'){ S.activeGids = PROFILE_PRESETS.yatta.slice(); PROFILE_TIERS = {}; }
+      if(k==='nara'){ S.activeGids = PROFILE_PRESETS.nara.slice(); S.focusGids = ['sc','dr']; PROFILE_TIERS = {}; }
+      else if(k==='yatta'){ S.activeGids = PROFILE_PRESETS.yatta.slice(); S.focusGids = []; PROFILE_TIERS = {}; }
       else if(k==='core_only'){
         ALL.forEach(l => { const bt = l.t||(l.k==='p'?'trap':'core'); if(bt!=='core') PROFILE_TIERS[l.id] = 'off'; else delete PROFILE_TIERS[l.id]; });
       } else if(k==='reset'){ PROFILE_TIERS = {}; }
-      saveProfileTiers(); savePrefs(); rebuildRepertoire(); renderRepCustomizer();
+      saveProfileTiers(); savePrefs(); rebuildRepertoire(); if(typeof renderActiveMixChips==='function') renderActiveMixChips(); renderRepCustomizer();
     };
   });
 
@@ -934,6 +1511,7 @@ function renderRepCustomizer(){
     const go = gl.filter(l => tierOf(l)==='off').length;
     const exp = REP_UI.expanded.has(g.id);
     const cf = gm==='core' && conflictGids.has(g.id);
+    const isFocused = Array.isArray(S.focusGids) && S.focusGids.includes(g.id);
     const q = (REP_UI.qByGid[g.id] || '').trim().toLowerCase();
     const shownLines = q ? gl.filter(l => (l.n+' '+l.m).toLowerCase().includes(q)) : gl;
     const lHtml = exp ? ('<div class="rm-lines">' +
@@ -955,6 +1533,7 @@ function renderRepCustomizer(){
     return '<div class="rm-grp'+(cf?' conflict':'')+'">' +
       '<div class="rm-top">' +
         '<div class="rm-info"><div class="rm-name">'+escHtml(g.name)+'</div><div class="rm-cnt">'+gc+' Core · '+gs+' Side'+(go?' · '+go+' skip':'')+'</div></div>' +
+        (gm!=='off' ? '<button class="rm-star'+(isFocused?' on':'')+'" data-rfocus="'+escHtml(g.id)+'" title="Focus opening (2:1 new-line priority)">'+(isFocused?'★':'☆')+'</button>' : '') +
         '<div class="rm-seg">' +
           '<button class="'+(gm==='core'?'on-core':'')+'" data-rgm="'+escHtml(g.id)+'|core">Core</button>' +
           '<button class="'+(gm==='side'?'on-side':'')+'" data-rgm="'+escHtml(g.id)+'|side">Side</button>' +
@@ -969,6 +1548,17 @@ function renderRepCustomizer(){
   body.innerHTML = '<div class="act-grp-lbl">♙ As White</div>' + whiteG.map(renderGrp).join('') +
     '<div class="act-grp-lbl" style="margin-top:8px">♟ As Black</div>' + blackG.map(renderGrp).join('');
 
+  body.querySelectorAll('[data-rfocus]').forEach(b=>{
+    b.onclick = () => {
+      const gid = b.dataset.rfocus;
+      if(!Array.isArray(S.focusGids)) S.focusGids = [];
+      if(S.focusGids.includes(gid)) S.focusGids = S.focusGids.filter(id=>id!==gid);
+      else S.focusGids = S.focusGids.concat([gid]);
+      savePrefs();
+      if(typeof renderActiveMixChips==='function') renderActiveMixChips();
+      renderRepCustomizer();
+    };
+  });
   body.querySelectorAll('[data-rgm]').forEach(b=>{
     b.onclick = () => {
       const [gid, mode] = b.dataset.rgm.split('|');

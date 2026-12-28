@@ -818,14 +818,16 @@ function renderActiveMixChips(){
   const { conflicts, conflictGids } = findActiveConflicts();
   const chipHtml = g => {
     const on = S.activeGids && S.activeGids.includes(g.id);
+    const foc = on && Array.isArray(S.focusGids) && S.focusGids.includes(g.id);
     const cf = on && conflictGids.has(g.id) ? ' conflict' : '';
-    return `<button class="act-chip ${on?'on':''}${cf}" data-act-gid="${escHtml(g.id)}">${escHtml(g.name)}</button>`;
+    const star = foc ? '<span class="chip-star">★</span>' : '';
+    return `<button class="act-chip ${on?'on':''}${cf}" data-act-gid="${escHtml(g.id)}"${foc?' title="Focused opening (2:1 new-line priority)"':''}>${star}${escHtml(g.name)}</button>`;
   };
   const whiteG = allG.filter(g=>g.side==='w'), blackG = allG.filter(g=>g.side==='b');
   const warnHtml = conflicts.length
     ? '<div class="act-warn">⚠️ <b>Conflict in active profile:</b> '+conflicts.slice(0,3).map(c=>{
         const mv=Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
-        return escHtml(c.a.group)+' ('+mv+' '+c.sanA+') vs '+escHtml(c.b.group)+' ('+mv+' '+c.sanB+')';
+        return escHtml(c.a.group)+' ('+mv+' '+escHtml(c.sanA)+') vs '+escHtml(c.b.group)+' ('+mv+' '+escHtml(c.sanB)+')';
       }).join(' · ')+(conflicts.length>3?' (+'+(conflicts.length-3)+' more)':'')+'</div>'
     : '';
   box.innerHTML = `<div class="act-mix-hd"><span>Active Openings (${escHtml(currentProfile().name)})</span><span>${S.activeGids.length}/${allG.length}</span></div>` +
@@ -846,6 +848,7 @@ function renderActiveMixChips(){
     penalizeIfDirty();
     S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
     savePrefs(); rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+    if($('gmOut') && $('gmOut').style.display !== 'none') refreshGameScanAfterChange();
     if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
   };
   const applyPreset = ids => {
@@ -858,8 +861,8 @@ function renderActiveMixChips(){
   box.querySelectorAll('[data-pre]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.pre;
-      if(k==='nara') applyPreset(PROFILE_PRESETS.nara);
-      else if(k==='yatta') applyPreset(PROFILE_PRESETS.yatta);
+      if(k==='nara'){ S.focusGids = ['sc','dr']; applyPreset(PROFILE_PRESETS.nara); }
+      else if(k==='yatta'){ S.focusGids = []; applyPreset(PROFILE_PRESETS.yatta); }
       else applyPreset(allG.map(g=>g.id));
     };
   });
@@ -890,50 +893,500 @@ function renderActiveMixChips(){
   };
 }
 
+function getGmFilter(){
+  if(!S.gmFilter || typeof S.gmFilter !== 'object'){
+    S.gmFilter = { speeds:['blitz','rapid','classical'], ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false };
+  }
+  if(!Array.isArray(S.gmFilter.speeds)) S.gmFilter.speeds = ['blitz','rapid','classical'];
+  return S.gmFilter;
+}
 
-function renderGameScan(){
+function syncGamesDrawerUI(){
+  const f = getGmFilter();
+  const row = $('gmFilterRow');
+  if(row){
+    row.querySelectorAll('[data-gms]').forEach(btn=>{
+      const on = f.speeds.includes(btn.dataset.gms);
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  const rBtn = $('gmRatedBtn');
+  if(rBtn){
+    rBtn.classList.toggle('on', !!f.ratedOnly);
+    rBtn.setAttribute('aria-pressed', f.ratedOnly ? 'true' : 'false');
+  }
+  const pChk = $('gmPauseHesChk');
+  if(pChk) pChk.checked = !!f.pauseSkipOnHes;
+  const hasCache = !!(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length);
+  const fBtn = $('gmFetchBtn');
+  if(fBtn && !fBtn.disabled) fBtn.textContent = hasCache ? '🔄 Sync New' : '🌐 Fetch Lichess';
+  const cBtn = $('gmClearBtn');
+  if(cBtn) cBtn.style.display = hasCache ? '' : 'none';
+}
+
+function refreshGameScanAfterChange(){
+  if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length){
+    if(typeof recomputeGameScan === 'function') recomputeGameScan();
+  } else if($('gmText') && $('gmText').value.trim()){
+    GAME_SCAN = analyzeGames($('gmText').value.trim(), $('gmUser') ? $('gmUser').value : '', getGmFilter());
+  }
+  if(GAME_SCAN) renderGameScan();
+}
+
+function canonicalSubtreePrefix(prefix, line, pk, maxPly){
+  const raw = Array.isArray(prefix) ? prefix.slice(0, maxPly != null ? maxPly : prefix.length) : [];
+  if(raw.length && ALL.some(l => l.sans && l.sans.length >= raw.length && raw.every((s,i)=>l.sans[i]===s))){
+    return raw;
+  }
+  if(line && Array.isArray(line.sans) && line.sans.length){
+    const idx = (pk && Array.isArray(line.keys)) ? line.keys.indexOf(pk) : -1;
+    const end = idx > 0 ? idx : Math.min(raw.length || 1, line.sans.length);
+    return line.sans.slice(0, Math.max(1, end));
+  }
+  return raw;
+}
+
+function drillSubtreeFromPath(prefixSans, side, gid){
+  if(!Array.isArray(prefixSans) || !prefixSans.length) return;
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true);
+  if($('treePanel') && $('treePanel').style.display !== 'none' && window.__closeTree) window.__closeTree();
+  const curTb = TABS[S.tab];
+  if(gid && curTb && !curTb.isDueTab && curTb.gid && curTb.gid !== gid){
+    if(!S.activeGids.includes(gid) && !S.showAllTabs){ S.showAllTabs = true; savePrefs(); rebuildRepertoire(); }
+    S.tab = tabIndexForGid(gid);
+  }
+  const tbNow = TABS[S.tab];
+  const isMixedTab = !!(tbNow && (tbNow.isDueTab || (!tbNow.gid && S.tab === TABS.length - 1)));
+  S.subtreeFilter = {
+    path: prefixSans.slice(),
+    label: fmtSubtreeLabel(prefixSans),
+    side: (isMixedTab && side) ? side : null
+  };
+  S.mode = 'drill';
+  S.sel = 'random';
+  document.querySelectorAll('#modeSeg button').forEach(x=>{
+    x.classList.toggle('on', x.dataset.mode === 'drill');
+    x.classList.remove('blitz-on');
+  });
+  if($('blitzOver')) $('blitzOver').style.display = 'none';
+  buildTabs(); buildStructSel(); buildSel();
+  if(window.__syncFilterBtn) window.__syncFilterBtn();
+  setMsg('', '');
+  startLine(true);
+  try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+}
+
+function sparFromLeaf(line){
+  if(!line || !Array.isArray(line.moves)) return;
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun();
+  if(S.mode === 'blitz'){
+    S.mode = 'drill';
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'drill');
+      x.classList.remove('blitz-on');
+    });
+  }
+  let endPos = startPos(), lastMv = null;
+  for(const mv of line.moves){
+    endPos = makeMove(endPos, mv);
+    lastMv = mv;
+  }
+  S.line = line;
+  S.pos = clonePos(endPos);
+  S.ply = line.moves.length;
+  S.last = lastMv;
+  S.done = true;
+  S.graded = true;
+  enterSandbox(true, {
+    pos: endPos,
+    ply: line.moves.length,
+    msg: '⚔️ Spar from book leaf: ' + line.n
+  });
+  try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+}
+
+function fmtGmResult(x){
+  if(!x || !x.scoreN) return '';
+  const sc = Number(x.scored || 0);
+  const sStr = Number.isInteger(sc) ? String(sc) : sc.toFixed(1);
+  const pct = Math.round((sc / x.scoreN) * 100);
+  return sStr + '/' + x.scoreN + ' (' + pct + '%)';
+}
+
+function renderGameScan(syncNote){
   const out=$('gmOut'); if(!out || !GAME_SCAN) return;
   const r=GAME_SCAN;
   out.style.display='block';
-  if(!r.games){ out.innerHTML='<div class="pv-err">No games matched your repertoire'+(r.skipped?` (${r.skipped} skipped)`:'')+'.</div>'; return; }
-  const gaps=[...r.gaps.values()].filter(g=>!GAP_SKIP.has(g.key)).sort((a,b)=>(b.count-a.count)||(a.gapPly-b.gapPly)).slice(0,30);
-  const errs=[...r.errs.values()].sort((a,b)=>(b.count-a.count)||(a.k-b.k)).slice(0,20);
-  const avgBook=(r.depthSum/r.games/2).toFixed(1);
-  let h=`<div><b>${r.games} game${r.games>1?'s':''}</b> \u00b7 in book for ~${avgBook} moves on average \u00b7 ${r.fully} fully in book${r.skipped?` \u00b7 ${r.skipped} skipped`:''}</div>`;
-  h+=`<div class="sec-lbl" style="margin-top:8px">\ud83c\udd95 Gaps \u2014 opponents left your book (${gaps.length})</div>`;
-  h+= gaps.length ? gaps.map((g,i)=>{
-    const last=g.gapPly>0 ? plyLabel(g.gapPly-1, g.prefix[g.gapPly-1]) : 'start';
-    const reps=Object.entries(g.replies).sort((a,b)=>b[1]-a[1]);
-    const top=reps[0] ? reps[0][0] : null;
-    const grp=(allGroups().find(x=>x.id===g.gid)||{}).name||g.gid;
-    const sc=g.scoreN ? ` \u00b7 you scored ${g.scored}/${g.scoreN}` : '';
-    return `<div class="pv-item" style="display:block">
-      <div><b>${g.count}\u00d7</b> after <b>${escHtml(last)}</b> <span style="color:var(--mute)">\u00b7 ${escHtml(grp)}${sc}</span></div>
-      <div class="pv-mv">${escHtml(formatMovesStr(g.prefix))}</div>
-      <div style="font-size:11.5px;color:var(--mute)">You played: ${reps.length?reps.map(([s,c])=>escHtml(s)+(c>1?` (${c})`:'')).join(', '):'(game ended)'}</div>
-      <div class="drow" style="margin-top:4px">
-        ${top?`<button data-gadd="${i}" class="okbtn">\u2795 Add ${escHtml(plyLabel(g.gapPly, top))}</button>`:''}
-        <button data-gexp="${i}">\u2694\ufe0f Explore with engine</button>
-        <button data-gskip="${i}">Skip</button>
-      </div></div>`;
-  }).join('') : '<div style="color:var(--mute)">No gaps \u2014 your book covered every opponent move. \ud83c\udf89</div>';
-  h+=`<div class="sec-lbl" style="margin-top:8px">\u274c You left your book (${errs.length})</div>`;
-  h+= errs.length ? errs.map((e,i)=>{
-    const played=Object.entries(e.played).map(([s,c])=>escHtml(s)+(c>1?` (${c})`:'')).join(', ');
-    return `<div class="pv-item" style="display:block">
-      <div><b>${e.count}\u00d7</b> at move ${Math.floor(e.k/2)+1}: you played <span style="color:var(--bad)">${played}</span>, book: <b style="color:var(--ok)">${escHtml(e.book.join(' / '))}</b></div>
-      <div class="pv-mv">${escHtml(formatMovesStr(e.prefix))}</div>
-      <div class="drow" style="margin-top:4px"><button data-elearn="${i}">\ud83d\udcd6 Learn this spot</button></div></div>`;
-  }).join('') : '<div style="color:var(--mute)">You never left your own book. \ud83d\udd25</div>';
-  out.innerHTML=h;
-  out.querySelectorAll('[data-gadd]').forEach(b=>b.onclick=()=>{
-    const g=gaps[+b.dataset.gadd]; const top=Object.entries(g.replies).sort((a,c)=>c[1]-a[1])[0][0];
-    const saved=saveNewLine(g.gid, g.prefix.concat([top]), 'From games: '+plyLabel(g.gapPly-1, g.prefix[g.gapPly-1])+' '+top, `Seen in ${g.count} game(s). Added from my games.`);
-    if(saved){ GAP_SKIP.add(g.key); saveGapSkip(); renderGameScan(); }
+  const hasCache = !!(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length);
+  const groupsById = new Map(allGroups().map(g => [g.id, g]));
+  const grpName = gid => { const g = groupsById.get(gid); return (g && g.name) || gid || ''; };
+
+  const lapses = [...(r.lapses || r.errs || new Map()).values()]
+    .sort((a,b)=>(b.count-a.count)||((b.lastTs||0)-(a.lastTs||0))||(a.k-b.k)).slice(0,20);
+  const unseenHits = [...(r.unseenHits || new Map()).values()]
+    .sort((a,b)=>((b.urgent?1:0)-(a.urgent?1:0))||((b.score||0)-(a.score||0))||(b.count-a.count)||(a.k-b.k)).slice(0,20);
+  const gaps = [...(r.gaps || new Map()).values()]
+    .filter(g=>!GAP_SKIP.has(g.key))
+    .sort((a,b)=>((b.pain||0)-(a.pain||0))||(b.count-a.count)||(a.gapPly-b.gapPly)).slice(0,30);
+  const transpositions = [...(r.transpositions || new Map()).values()]
+    .sort((a,b)=>(b.count-a.count)||(a.gapPly-b.gapPly)).slice(0,15);
+  const hesitations = [...(r.hesitations || new Map()).values()]
+    .sort((a,b)=>(b.count-a.count)||((b.avgThink||0)-(a.avgThink||0))||(a.k-b.k)).slice(0,15);
+  const strugglingHorizons = (Array.isArray(r.strugglingHorizons) ? r.strugglingHorizons : []).slice(0,15);
+  const blindSpots = [...(r.blindSpots || new Map()).values()]
+    .sort((a,b)=>(b.count-a.count)||((b.maxDepth||0)-(a.maxDepth||0))).slice(0,15);
+
+  if(!r.games){
+    const subParts = [];
+    if(syncNote) subParts.push(escHtml(syncNote));
+    if(hasCache) subParts.push('Cache: ' + GAME_CACHE.games.length + ' game' + (GAME_CACHE.games.length===1?'':'s') + (GAME_CACHE.newestTs ? ' · newest ' + escHtml(fmtRelDate(GAME_CACHE.newestTs)) : ''));
+    if(r.filteredOut) subParts.push(r.filteredOut + ' filtered out');
+    if(r.skipped) subParts.push(r.skipped + ' skipped');
+    const msg = r.filteredOut
+      ? 'No games matched current filters (' + r.filteredOut + ' filtered out). Adjust speed or Rated chips above.'
+      : 'No games matched your repertoire' + (r.skipped ? ' (' + r.skipped + ' skipped)' : '') + '.';
+    out.innerHTML = '<div class="gm-meta"><div class="pv-err" style="margin:0">' + escHtml(msg) + '</div>' +
+      (subParts.length ? '<div class="gm-meta-sub">' + subParts.join(' · ') + '</div>' : '') + '</div>';
+    return;
+  }
+
+  const avgBook = (r.depthSum / r.games / 2).toFixed(1);
+  const metaSub = [];
+  if(syncNote) metaSub.push(escHtml(syncNote));
+  if(hasCache) metaSub.push('Cache: ' + GAME_CACHE.games.length + (GAME_CACHE.newestTs ? ' · newest ' + escHtml(fmtRelDate(GAME_CACHE.newestTs)) : ''));
+  if(r.filteredOut) metaSub.push(r.filteredOut + ' filtered out');
+  if(r.skipped) metaSub.push(r.skipped + ' skipped');
+
+  let h = '<div class="gm-meta">' +
+    '<div><b>' + r.games + ' game' + (r.games===1?'':'s') + '</b> · ~' + avgBook + ' moves in book · ' + r.fully + ' fully in book</div>' +
+    (metaSub.length ? '<div class="gm-meta-sub">' + metaSub.join(' · ') + '</div>' : '') +
+  '</div>';
+
+  // Top-level Spot Drill Live Mistakes action bar
+  if(lapses.length > 0 || hesitations.length > 0){
+    const incHes = !!getGmFilter().spotIncludeHes;
+    const effIncHes = incHes || lapses.length === 0;
+    const spotCnt = lapses.length + (effIncHes ? hesitations.length : 0);
+    h += '<div class="gm-spotbar">' +
+      '<button type="button" id="gmSpotLiveBtn">🎯 Spot Drill Live Mistakes (' + spotCnt + ')</button>' +
+      (hesitations.length > 0
+        ? '<label for="gmSpotHesChk"><input type="checkbox" id="gmSpotHesChk"' + (incHes ? ' checked' : '') + '> + Hesitations (' + hesitations.length + ')</label>'
+        : '') +
+    '</div>';
+  }
+
+  // 1. Live Recall Lapses (studied Core lines forgotten OTB)
+  h += '<div class="gm-sec-hd"><span>❌ Live Recall Lapses (' + lapses.length + ')</span></div>';
+  if(lapses.length){
+    h += lapses.map((e, i)=>{
+      const mv = (Math.floor(e.k/2)+1) + (e.k%2===0?'.':'...');
+      const played = Object.entries(e.played||{}).sort((a,b)=>b[1]-a[1])
+        .map(([s,c])=>escHtml(s)+(c>1?' ('+c+')':'')).join(', ');
+      const bookStr = escHtml((e.book||[]).join(' / '));
+      const sc = fmtGmResult(e);
+      const grp = grpName(e.gid);
+      const subPrefix = canonicalSubtreePrefix(e.prefix, e.line, e.pk);
+      return '<div class="pv-item">' +
+        '<div><b>' + e.count + '×</b> at <b>' + escHtml(mv) + '</b>: played <span style="color:var(--bad)">' + played + '</span>, book <b style="color:var(--ok)">' + bookStr + '</b>' +
+          (sc ? '<span class="gm-tag urg">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        (grp ? '<div class="gm-sub">' + escHtml(grp) + (e.line ? ' · ' + escHtml(e.line.n) : '') + '</div>' : '') +
+        (e.prefix && e.prefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(e.prefix)) + '</div>' : '') +
+        '<div class="drow">' +
+          (e.line ? '<button type="button" data-llearn="' + i + '">📖 Learn</button>' : '') +
+          (subPrefix.length ? '<button type="button" data-lsub="' + i + '">⚡ Drill Subtree</button>' : '') +
+        '</div></div>';
+    }).join('');
+  } else {
+    h += '<div class="gm-empty">No live recall lapses — your studied book held up! 🔥</div>';
+  }
+
+  // 2. Unseen Book Hits (Core lines already in book, queued in newPool)
+  if(unseenHits.length){
+    h += '<div class="gm-sec-hd"><span>🎯 Unseen Book Hits (' + unseenHits.length + ')</span></div>';
+    h += unseenHits.map((u, i)=>{
+      const mv = (Math.floor(u.k/2)+1) + (u.k%2===0?'.':'...');
+      const played = Object.entries(u.played||{}).sort((a,b)=>b[1]-a[1])
+        .map(([s,c])=>escHtml(s)+(c>1?' ('+c+')':'')).join(', ');
+      const bookStr = escHtml((u.book||[]).join(' / '));
+      const sc = fmtGmResult(u);
+      const grp = grpName(u.gid);
+      const subPrefix = canonicalSubtreePrefix(u.prefix, u.line, u.pk);
+      return '<div class="pv-item">' +
+        '<div><b>' + u.count + '×</b> at <b>' + escHtml(mv) + '</b>: book <b style="color:var(--ok)">' + bookStr + '</b>' +
+          (played ? ' <span style="color:var(--mute)">(played ' + played + ')</span>' : '') +
+          (u.urgent ? '<span class="gm-tag urg">Queued next</span>' : '<span class="gm-tag">Unseen</span>') +
+          (sc ? '<span class="gm-tag">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        (grp ? '<div class="gm-sub">' + escHtml(grp) + (u.line ? ' · ' + escHtml(u.line.n) : '') + '</div>' : '') +
+        (u.prefix && u.prefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(u.prefix)) + '</div>' : '') +
+        '<div class="drow">' +
+          (u.line ? '<button type="button" data-ulearn="' + i + '">📖 Learn</button>' : '') +
+          (subPrefix.length ? '<button type="button" data-usub="' + i + '">⚡ Drill Subtree</button>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  // 3. True Opponent Sidelines (sorted by Pain Score desc)
+  h += '<div class="gm-sec-hd"><span>🆕 True Opponent Sidelines (' + gaps.length + ')</span></div>';
+  if(gaps.length){
+    h += gaps.map((g, i)=>{
+      const devPly = (typeof g.dev === 'number') ? g.dev : Math.max(0, (g.gapPly||0) - 1);
+      const last = g.gapPly > 0
+        ? plyLabel(g.gapPly - 1, (g.prefix && g.prefix[g.gapPly - 1]) || g.oppMove || '')
+        : 'start';
+      const reps = Object.entries(g.replies||{}).sort((a,b)=>b[1]-a[1]);
+      const top = reps[0] ? reps[0][0] : null;
+      const grp = grpName(g.gid);
+      const sc = fmtGmResult(g);
+      const painTag = (typeof g.pain === 'number' && g.pain > 0) ? '<span class="gm-tag warn">Pain ' + g.pain.toFixed(1) + '</span>' : '';
+      const hubPrefix = devPly > 0 ? canonicalSubtreePrefix(g.prefix, null, g.hubPk, devPly) : [];
+      return '<div class="pv-item">' +
+        '<div><b>' + g.count + '×</b> after <b>' + escHtml(last) + '</b> <span style="color:var(--mute)">· ' + escHtml(grp) + '</span>' +
+          painTag + (sc ? '<span class="gm-tag">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        '<div class="pv-mv">' + escHtml(formatMovesStr(g.prefix||[])) + '</div>' +
+        '<div class="gm-sub">You played: ' + (reps.length ? reps.map(([s,c])=>escHtml(s)+(c>1?' ('+c+')':'')).join(', ') : '(game ended)') + '</div>' +
+        '<div class="drow">' +
+          (top ? '<button type="button" data-gadd="' + i + '" class="okbtn">➕ Add ' + escHtml(plyLabel(g.gapPly, top)) + '</button>' : '') +
+          '<button type="button" data-gexp="' + i + '">⚔️ Explore</button>' +
+          (hubPrefix.length ? '<button type="button" data-gsub="' + i + '">⚡ Drill Subtree</button>' : '') +
+          '<button type="button" data-gskip="' + i + '">Skip</button>' +
+        '</div></div>';
+    }).join('');
+  } else {
+    h += '<div class="gm-empty">No opponent sidelines — your book covered every opponent move! 🎉</div>';
+  }
+
+  // 4. Move-Order Transpositions (dedicated compact sub-section right under True Opponent Sidelines)
+  if(transpositions.length){
+    h += '<div class="gm-sec-hd gm-sec-tr"><span>🔀 Move-Order Transpositions (' + transpositions.length + ')</span></div>';
+    h += transpositions.map((t, i)=>{
+      const devPly = (typeof t.dev === 'number') ? t.dev : Math.max(0, (t.gapPly||0) - 1);
+      const oppLbl = plyLabel(devPly, t.oppMove || (t.prefix && t.prefix[devPly]) || '');
+      const mRet = t.movesToReturn || 1;
+      const retLbl = t.returnSan ? plyLabel(t.returnPly, t.returnSan) : ('move ' + (Math.floor((t.returnPly||0)/2)+1));
+      const grp = grpName(t.gid);
+      const sc = fmtGmResult(t);
+      const tSubPrefix = canonicalSubtreePrefix(
+        t.line && t.line.sans ? t.line.sans.slice(0, Math.max(1, (t.returnPk && t.line.keys && t.line.keys.indexOf(t.returnPk) > 0) ? t.line.keys.indexOf(t.returnPk) : (t.returnPly || 1))) : (t.prefix||[]).slice(0, devPly),
+        t.line,
+        t.returnPk
+      );
+      return '<div class="pv-item">' +
+        '<div><b>' + t.count + '×</b> after <b>' + escHtml(oppLbl) + '</b>' +
+          '<span class="gm-tag tr">Transposes to Core in ' + mRet + ' move' + (mRet===1?'':'s') + '</span>' +
+          (sc ? '<span class="gm-tag">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        '<div class="gm-sub">Returns at <b>' + escHtml(retLbl) + '</b> · ' + escHtml(grp) + (t.line ? ' · ' + escHtml(t.line.n) : '') + '</div>' +
+        '<div class="pv-mv">' + escHtml(formatMovesStr(t.prefix||[])) + '</div>' +
+        '<div class="drow">' +
+          (t.line ? '<button type="button" data-tlearn="' + i + '">📖 Learn</button>' : '') +
+          (tSubPrefix.length ? '<button type="button" data-tsub="' + i + '">⚡ Drill Subtree</button>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  // 5. In-Book Hesitations (Blitz & Rapid only; Classical is never flagged)
+  if(hesitations.length){
+    h += '<div class="gm-sec-hd"><span>⏱️ In-Book Hesitations (Blitz &amp; Rapid) (' + hesitations.length + ')</span></div>';
+    h += hesitations.map((x, i)=>{
+      const mvLbl = plyLabel(x.k, x.san || '');
+      const avgS = Math.round(x.avgThink || 0);
+      const maxS = Math.round(x.maxThink || 0);
+      const grp = grpName(x.gid);
+      const subPrefix = canonicalSubtreePrefix(x.prefix, x.line, x.pk);
+      return '<div class="pv-item">' +
+        '<div><b>' + x.count + '×</b> on <b>' + escHtml(mvLbl) + '</b>' +
+          '<span class="gm-tag hes">avg ' + avgS + 's · max ' + maxS + 's</span>' +
+          (x.speed ? '<span class="gm-tag">' + escHtml(x.speed) + '</span>' : '') + '</div>' +
+        (grp ? '<div class="gm-sub">' + escHtml(grp) + (x.line ? ' · ' + escHtml(x.line.n) : '') + '</div>' : '') +
+        (x.prefix && x.prefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(x.prefix)) + '</div>' : '') +
+        '<div class="drow">' +
+          (x.line ? '<button type="button" data-hlearn="' + i + '">📖 Learn</button>' : '') +
+          (subPrefix.length ? '<button type="button" data-hsub="' + i + '">⚡ Drill Subtree</button>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  // 6. Struggling Book Horizons (<=40% over 2+ games)
+  if(strugglingHorizons.length){
+    h += '<div class="gm-sec-hd"><span>📉 Struggling Book Horizons (' + strugglingHorizons.length + ')</span></div>';
+    h += strugglingHorizons.map((sh, i)=>{
+      const lnName = sh.line ? sh.line.n : sh.lineId;
+      const grp = grpName(sh.gid);
+      const sc = fmtGmResult(sh);
+      const leafMv = Math.ceil((sh.leafPly || (sh.line ? sh.line.moves.length : 0)) / 2);
+      return '<div class="pv-item">' +
+        '<div><b>' + escHtml(lnName) + '</b>' +
+          (sh.struct ? '<span class="gm-tag">' + escHtml(sh.struct) + '</span>' : '') +
+          (sc ? '<span class="gm-tag urg">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        '<div class="gm-sub">' + escHtml(grp) + ' · ' + sh.count + ' game' + (sh.count===1?'':'s') + (leafMv ? ' · leaf m' + leafMv : '') + '</div>' +
+        '<div class="drow">' +
+          (sh.line ? '<button type="button" data-shspar="' + i + '" class="pri">⚔️ Spar from leaf</button>' : '') +
+          (sh.line ? '<button type="button" data-shlearn="' + i + '">📖 Learn</button>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  // 7. Mix Blind Spots
+  if(blindSpots.length){
+    h += '<div class="gm-sec-hd"><span>👁️ Mix Blind Spots (' + blindSpots.length + ')</span></div>';
+    h += blindSpots.map((bs, i)=>{
+      const isOff = bs.reason === 'inactive';
+      const depthMvs = Math.ceil((bs.maxDepth || 0) / 2);
+      const sc = fmtGmResult(bs);
+      return '<div class="pv-item">' +
+        '<div><b>' + escHtml(bs.name || grpName(bs.gid)) + '</b> · ' + bs.count + '× · ~' + depthMvs + 'm depth' +
+          '<span class="gm-tag ' + (isOff ? 'warn' : 'tr') + '">' + (isOff ? 'Off in Mix' : 'Alt') + '</span>' +
+          (sc ? '<span class="gm-tag">' + escHtml(sc) + '</span>' : '') + '</div>' +
+        (bs.samplePrefix && bs.samplePrefix.length ? '<div class="pv-mv">' + escHtml(formatMovesStr(bs.samplePrefix)) + '</div>' : '') +
+        '<div class="drow">' +
+          (isOff
+            ? '<button type="button" data-bsenable="' + i + '" class="okbtn">➕ Enable in Mix</button>'
+            : (bs.sampleLine ? '<button type="button" data-bspromote="' + i + '" class="okbtn">⭐ Promote to Core</button>' : '')) +
+        '</div></div>';
+    }).join('');
+  }
+
+  out.innerHTML = h;
+
+  // Wire top-level Spot Drill Live Mistakes bar
+  if($('gmSpotLiveBtn')){
+    $('gmSpotLiveBtn').onclick = () => {
+      const effIncHes = !!getGmFilter().spotIncludeHes || lapses.length === 0;
+      toggleSpotDrill(true, effIncHes ? 'live+hes' : 'live');
+      try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+    };
+  }
+  if($('gmSpotHesChk')){
+    $('gmSpotHesChk').onchange = e => {
+      getGmFilter().spotIncludeHes = !!e.target.checked;
+      savePrefs();
+      renderGameScan();
+    };
+  }
+
+  // Wire Section 1: Lapses
+  out.querySelectorAll('[data-llearn]').forEach(b=>b.onclick=()=>{
+    const e = lapses[+b.dataset.llearn];
+    if(e && e.line) openLineInLearn(e.line, e.k);
   });
-  out.querySelectorAll('[data-gexp]').forEach(b=>b.onclick=()=>{ const g=gaps[+b.dataset.gexp]; exploreGap(g.prefix, g.side, g.gid); });
-  out.querySelectorAll('[data-gskip]').forEach(b=>b.onclick=()=>{ const g=gaps[+b.dataset.gskip]; GAP_SKIP.add(g.key); saveGapSkip(); renderGameScan(); });
-  out.querySelectorAll('[data-elearn]').forEach(b=>b.onclick=()=>{ const e=errs[+b.dataset.elearn]; if(e && e.line) openLineInLearn(e.line, e.k); });
+  out.querySelectorAll('[data-lsub]').forEach(b=>b.onclick=()=>{
+    const e = lapses[+b.dataset.lsub];
+    if(e) drillSubtreeFromPath(canonicalSubtreePrefix(e.prefix, e.line, e.pk), e.side, e.gid);
+  });
+
+  // Wire Section 2: Unseen Book Hits
+  out.querySelectorAll('[data-ulearn]').forEach(b=>b.onclick=()=>{
+    const u = unseenHits[+b.dataset.ulearn];
+    if(u && u.line) openLineInLearn(u.line, u.k);
+  });
+  out.querySelectorAll('[data-usub]').forEach(b=>b.onclick=()=>{
+    const u = unseenHits[+b.dataset.usub];
+    if(u) drillSubtreeFromPath(canonicalSubtreePrefix(u.prefix, u.line, u.pk), u.side, u.gid);
+  });
+
+  // Wire Section 3: True Opponent Sidelines
+  out.querySelectorAll('[data-gadd]').forEach(b=>b.onclick=()=>{
+    const g = gaps[+b.dataset.gadd]; if(!g) return;
+    const reps = Object.entries(g.replies||{}).sort((a,c)=>c[1]-a[1]);
+    if(!reps.length) return;
+    const top = reps[0][0];
+    const saved = saveNewLine(g.gid, (g.prefix||[]).concat([top]), 'From games: ' + plyLabel(g.gapPly-1, g.prefix[g.gapPly-1]) + ' ' + top, `Seen in ${g.count} game(s). Added from my games.`);
+    if(saved){ GAP_SKIP.add(g.key); saveGapSkip(); refreshGameScanAfterChange(); }
+  });
+  out.querySelectorAll('[data-gexp]').forEach(b=>b.onclick=()=>{
+    const g = gaps[+b.dataset.gexp];
+    if(g) exploreGap(g.prefix, g.side, g.gid);
+  });
+  out.querySelectorAll('[data-gsub]').forEach(b=>b.onclick=()=>{
+    const g = gaps[+b.dataset.gsub]; if(!g) return;
+    const devPly = (typeof g.dev === 'number') ? g.dev : Math.max(0, (g.gapPly||0) - 1);
+    if(devPly > 0) drillSubtreeFromPath(canonicalSubtreePrefix(g.prefix, null, g.hubPk, devPly), g.side, g.gid);
+  });
+  out.querySelectorAll('[data-gskip]').forEach(b=>b.onclick=()=>{
+    const g = gaps[+b.dataset.gskip]; if(!g) return;
+    GAP_SKIP.add(g.key); saveGapSkip();
+    refreshGameScanAfterChange();
+  });
+
+  // Wire Section 4: Move-Order Transpositions
+  out.querySelectorAll('[data-tlearn]').forEach(b=>b.onclick=()=>{
+    const t = transpositions[+b.dataset.tlearn];
+    if(t && t.line){
+      const rIdx = (t.returnPk && t.line.keys) ? t.line.keys.indexOf(t.returnPk) : -1;
+      openLineInLearn(t.line, rIdx >= 0 ? rIdx : Math.min(t.returnPly || 0, t.line.moves.length));
+    }
+  });
+  out.querySelectorAll('[data-tsub]').forEach(b=>b.onclick=()=>{
+    const t = transpositions[+b.dataset.tsub]; if(!t) return;
+    const devPly = (typeof t.dev === 'number') ? t.dev : Math.max(0, (t.gapPly||0) - 1);
+    const rIdx = (t.returnPk && t.line && t.line.keys) ? t.line.keys.indexOf(t.returnPk) : -1;
+    const base = (t.line && t.line.sans) ? t.line.sans.slice(0, Math.max(1, rIdx > 0 ? rIdx : (t.returnPly || 1))) : (t.prefix||[]).slice(0, devPly);
+    drillSubtreeFromPath(canonicalSubtreePrefix(base, t.line, t.returnPk), t.side, t.gid);
+  });
+
+  // Wire Section 5: In-Book Hesitations
+  out.querySelectorAll('[data-hlearn]').forEach(b=>b.onclick=()=>{
+    const x = hesitations[+b.dataset.hlearn];
+    if(x && x.line) openLineInLearn(x.line, x.k);
+  });
+  out.querySelectorAll('[data-hsub]').forEach(b=>b.onclick=()=>{
+    const x = hesitations[+b.dataset.hsub];
+    if(x) drillSubtreeFromPath(canonicalSubtreePrefix(x.prefix, x.line, x.pk), x.side, x.gid);
+  });
+
+  // Wire Section 6: Struggling Book Horizons
+  out.querySelectorAll('[data-shspar]').forEach(b=>b.onclick=()=>{
+    const sh = strugglingHorizons[+b.dataset.shspar];
+    if(sh && sh.line) sparFromLeaf(sh.line);
+  });
+  out.querySelectorAll('[data-shlearn]').forEach(b=>b.onclick=()=>{
+    const sh = strugglingHorizons[+b.dataset.shlearn];
+    if(sh && sh.line) openLineInLearn(sh.line, sh.line.moves.length);
+  });
+
+  // Wire Section 7: Mix Blind Spots
+  out.querySelectorAll('[data-bsenable]').forEach(b=>b.onclick=()=>{
+    const bs = blindSpots[+b.dataset.bsenable]; if(!bs || !bs.gid) return;
+    if(!S.activeGids.includes(bs.gid)){
+      S.activeGids.push(bs.gid);
+      savePrefs();
+      rebuildRepertoire();
+      const { conflicts, conflictGids } = findActiveConflicts();
+      if(conflictGids.has(bs.gid)){
+        const c = conflicts.find(x => x.a.gid === bs.gid || x.b.gid === bs.gid);
+        const mv = c ? (Math.floor(c.ply/2)+1+(c.ply%2?'...':'.')) : '';
+        setMsg('⚠️ Enabled ' + (bs.name || bs.gid) + ', but it conflicts with active Core' + (c ? (' at ' + mv + ' (' + c.sanA + ' vs ' + c.sanB + ')') : '') + ' — resolve in Core & Sidelines.', 'bad');
+        showToast('Enabled with Core conflict — check Core & Sidelines');
+      } else {
+        setMsg('✅ Enabled ' + (bs.name || bs.gid) + ' in active Mix!', 'ok');
+        showToast('Enabled ' + (bs.name || bs.gid) + ' in Mix');
+      }
+      refreshDailySnap();
+      renderActiveMixChips();
+      buildTabs(); buildStructSel(); buildSel();
+      refreshGameScanAfterChange();
+      render();
+    }
+  });
+  out.querySelectorAll('[data-bspromote]').forEach(b=>b.onclick=()=>{
+    const bs = blindSpots[+b.dataset.bspromote]; if(!bs || !bs.sampleLine) return;
+    const ln = ALL.find(x => x.id === bs.sampleLine.id) || bs.sampleLine;
+    if(!ln) return;
+    const cf = findCoreConflict(ln);
+    if(cf){
+      const mv = Math.floor(cf.ply/2)+1+(cf.ply%2?'...':'.');
+      setMsg('⚠️ Cannot promote "' + ln.n + '": conflicts at ' + mv + ' with Core "' + cf.line.group + ' · ' + cf.line.n + '" (' + cf.san + ' vs ' + ln.sans[cf.ply] + ').', 'bad');
+      showToast('Core conflict at ' + mv + ' with ' + cf.line.n);
+      render();
+      return;
+    }
+    if(setLineTier(ln, 'core')){
+      setMsg('⭐ Promoted "' + ln.n + '" to Core!', 'ok');
+      showToast('Promoted "' + ln.n + '" to Core');
+      refreshGameScanAfterChange();
+      render();
+    }
+  });
 }
 
 
@@ -986,6 +1439,7 @@ function switchProfile(pid){
     scheduleNativeMirror();
   }
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
+  S.newRot = { lastSide:'', focusStreak:{w:0,b:0}, recentNewGids:[], lastLineId:'' };
   S.tab=0; S.sel='random'; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.subtreeFilter=null;
   if($('treePanel')) $('treePanel').style.display='none';
   if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
@@ -1003,9 +1457,20 @@ function switchProfile(pid){
   rebuildRepertoire();
   migratePosKeysForLegalEp();
   seedPosM();
-  if($('gmUser')){ try{ $('gmUser').value=localStorage.getItem(pKey('gmUser'))||''; }catch(e){} }
-  if($('gmOut')){ $('gmOut').style.display='none'; $('gmOut').innerHTML=''; }
+  if(typeof recomputeGameScan === 'function') recomputeGameScan();
+  if($('gmUser')){
+    try{
+      const savedU = localStorage.getItem(pKey('gmUser'));
+      $('gmUser').value = savedU !== null ? savedU : ((typeof GAME_CACHE !== 'undefined' && GAME_CACHE && GAME_CACHE.user) || '');
+    }catch(e){}
+  }
   if($('gmText')) $('gmText').value='';
+  syncGamesDrawerUI();
+  if(GAME_SCAN){
+    renderGameScan();
+  } else if($('gmOut')){
+    $('gmOut').style.display='none'; $('gmOut').innerHTML='';
+  }
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();
   if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
   renderActiveMixChips();
@@ -1361,6 +1826,13 @@ document.querySelectorAll('.tb-tabs button[data-dr]').forEach(btn=>{
     if(!isOpen){
       $(id).classList.add('open'); btn.classList.add('on');
       const _tb=TABS[S.tab]; if(btn.dataset.dr==='pgn' && _tb && _tb.gid) $('pgnGrp').value=_tb.gid;
+      if(btn.dataset.dr==='games'){
+        syncGamesDrawerUI();
+        if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length){
+          if(typeof recomputeGameScan === 'function') recomputeGameScan();
+        }
+        if(GAME_SCAN) renderGameScan();
+      }
     }
   });
 });
@@ -2311,35 +2783,109 @@ renderActiveMixChips();
 
 (function initGamesDrawer(){
   const user=$('gmUser'); if(!user) return;
-  try{ user.value=localStorage.getItem(pKey('gmUser'))||''; }catch(e){}
+  try{
+    const savedU = localStorage.getItem(pKey('gmUser'));
+    user.value = savedU !== null ? savedU : ((typeof GAME_CACHE !== 'undefined' && GAME_CACHE && GAME_CACHE.user) || '');
+  }catch(e){}
   user.addEventListener('change', ()=>{ try{ localStorage.setItem(pKey('gmUser'), user.value.trim()); }catch(e){} });
+
+  const onFilterChanged = () => {
+    savePrefs();
+    syncGamesDrawerUI();
+    refreshGameScanAfterChange();
+  };
+
+  const filterRow = $('gmFilterRow');
+  if(filterRow){
+    filterRow.querySelectorAll('[data-gms]').forEach(btn=>{
+      btn.addEventListener('click', ()=>{
+        const spd = btn.dataset.gms;
+        if(!spd) return;
+        const f = getGmFilter();
+        const idx = f.speeds.indexOf(spd);
+        if(idx >= 0) f.speeds.splice(idx, 1);
+        else f.speeds.push(spd);
+        onFilterChanged();
+      });
+    });
+  }
+  if($('gmRatedBtn')){
+    $('gmRatedBtn').addEventListener('click', ()=>{
+      const f = getGmFilter();
+      f.ratedOnly = !f.ratedOnly;
+      onFilterChanged();
+    });
+  }
+  if($('gmPauseHesChk')){
+    $('gmPauseHesChk').addEventListener('change', e=>{
+      const f = getGmFilter();
+      f.pauseSkipOnHes = !!e.target.checked;
+      onFilterChanged();
+    });
+  }
+  if($('gmClearBtn')){
+    $('gmClearBtn').addEventListener('click', ()=>{
+      if(typeof clearGameCache === 'function') clearGameCache();
+      else { GAME_SCAN = null; }
+      const o = $('gmOut');
+      if(o){ o.style.display = 'none'; o.innerHTML = ''; }
+      syncGamesDrawerUI();
+      showToast('Cleared cached Lichess games');
+    });
+  }
+
   if($('gmFetchBtn')) $('gmFetchBtn').addEventListener('click', async ()=>{
     const u=(user.value||'').trim();
     const o=$('gmOut'); o.style.display='block';
     if(!u){ o.innerHTML='<div class="pv-err">Enter a Lichess username first.</div>'; user.focus(); return; }
     try{ localStorage.setItem(pKey('gmUser'), u); }catch(e){}
-    const btn=$('gmFetchBtn'); btn.disabled=true; btn.textContent='Fetching…';
-    o.innerHTML='<div style="color:var(--mute)">Loading last 40 games for <b>'+escHtml(u)+'</b> from Lichess…</div>';
+    const hasSameUserCache = !!(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && GAME_CACHE.user &&
+      GAME_CACHE.user.toLowerCase() === u.toLowerCase() && GAME_CACHE.newestTs > 0 &&
+      Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length > 0);
+    const btn=$('gmFetchBtn'); btn.disabled=true; btn.textContent = hasSameUserCache ? 'Syncing…' : 'Fetching…';
+    o.innerHTML = hasSameUserCache
+      ? '<div style="color:var(--mute)">Checking for new games for <b>'+escHtml(u)+'</b> ('+GAME_CACHE.games.length+' cached)…</div>'
+      : '<div style="color:var(--mute)">Loading up to 150 recent games for <b>'+escHtml(u)+'</b> from Lichess…</div>';
     const reqPid = PROFILE_ID;
     const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    const tId = ac ? setTimeout(()=>{ try{ ac.abort(); }catch(e){} }, 15000) : 0;
+    const tId = ac ? setTimeout(()=>{ try{ ac.abort(); }catch(e){} }, 25000) : 0;
     try{
-      const res=await fetch('https://lichess.org/api/games/user/'+encodeURIComponent(u)+'?max=40&opening=true',{headers:{Accept:'application/x-chess-pgn'}, signal:ac?ac.signal:undefined});
+      let url = 'https://lichess.org/api/games/user/'+encodeURIComponent(u)+'?max=150&opening=true&clocks=true&perfType=bullet,blitz,rapid,classical';
+      if(hasSameUserCache) url += '&since=' + (GAME_CACHE.newestTs + 1);
+      const res=await fetch(url,{headers:{Accept:'application/x-chess-pgn'}, signal:ac?ac.signal:undefined});
       if(res.status===404) throw new Error('User "'+u+'" not found on Lichess.');
+      if(res.status===429) throw new Error('Lichess rate limit reached — try again in a minute.');
       if(!res.ok) throw new Error('Lichess returned HTTP '+res.status+'.');
       const pgn=await res.text();
       if(PROFILE_ID !== reqPid) return;
-      if(!pgn.trim()) throw new Error('No public games found for "'+u+'".');
-      $('gmText').value=pgn;
-      GAME_SCAN=analyzeGames(pgn, u);
-      renderGameScan();
+      if(!pgn.trim()){
+        if(hasSameUserCache){
+          if(typeof recomputeGameScan === 'function') recomputeGameScan();
+          renderGameScan('0 new games, ' + GAME_CACHE.games.length + ' cached');
+          return;
+        }
+        throw new Error('No public games found for "'+u+'".');
+      }
+      const parsed = (typeof parsePgnToCompactGames === 'function') ? parsePgnToCompactGames(pgn, u) : [];
+      if(typeof mergeGamesIntoCache === 'function'){
+        const merged = mergeGamesIntoCache(parsed, u);
+        if(typeof recomputeGameScan === 'function') recomputeGameScan();
+        const note = hasSameUserCache
+          ? (merged.added + ' new game' + (merged.added===1?'':'s') + ', ' + merged.total + ' cached')
+          : (merged.total + ' game' + (merged.total===1?'':'s') + ' cached');
+        renderGameScan(note);
+      } else {
+        GAME_SCAN = analyzeGames(pgn, u, getGmFilter());
+        renderGameScan();
+      }
     }catch(err){
       if(PROFILE_ID !== reqPid) return;
-      const msg = (err && err.name==='AbortError') ? 'Request timed out (15s)' : (err.message||'network error');
+      const msg = (err && err.name==='AbortError') ? 'Request timed out (25s)' : (err.message||'network error');
       o.innerHTML='<div class="pv-err">Could not fetch games (offline or error): '+escHtml(msg)+'</div>';
     }finally{
       if(tId) clearTimeout(tId);
-      btn.disabled=false; btn.textContent='🌐 Fetch Lichess';
+      btn.disabled=false;
+      syncGamesDrawerUI();
     }
   });
   $('gmLoadBtn').addEventListener('click', ()=>$('gmFile').click());
@@ -2353,10 +2899,17 @@ renderActiveMixChips();
     const raw=($('gmText').value||'').trim();
     if(!raw){ const o=$('gmOut'); o.style.display='block'; o.innerHTML='<div class="pv-err">Load a .pgn file, fetch from Lichess, or paste games first.</div>'; return; }
     try{ localStorage.setItem(pKey('gmUser'), user.value.trim()); }catch(e){}
-    GAME_SCAN=analyzeGames(raw, user.value);
+    GAME_SCAN=analyzeGames(raw, user.value, getGmFilter());
     renderGameScan();
   });
   if($('sbSaveBtn')) $('sbSaveBtn').addEventListener('click', sbSaveLine);
+
+  // Offline boot hydration from local GAME_CACHE (zero network)
+  if(typeof recomputeGameScan === 'function') recomputeGameScan();
+  syncGamesDrawerUI();
+  if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length && GAME_SCAN){
+    renderGameScan();
+  }
 })();
 
 

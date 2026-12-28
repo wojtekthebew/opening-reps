@@ -273,6 +273,187 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     b_off = page.evaluate("() => !S.blitz.active")
     check("Blitz starts & exits cleanly", b_on and b_off, f"on={b_on}, off={b_off}")
 
+    # 8b. Focus ★ toggle in Core & Sidelines modal (#repModal) + ★ badge on Mix chips
+    page.click("#filterTogBtn")
+    page.wait_for_timeout(150)
+    mix_stars_init = page.evaluate(
+        """() => ({
+            scStar: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="sc"] .chip-star'),
+            drStar: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="dr"] .chip-star'),
+            siStar: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="si"] .chip-star')
+        })"""
+    )
+    check("Default Mix chips show ★ badge on sc & dr", mix_stars_init["scStar"] and mix_stars_init["drStar"] and not mix_stars_init["siStar"], str(mix_stars_init))
+
+    page.click("#mixCustomizeBtn")
+    page.wait_for_timeout(150)
+    sw_rep = page.evaluate("() => document.documentElement.scrollWidth")
+    check("#repModal opens with zero horizontal overflow", rect(page, "#repModal")["display"] != "none" and sw_rep <= inner_w + 1, f"scrollWidth={sw_rep}")
+    page.click('#repBody .rm-star[data-rfocus="si"]')
+    page.wait_for_timeout(120)
+    focus_toggled = page.evaluate(
+        """() => ({
+            siInFocus: S.focusGids.includes('si'),
+            rmStarOn: !!(document.querySelector('#repBody .rm-star[data-rfocus="si"]') && document.querySelector('#repBody .rm-star[data-rfocus="si"]').classList.contains('on')),
+            rmStarTxt: (document.querySelector('#repBody .rm-star[data-rfocus="si"]') || {}).textContent,
+            chipStarAdded: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="si"] .chip-star')
+        })"""
+    )
+    check("★ Focus toggle in #repModal updates S.focusGids & Mix chip ★ badge", focus_toggled["siInFocus"] and focus_toggled["rmStarOn"] and focus_toggled["rmStarTxt"] == "★" and focus_toggled["chipStarAdded"], str(focus_toggled))
+    # Restore si focus off and close modal + filter panel
+    page.click('#repBody .rm-star[data-rfocus="si"]')
+    page.wait_for_timeout(100)
+    page.click("#repCloseBtn")
+    page.wait_for_timeout(150)
+    page.click("#filterTogBtn")
+    page.wait_for_timeout(120)
+
+    # 8c. From Games drawer: speed/rated filter chips + synthetic cached scan with all 7 sections & 0 overflow
+    page.click('button[data-dr="games"]')
+    page.wait_for_timeout(150)
+    page.evaluate(
+        """() => {
+            const now = Date.now();
+            ST['sc_potter_bb4'] = { reps: 3, ivl: 5, ease: 2.5, due: now + 3*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 2*DAY };
+            const synGames = [
+                // 1. Live Recall Lapse (studied sc_potter_bb4)
+                { id: 'e2e_lap', ts: now - 1000, side: 'w', speed: 'blitz', rated: true, oppElo: 1250, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4+','c3','Be7','Bd3','Nf6'], clk: null },
+                // 2. Unseen Book Hit (unstudied sc_d6_4d6, urgent dev<=14)
+                { id: 'e2e_un', ts: now - 2000, side: 'w', speed: 'blitz', rated: true, oppElo: 1240, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Be2','Be7'], clk: null },
+                // 3. True Opponent Sideline (4...h5, lost twice)
+                { id: 'e2e_g1', ts: now - 3000, side: 'w', speed: 'blitz', rated: true, oppElo: 1220, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null },
+                { id: 'e2e_g2', ts: now - 4000, side: 'w', speed: 'blitz', rated: false, oppElo: 1210, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','d6'], clk: null },
+                // 4. Move-Order Transposition (8...d6 9.O-O-O O-O -> returns to sc_potter_qf6_oo at 10.f3)
+                { id: 'e2e_tr', ts: now - 5000, side: 'w', speed: 'rapid', rated: true, oppElo: 1280, score: 1, initSec: 600, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6'], clk: null },
+                // 5. Blitz Hesitation (300+0, 42s think on ply 4 3.d4) + Classical control (1800+0, 300s think -> must NOT flag)
+                { id: 'e2e_hb', ts: now - 6000, side: 'w', speed: 'blitz', rated: true, oppElo: 1260, score: 1, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+                  clk:  [300, 300, 296, 296, 254, 290, 250, 285, 245, 280, 240] },
+                { id: 'e2e_hc', ts: now - 7000, side: 'w', speed: 'classical', rated: true, oppElo: 1300, score: 1, initSec: 1800, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+                  clk:  [1800, 1800, 1790, 1790, 1490, 1780, 1190, 1770, 1180, 1760, 1170] },
+                // 6. Struggling Book Horizon (sc_3d5 terminal leaf lost twice -> 0/2 = 0% <= 40%)
+                { id: 'e2e_h1', ts: now - 8000, side: 'w', speed: 'rapid', rated: true, oppElo: 1290, score: 0, initSec: 600, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','d5','exd5','Qxd5','Nc3','Bb4','Bd2','Bxc3','Bxc3','exd4','Nxd4'], clk: null },
+                { id: 'e2e_h2', ts: now - 9000, side: 'w', speed: 'rapid', rated: true, oppElo: 1295, score: 0, initSec: 600, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','d5','exd5','Qxd5','Nc3','Bb4','Bd2','Bxc3','Bxc3','Nge7','Be2'], clk: null },
+                // 7. Mix Blind Spot (inactive Caro-Kann 'ck')
+                { id: 'e2e_bs', ts: now - 10000, side: 'b', speed: 'blitz', rated: true, oppElo: 1230, score: 0.5, initSec: 300, incSec: 0,
+                  sans: ['e4','c6','d4','d5','e5','Bf5','Nf3','e6'], clk: null }
+            ];
+            mergeGamesIntoCache(synGames, 'nara_e2e');
+            recomputeGameScan();
+            syncGamesDrawerUI();
+            renderGameScan('10 cached');
+        }"""
+    )
+    page.wait_for_timeout(150)
+
+    gm_state = page.evaluate(
+        """() => {
+            const out = document.getElementById('gmOut');
+            const txt = out ? out.textContent : '';
+            const heads = [...document.querySelectorAll('#gmOut .gm-sec-hd')].map(el => ({
+                text: el.textContent.trim(),
+                isTr: el.classList.contains('gm-sec-tr')
+            }));
+            const idxGap = heads.findIndex(h => h.text.includes('True Opponent Sidelines'));
+            const idxTr = heads.findIndex(h => h.isTr && h.text.includes('Move-Order Transpositions'));
+            const idxHes = heads.findIndex(h => h.text.includes('In-Book Hesitations'));
+            return {
+                fetchLabel: (document.getElementById('gmFetchBtn') || {}).textContent,
+                clearVisible: getComputedStyle(document.getElementById('gmClearBtn')).display !== 'none',
+                hasSpotBtn: !!document.getElementById('gmSpotLiveBtn'),
+                hasLapses: txt.includes('Live Recall Lapses'),
+                hasUnseen: txt.includes('Unseen Book Hits') && txt.includes('Queued next'),
+                hasSidelines: txt.includes('True Opponent Sidelines') && txt.includes('Pain'),
+                hasTranspos: txt.includes('Move-Order Transpositions') && txt.includes('Transposes to Core in 2 moves'),
+                trUnderSidelines: idxGap >= 0 && idxTr === idxGap + 1 && idxHes > idxTr,
+                hasHes: txt.includes('In-Book Hesitations (Blitz & Rapid)') && !txt.includes('classical'),
+                hasStruggling: txt.includes('Struggling Book Horizons') && txt.includes('Spar from leaf'),
+                hasBlindSpots: txt.includes('Mix Blind Spots') && txt.includes('Caro-Kann') && txt.includes('Enable in Mix'),
+                docScrollW: document.documentElement.scrollWidth,
+                outScrollW: out ? out.scrollWidth : 0,
+                outClientW: out ? out.clientWidth : 0
+            };
+        }"""
+    )
+    check(
+        "From Games drawer renders all 7 sections (incl. Transpositions sub-section, Hesitations, Horizons, Blind Spots)",
+        gm_state["fetchLabel"] == "🔄 Sync New"
+        and gm_state["clearVisible"]
+        and gm_state["hasSpotBtn"]
+        and gm_state["hasLapses"]
+        and gm_state["hasUnseen"]
+        and gm_state["hasSidelines"]
+        and gm_state["hasTranspos"]
+        and gm_state["trUnderSidelines"]
+        and gm_state["hasHes"]
+        and gm_state["hasStruggling"]
+        and gm_state["hasBlindSpots"],
+        str(gm_state),
+    )
+    check(
+        "From Games drawer full report has zero horizontal overflow",
+        gm_state["docScrollW"] <= inner_w + 1 and gm_state["outScrollW"] <= gm_state["outClientW"] + 2,
+        f"docScrollW={gm_state['docScrollW']} innerW={inner_w} outScrollW={gm_state['outScrollW']} outClientW={gm_state['outClientW']}",
+    )
+
+    # Filter chips live re-filtering (Rated toggle + Rapid toggle)
+    page.click("#gmRatedBtn")
+    page.wait_for_timeout(120)
+    rated_res = page.evaluate(
+        """() => ({
+            ratedOn: document.getElementById('gmRatedBtn').classList.contains('on'),
+            ariaPressed: document.getElementById('gmRatedBtn').getAttribute('aria-pressed'),
+            filteredOut: GAME_SCAN ? GAME_SCAN.filteredOut : -1,
+            games: GAME_SCAN ? GAME_SCAN.games : -1
+        })"""
+    )
+    check("Rated filter chip filters casual game live", rated_res["ratedOn"] and rated_res["ariaPressed"] == "true" and rated_res["filteredOut"] == 1 and rated_res["games"] == 9, str(rated_res))
+
+    page.click('#gmFilterRow [data-gms="rapid"]')
+    page.wait_for_timeout(120)
+    spd_res = page.evaluate(
+        """() => ({
+            rapidOff: !document.querySelector('#gmFilterRow [data-gms="rapid"]').classList.contains('on'),
+            hasTransposAfterRapidOff: (document.getElementById('gmOut').textContent || '').includes('Move-Order Transpositions'),
+            filteredOut: GAME_SCAN ? GAME_SCAN.filteredOut : -1
+        })"""
+    )
+    check("Speed filter chip excludes Rapid games live", spd_res["rapidOff"] and not spd_res["hasTransposAfterRapidOff"] and spd_res["filteredOut"] == 4, str(spd_res))
+
+    # Restore filters, test Spot Drill Live Mistakes button, then Clear cache
+    page.click('#gmFilterRow [data-gms="rapid"]')
+    page.click("#gmRatedBtn")
+    page.wait_for_timeout(120)
+    page.click("#gmSpotLiveBtn")
+    page.wait_for_timeout(150)
+    live_spot = page.evaluate("() => ({ active: S.spotDrill, label: S.spotScopeLabel, total: S.spotTotal })")
+    check("#gmSpotLiveBtn launches Live Mistakes Spot Drill", live_spot["active"] and live_spot["label"] == "Live Mistakes" and live_spot["total"] >= 1, str(live_spot))
+    page.evaluate("() => { toggleSpotDrill(false); }")
+    page.wait_for_timeout(120)
+
+    page.click("#gmClearBtn")
+    page.wait_for_timeout(120)
+    cleared = page.evaluate(
+        """() => ({
+            cacheLen: GAME_CACHE.games.length,
+            scanNull: GAME_SCAN === null,
+            fetchLabel: document.getElementById('gmFetchBtn').textContent,
+            clearHidden: getComputedStyle(document.getElementById('gmClearBtn')).display === 'none',
+            outHidden: getComputedStyle(document.getElementById('gmOut')).display === 'none'
+        })"""
+    )
+    check("#gmClearBtn clears cache and resets drawer UI", cleared["cacheLen"] == 0 and cleared["scanNull"] and cleared["fetchLabel"] == "🌐 Fetch Lichess" and cleared["clearHidden"] and cleared["outHidden"], str(cleared))
+    page.click('button[data-dr="games"]')
+    page.wait_for_timeout(100)
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))

@@ -161,15 +161,28 @@
 
     <!-- Drawer 0: Expand from my games -->
     <div id="dr-games" class="drawer">
-      <div style="font-size:12px;color:var(--mute)">Load your recent games (<code>.pgn</code> or fetch from Lichess). Lists where <b>opponents left your book</b> and where <b>you</b> left it, most frequent first.</div>
+      <div style="font-size:12px;color:var(--mute)">Sync recent Lichess games (cached offline, up to 150) or load a <code>.pgn</code>. Spots recall lapses, unseen book hits, opponent sidelines, transpositions, hesitations &amp; blind spots.</div>
       <div class="drow">
-        <input id="gmUser" type="text" placeholder="Lichess username" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:110px">
-        <button id="gmFetchBtn" class="pri">🌐 Fetch Lichess</button>
-        <button id="gmLoadBtn">📂 Load .pgn</button>
+        <input id="gmUser" type="text" aria-label="Lichess username" placeholder="Lichess username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" style="flex:1;min-width:110px">
+        <button type="button" id="gmFetchBtn" class="pri">🌐 Fetch Lichess</button>
+        <button type="button" id="gmLoadBtn">📂 Load .pgn</button>
+        <button type="button" id="gmClearBtn" style="display:none" title="Clear locally cached Lichess games">Clear</button>
         <input type="file" id="gmFile" accept=".pgn,.txt,text/plain" style="display:none">
       </div>
-      <textarea id="gmText" placeholder="…or paste games here (one or many)"></textarea>
-      <div class="drow"><button id="gmAnalyzeBtn" class="pri">🔍 Find gaps</button></div>
+      <div id="gmFilterRow" class="gm-filter">
+        <div class="gm-chips" role="group" aria-label="Game speed and rated filters">
+          <button type="button" class="gm-chip" data-gms="bullet" aria-pressed="false">Bullet</button>
+          <button type="button" class="gm-chip on" data-gms="blitz" aria-pressed="true">Blitz</button>
+          <button type="button" class="gm-chip on" data-gms="rapid" aria-pressed="true">Rapid</button>
+          <button type="button" class="gm-chip on" data-gms="classical" aria-pressed="true">Classical</button>
+          <button type="button" id="gmRatedBtn" class="gm-chip" aria-pressed="false">Rated</button>
+        </div>
+        <div class="chk-row gm-chk-row">
+          <label for="gmPauseHesChk"><input type="checkbox" id="gmPauseHesChk"> Pause Smart skip on Blitz/Rapid hesitations</label>
+        </div>
+      </div>
+      <textarea id="gmText" class="gm-ta" aria-label="Paste PGN games" placeholder="…or paste PGN games here (one or many)"></textarea>
+      <div class="drow"><button type="button" id="gmAnalyzeBtn" class="pri">🔍 Find gaps</button></div>
       <div id="gmOut" class="preview-box" style="display:none"></div>
     </div>
 

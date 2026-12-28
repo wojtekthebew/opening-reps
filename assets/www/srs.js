@@ -895,6 +895,12 @@ function budgetSec(){ return (S.budgetMin||25)*60; }
 function todaySec(){ return (STUDY_TIME.days && STUDY_TIME.days[localDayKey()]) || 0; }
 function isBudgetHit(){ return todaySec() >= budgetSec(); }
 function overBudget(){ return isBudgetHit() && DAILY_STAT.bypassDay !== localDayKey(); }
+function isLiveSkipBlocked(pk){
+  if(!pk || !GAME_SCAN) return false;
+  if(GAME_SCAN.lapsePks && GAME_SCAN.lapsePks.has(pk)) return true;
+  if(S && S.gmFilter && S.gmFilter.pauseSkipOnHes && GAME_SCAN.hesPks && GAME_SCAN.hesPks.has(pk)) return true;
+  return false;
+}
 function reviewPriority(l, now){
   const t = now || Date.now(), r = recOf(l);
   if(r.state === 'relearning' && r.due <= t){
@@ -920,15 +926,59 @@ function reviewPriority(l, now){
     ? Math.max(0, (t - anchorTs) / DAY)
     : (r.due ? Math.max(0, (t - (r.due - refIvl * DAY)) / DAY) : refIvl);
   const R = fsrsR(elapsed, curS);
-  let gameBoost = 0;
-  if(GAME_SCAN && GAME_SCAN.gaps && GAME_SCAN.gaps.size){
-    for(const gp of GAME_SCAN.gaps.values()){
-      if(!gp || gp.gid !== l.gid || GAP_SKIP.has(gp.key)) continue;
-      const rawKey = String(gp.key || '').replace(/^[wb]\|/, '');
-      if(l.keys && rawKey && l.keys.includes(rawKey)){ gameBoost = 1.5; break; }
-      gameBoost = Math.max(gameBoost, 0.4);
+  let lapseBoost = 0;
+  let gapBoost = 0;
+  if(GAME_SCAN){
+    const lapseHit = GAME_SCAN.lapseByLineId && GAME_SCAN.lapseByLineId.get(l.id);
+    let hasLapsePk = false;
+    if(!lapseHit && l.keys && GAME_SCAN.lapsePks && GAME_SCAN.lapsePks.size){
+      if(l.side === 'w' || l.side === 'b'){
+        const wtL = l.side === 'w' ? 0 : 1;
+        for(let k = wtL; k < l.keys.length; k += 2){
+          if(GAME_SCAN.lapsePks.has(l.keys[k])){ hasLapsePk = true; break; }
+        }
+      } else {
+        hasLapsePk = l.keys.some(pk => GAME_SCAN.lapsePks.has(pk));
+      }
+    }
+    if(lapseHit || hasLapsePk){
+      const cnt = (lapseHit && lapseHit.count) ? lapseHit.count : 1;
+      lapseBoost = Math.min(4.0, 2.5 + cnt * 0.5);
+    }
+    let maxPain = -1;
+    if(l.keys && GAME_SCAN.hubGapPks && GAME_SCAN.hubGapPks.size){
+      const hasRealGaps = !!(GAME_SCAN.gaps && GAME_SCAN.gaps.size);
+      if(l.side === 'w' || l.side === 'b'){
+        const oppStart = l.side === 'w' ? 1 : 0;
+        for(let k = oppStart; k < l.keys.length; k += 2){
+          const pk = l.keys[k];
+          if(GAME_SCAN.hubGapPks.has(pk)){
+            const p = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
+            if(p > maxPain) maxPain = p;
+          }
+        }
+      }
+      if(maxPain < 0 && !hasRealGaps){
+        for(let k = 0; k < l.keys.length; k++){
+          const pk = l.keys[k];
+          if(GAME_SCAN.hubGapPks.has(pk)){
+            const p = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
+            if(p > maxPain) maxPain = p;
+          }
+        }
+      }
+    }
+    if(maxPain >= 0){
+      gapBoost = Math.min(1.8, 0.9 + Math.min(0.9, maxPain * 0.3));
+    } else if(GAME_SCAN.gaps && GAME_SCAN.gaps.size){
+      for(const gp of GAME_SCAN.gaps.values()){
+        if(!gp || gp.gid !== l.gid || GAP_SKIP.has(gp.key)) continue;
+        gapBoost = 0.4;
+        break;
+      }
     }
   }
+  const gameBoost = lapseBoost + gapBoost;
   let errBoost = 0;
   if(l.keys && l.moves){
     const wt = l.side === 'w' ? 0 : 1;

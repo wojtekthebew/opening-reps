@@ -17,15 +17,15 @@
 Loaded in order by `index.html` (no bundler, no `app.js`):
 1. `repertoire.js` — built-in `window.DATA` across `21` opening groups (pure `window.DATA = [...];\n`)
 2. `chess.js` — board/SAN/FEN/PGN tree engine (bare pawn promotions default to `Q`, `exportToPGN` supports `tree`/`flat` and `{ coreOnly }`)
-3. `storage.js` — profiles, Android bridge (`saveFileWithCallback`), dirty flush, study-day helpers, `bumpNewToday`, state/prefs (`S.subtreeFilter`), backup/restore
-4. `srs.js` — 3-layer FSRS-5 memory engine, migrations, `gradeAnki`, `overrideLastGrade`, `POS_M` (with move-key `mv` verification), `DAILY_STAT.snap` v6, `evaluateDrillGrade`, `classifyErrorZone`, `reviewPriority`
-5. `repertoire_mgr.js` — compile/conflict checks, filters (`passSubtree`), AI Sync/Packs, Audit, game analysis, Customizer
+3. `storage.js` — profiles, Android bridge (`saveFileWithCallback`), dirty flush, study-day helpers, `bumpNewToday`, state/prefs (`S.subtreeFilter`, `S.focusGids`, `S.gmFilter`, in-memory `S.newRot`), local-only compact `GAME_CACHE` (`pKey('gameCache')`, 150-game cap, excluded from `encodeSave()`), backup/restore
+4. `srs.js` — 3-layer FSRS-5 memory engine, migrations, `gradeAnki`, `overrideLastGrade`, `POS_M` (with move-key `mv` verification), `DAILY_STAT.snap` v6, `evaluateDrillGrade`, `classifyErrorZone`, `isLiveSkipBlocked`, soft-coupled `reviewPriority`
+5. `repertoire_mgr.js` — compile/conflict checks, filters (`passSubtree`), AI Sync/Packs, Audit, `parsePgnToCompactGames` / `analyzeGames` / `recomputeGameScan` (4-way taxonomy, Transposition Recovery, Blitz/Rapid Clock Hesitation, Mix Blind Spots, speed/rated filters), Customizer (`★` Focus toggle)
 6. `engine.js` — Sandbox, Spar, offline Stockfish inline/worker, `exploreGap`, `sbSaveLine`
-7. `drill.js` — Blitz, Spot Drill, `pickLine` tiered priority draw, `startLine`/`step`/`play`/`finish`, `POS_M`-credited `Smart` denominator, drag/tap input
-8. `ui.js` — rendering, arrows/book, search, daily bar, active mix chips, Breadcrumb Tree (`⚡ Drill Subtree`), Stats/Settings/Timer panels, Core-only PGN export, profile switcher, event wiring, boot
+7. `drill.js` — Blitz, Spot Drill (including `'live'` / `'live+hes'`), `pickLine` tiered priority draw, Feature 3 `pickNewLine` (`gid`-partitioned 50/50 W/B + 2:1 `★` Focus + blended Unseen Book Hit / trunk-first / short tie-break), `startLine` (with live skip suppression)/`step`/`play`/`finish`, `POS_M`-credited `Smart` denominator, drag/tap input
+8. `ui.js` — rendering, arrows/book, search, daily bar, active mix chips (with `★` Focus badge), Breadcrumb Tree (`⚡ Drill Subtree`), `📥 From Games` drawer (incremental Lichess sync, speed/rated filters, 7-section report, `⚔️ Spar from leaf`, Live Mistakes Spot Drill), Stats/Settings/Timer panels, Core-only PGN export, profile switcher, event wiring, boot
 
 ## 3. Intentional SRS, Profile & UI Invariants
-- **Profiles:** `nara` (~1200, Scotch + Sicilian Dragon + active mix) and `yatta` (~300, Italian + Dragon + Scandi/French/Alapin). Each runs independently; both presets must stay conflict-free (`0` Core conflicts).
+- **Profiles:** `nara` (~1200, Scotch + Sicilian Dragon + active mix, default `S.focusGids: ['sc','dr']`) and `yatta` (~300, Italian + Dragon + Scandi/French/Alapin, default `S.focusGids: []`). Each runs independently; both presets must stay conflict-free (`0` Core conflicts).
 - **Board overlays (`p.a`):** Valid formats are `g:a1-a2` (green break arrow), `b:a1-a2` (blue route arrow), `r:a1-a2` (red threat/tactic arrow), and `r:d5` (single-square red target circle).
 - **Layer 1 — Authoritative FSRS-5 (`ST[id]`):**
   - Single `10m` learning/relearning lock-in step (no `5m`).
@@ -44,8 +44,19 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
   - One-time `POS_M._m33ScReconciled` clears legacy keyless `.mv` entries at the 6 positions where Scotch unified theory replaced v32 moves.
 - **Layer 3 — Weak-Spot Tracking (`POS_ERR[pk]`):**
   - Exponential recency decay, `3/3` clean streak marks a spot `✓ Fixed`, feeds `Spot Drill`, and contributes a bounded weak-spot boost (`<= 1.2`) to `reviewPriority()`.
+- **Feature 3 — New-Line Queue Pacing & Opening Interleaving (`pickNewLine`):**
+  - Partitions `newPool` by `gid`. On mixed tabs (`Due Now` / `Mix all`), enforces 50/50 White/Black alternation via `S.newRot.lastSide`, 2:1 `★` Focus (`S.focusGids`, toggled in Core & Sidelines `#repModal` and badged on Mix chips) vs non-focused per color via `S.newRot.focusStreak`, and least-recently-seen `gid` rotation via `S.newRot.recentNewGids` (restarts & manual selections do not skew rotation).
+  - Within each `gid`, ranks lines by blended **Urgent Unseen Book Hit** (`count >= 2` or `winRate <= 50%` or `dev <= 14`, ordered by `score`) first, then **trunk-first** (earlier `firstUnmasteredPly`, then higher shared `hubFanout`), then non-urgent 1-off unseen hit, then **short tie-break** (`moves.length`).
+- **Lichess `GAME_SCAN` Cache, 4-Way Taxonomy & Soft SRS Coupling:**
+  - Compact local-only `GAME_CACHE` (`pKey('gameCache')`, capped at 150 games, deduplicated by game ID, incremental `&since=newestTs+1` Lichess fetch with `clocks=true`, offline boot hydration + offline `recomputeGameScan()` on `rebuildRepertoire()`, strictly **excluded** from `encodeSave()` / `applySavePayload()`).
+  - Client-side speed (`bullet`/`blitz`/`rapid`/`classical`) and `Rated` filtering without network calls.
+  - **4-way branch taxonomy:** `unseenHits` (all matching Core lines `isNew`, urgency + recency-weighted score), `lapses` (`>= 1` studied Core line, aliased by `errs`), `gaps` (True Opponent Sidelines anchored at in-book `hubPk: keys[dev]` and ranked by Pain Score), and `horizons` / `strugglingHorizons` (clean Core leaves with `<= 40%` over `2+` games, offering `⚔️ Spar from leaf`).
+  - **Transposition Recovery (`transpositions`):** Opponent departures that rejoin Core within 6 plies (`dev+1..dev+6`) are separated from True Opponent Sidelines into a dedicated `🔀 Move-Order Transpositions` sub-section.
+  - **Speed-aware Clock Hesitation (`hesitations`):** Flags in-book user moves (`k <= 12` or `isAutoPos`) on **Blitz** (`>= max(12%, 12s)`) and **Rapid** (`>= max(15%, 45s)`) only; **Classical** (`>= 30m` / `classical`) and **Bullet** are never flagged.
+  - **Mix Blind Spots (`blindSpots`):** When active Core exits early (`walk.dev < 4`) but `ALL_POS_INDEX` matches an inactive group or `Alt` line deeper (`allDev >= max(4, walk.dev + 2)`), surfaces one-tap `➕ Enable in Mix` / `⭐ Promote to Core` (conflict-checked).
+  - **Soft SRS coupling only (`GAME_SCAN` NEVER mutates `ST` intervals or `POS_M`):** `reviewPriority()` adds bounded soft boosts for `lapses` (`<= +4.0`) and non-skipped `hubGapPks` (`<= +1.8`, `+0.4` same-`gid` fallback) while keeping overdue relearning (`>= 115`) and learning (`>= 100`) tiers strictly above routine reviews; Smart auto-skip (and Subtree Smart jump) pauses at `isLiveSkipBlocked(pk)` (`lapsePks`, plus `hesPks` when `pauseSkipOnHes` is ON); `toggleSpotDrill(true, 'live'|'live+hes')` drills live mistakes directly.
 - **Navigation & UI invariants:**
-  - `⚡ Drill Subtree` from `🌳 Tree` sets `S.subtreeFilter` (strictly scopes `tabLines`, `pickLine`, `retryScopeLines`, `practiceBase`, and `altLine` auto-switching; bypasses `Due Now` daily snap cap; starts near the subtree move in `Smart` mode; exits via `✕ All`, tab switch, profile switch, active-mix change, `Tree` clear button, or Android Back).
+  - `⚡ Drill Subtree` from `🌳 Tree` or `📥 From Games` sets `S.subtreeFilter` (strictly scopes `tabLines`, `pickLine`, `retryScopeLines`, `practiceBase`, and `altLine` auto-switching; bypasses `Due Now` daily snap cap; starts near the subtree move in `Smart` mode; exits via `✕ All`, tab switch, profile switch, active-mix change, `Tree` clear button, or Android Back).
   - Core-only `.pgn` export (`#pgnCoreOnly`) skips `alt`, `trap`, and `off` lines for clean Lichess Studies / Deep Research exports.
   - Quiet `Too easy` / `Felt shaky` overrides, understated toasts, hesitation nudge default ON, no Dev Time-Travel UI, single `#sparBtn2`, `#hintBtn` disabled in Learn & when done, zero horizontal overflow at `360x800` and `390x844`.
   - Straight ASCII apostrophes only in the 7 code JS files; never use `var(--text)`.
@@ -63,8 +74,8 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
 2. **Design / SRS / Queue changes:** Audit actual code first, present findings or a plan, and wait for approval before modifying code.
 3. **Implementation:** Edit directly inside the repo with small, focused commits. Keep code/test scripts outside the repo (or clean up temp files).
 4. **Mandatory verification before claiming done:**
-   - `node tests/verify.js` — syntax (`node --check` all 8 JS files), `javac` on `MainActivity.java`, hygiene (no `.jks`, no `app.js`, no duplicate HTML IDs, no `var(--text)`, no curly apostrophes in code JS, Android persistence keys preserved), built-in repertoire integrity (`0` conflicts on `nara` & `yatta`), SRS/queue/grading/POS_M/Subtree/PGN unit tests, PGN tree round-trip, and 10-day / 250+ rep lifecycle simulation (`0` issues).
-   - `python3 tests/e2e_chrome.py` — headless Chrome Playwright at `360x800` and `390x844` (64 squares, `0` horizontal overflow, panels, single Spar button, disabled Hint states, tap-through drill to Finish Card, Subtree Drill open/banner/exit, optional backup reload via `OPENING_REPS_BACKUP`, Spot Drill, PGN export, profile switch, Blitz, `0` `pageerror`, `0` HTTP `>=400`, `0` `console.error`).
+   - `node tests/verify.js` — syntax (`node --check` all 8 JS files), `javac` on `MainActivity.java`, hygiene (no `.jks`, no `app.js`, no duplicate HTML IDs, no `var(--text)`, no curly apostrophes in code JS, Android persistence keys preserved), built-in repertoire integrity (`0` conflicts on `nara` & `yatta`), SRS/queue/grading/POS_M/Subtree/PGN unit tests, Feature 3 `newPool` pacing + `GAME_CACHE` + 4-way `GAME_SCAN` taxonomy + Transposition Recovery + Blitz/Rapid Clock Hesitation + Blind Spots + soft SRS coupling + Live Spot Drill unit tests, PGN tree round-trip, and 10-day / 250+ rep lifecycle simulation (`0` issues).
+   - `python3 tests/e2e_chrome.py` — headless Chrome Playwright at `360x800` and `390x844` (64 squares, `0` horizontal overflow, panels, single Spar button, disabled Hint states, tap-through drill to Finish Card, Subtree Drill open/banner/exit, `★` Focus toggle in `#repModal` + Mix chip badge, `📥 From Games` drawer filters + all 7 scan sections + Live Mistakes Spot Drill + Clear cache with `0` overflow, optional backup reload via `OPENING_REPS_BACKUP`, Spot Drill, PGN export, profile switch, Blitz, `0` `pageerror`, `0` HTTP `>=400`, `0` `console.error`).
 5. **Cutting a release zip (OPT-IN ONLY):**
    - Only when explicitly asked to release `vN`:
      1. Bump version in `AndroidManifest.xml`, `assets/www/index.html`, module headers (`storage.js`, `srs.js`, `repertoire_mgr.js`, `engine.js`, `drill.js`, `ui.js`), export strings (`repertoire_mgr.js`), and `savePrefs()` (`vN:1`).
@@ -73,8 +84,9 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
 
 ## 6. Pending Backlog (Work On When Asked)
 - **Scotch (`sc`) status:** Unified 211-branch Lichess repertoire baked directly into `assets/www/repertoire.js` (`209` Core + `2` Traps, `0` conflicts, `0` Black-ending stubs, `11...Kf8` unified on `12.Be3`).
-- **Dragon (`dr`) overhaul:** Awaiting user's newly researched Dragon lines/PGN to bake into `assets/www/repertoire.js` (including `9.Bc4` Topalov `11...Nxd4 12.Bxd4 b5!`).
-- **Feature 3 — New-Line Queue Pacing & Opening Interleaving:** Pending design alignment before editing `newPool` selection in `drill.js` (interleaving across active openings via `recentGids`, breadth-first trunk-first pacing, `GAME_SCAN` gap priority, and optional cap/focus controls).
+- **Feature 3 & Lichess `GAME_SCAN` status:** Shipped — color-balanced `gid`-partitioned `newPool` with 2:1 `★` Focus and blended Unseen Book Hit / trunk-first / short tie-break, plus compact 150-game `GAME_CACHE`, 4-way taxonomy, Transposition Recovery, Blitz/Rapid Clock Hesitation, Mix Blind Spots, and soft SRS coupling.
+- **Dragon (`dr`) overhaul (next up):** Awaiting user's newly researched Dragon lines/PGN to bake into `assets/www/repertoire.js` (including `9.Bc4` Topalov `11...Nxd4 12.Bxd4 b5!`).
 - **Test & release tooling polish:**
   - Anonymized backup migration fixtures (`v24`/`v29`/`v32`) in `tests/`.
   - Optional single version-bump helper script so releases don't edit 8 files by hand.
+

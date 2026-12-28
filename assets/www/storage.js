@@ -212,9 +212,12 @@ let PATCHES={added:[], updated:{}, removed:[], groups:[]};
 let POS_ERR={}, POS_M={};
 let DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
 let GAME_SCAN=null, GAP_SKIP=new Set();
+let GAME_CACHE={user:'', games:[], newestTs:0};
 let PROFILE_TIERS={};
 let REVLOG=[];
 const ANKI_DEFAULTS={learnSteps:[10], relearnSteps:[10], gradIvl:1, easyIvl:4, lapseMult:0.5, maxIvl:180, leechAt:8, fsrsRet:0.90, hesitationNudge:true};
+const GM_FILTER_DEFAULTS={speeds:['blitz','rapid','classical'], ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false};
+const VALID_GM_SPEEDS=['bullet','blitz','rapid','classical'];
 function allGroups(){ return DATA.concat(PATCHES.groups||[]); }
 let DISK_MODE=false, diskTimer=null;
 
@@ -304,11 +307,15 @@ function reconcilePatchesAgainstData(){
 function loadPrefsForProfile(){
   const prof = currentProfile();
   const defActive = (prof && PROFILE_PRESETS[prof.preset || prof.id]) ? PROFILE_PRESETS[prof.preset || prof.id].slice() : PROFILE_PRESETS.nara.slice();
+  const isNaraProf = !!(prof && (prof.id === 'nara' || prof.preset === 'nara'));
   S.filt = 'core'; S.showArrows = true; S.recallMode = false; S.muted = false;
   S.startMode = 'smart'; S.theme = 0; S.hideName = true; S.autoNext = true;
   S.showPlans = false; S.budgetMin = 25; S.maxRevDay = 0; S.showAllTabs = false; S.sparDiff = 'club'; S.advTools = (PROFILE_ID === 'nara'); S.pgnFmt = 'tree';
   S.anki = Object.assign({}, ANKI_DEFAULTS);
   S.activeGids = defActive;
+  S.focusGids = isNaraProf ? ['sc','dr'] : [];
+  S.gmFilter = { speeds: GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly: false, pauseSkipOnHes: false, spotIncludeHes: false };
+  S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
   let v20Migrated = false;
   let pr = {};
   try{
@@ -339,8 +346,18 @@ function loadPrefsForProfile(){
     if([0,15,20,25,35,50].includes(+pr.maxRevDay)) S.maxRevDay = +pr.maxRevDay;
     if(pr.pgnFmt === 'tree' || pr.pgnFmt === 'flat') S.pgnFmt = pr.pgnFmt;
     if(Array.isArray(pr.activeGids) && pr.activeGids.length) S.activeGids = pr.activeGids.slice();
+    if(Array.isArray(pr.focusGids)) S.focusGids = [...new Set(pr.focusGids.filter(x => typeof x === 'string' && x))];
+    if(pr.gmFilter && typeof pr.gmFilter==='object'){
+      if(Array.isArray(pr.gmFilter.speeds)){
+        const sp = [...new Set(pr.gmFilter.speeds.filter(x => VALID_GM_SPEEDS.includes(x)))];
+        if(sp.length) S.gmFilter.speeds = sp;
+      }
+      if(typeof pr.gmFilter.ratedOnly==='boolean') S.gmFilter.ratedOnly = pr.gmFilter.ratedOnly;
+      if(typeof pr.gmFilter.pauseSkipOnHes==='boolean') S.gmFilter.pauseSkipOnHes = pr.gmFilter.pauseSkipOnHes;
+      if(typeof pr.gmFilter.spotIncludeHes==='boolean') S.gmFilter.spotIncludeHes = pr.gmFilter.spotIncludeHes;
+    }
   }catch(e){}
-  if(prof && (prof.id === 'nara' || prof.preset === 'nara') && !pr.v20){
+  if(isNaraProf && !pr.v20){
     if(S.activeGids.includes('ck') && !S.activeGids.includes('dr')){
       S.activeGids = S.activeGids.map(g => g === 'ck' ? 'dr' : g);
       v20Migrated = true;
@@ -356,6 +373,7 @@ function loadStorage(){
   POS_ERR={}; POS_M={}; ST={};
   DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
   GAP_SKIP=new Set();
+  GAME_CACHE={user:'', games:[], newestTs:0};
   PROFILE_TIERS={};
   REVLOG=[];
   try{ NOTES=JSON.parse(localStorage.getItem(pKey('notes'))||'{}')||{}; }catch(e){}
@@ -368,6 +386,15 @@ function loadStorage(){
   if(DAILY_STAT.snap && DAILY_STAT.snap.v !== 6) DAILY_STAT.snap = null;
   if(S._clearSnapOnLoad){ DAILY_STAT.snap = null; saveDailyStat(); S._clearSnapOnLoad = false; }
   try{ const gs=JSON.parse(localStorage.getItem(pKey('gapSkip'))||'[]'); if(Array.isArray(gs)) GAP_SKIP=new Set(gs); }catch(e){}
+  try{
+    const gc=JSON.parse(localStorage.getItem(pKey('gameCache'))||'null');
+    if(gc && typeof gc==='object'){
+      const games=Array.isArray(gc.games) ? gc.games.filter(g=>g && typeof g==='object' && g.id && Array.isArray(g.sans)).slice(0,150) : [];
+      let maxTs=0;
+      games.forEach(g=>{ if((+g.ts||0) > maxTs) maxTs = +g.ts; });
+      GAME_CACHE={user:typeof gc.user==='string'?gc.user.trim():'', games, newestTs:maxTs};
+    }
+  }catch(e){ GAME_CACHE={user:'', games:[], newestTs:0}; }
   try{ const pt=JSON.parse(localStorage.getItem(pKey('tiers'))||'{}'); if(pt&&typeof pt==='object') PROFILE_TIERS=pt; }catch(e){}
   try{ const rl=JSON.parse(localStorage.getItem(pKey('revlog'))||'[]'); if(Array.isArray(rl)) REVLOG=rl.slice(-2000); }catch(e){ REVLOG=[]; }
   try{
@@ -505,9 +532,10 @@ function flushDirtyStorageNow(){
     posErr:  () => [pKey('posErr'), JSON.stringify(POS_ERR)],
     posM:    () => [pKey('posM'), JSON.stringify(POS_M)],
     daily:   () => [pKey('daily'), JSON.stringify(DAILY_STAT)],
-    gapSkip: () => [pKey('gapSkip'), JSON.stringify([...GAP_SKIP])],
-    tiers:   () => [pKey('tiers'), JSON.stringify(PROFILE_TIERS)],
-    revlog:  () => {
+    gapSkip:   () => [pKey('gapSkip'), JSON.stringify([...GAP_SKIP])],
+    gameCache: () => [pKey('gameCache'), JSON.stringify(GAME_CACHE)],
+    tiers:     () => [pKey('tiers'), JSON.stringify(PROFILE_TIERS)],
+    revlog:    () => {
       if(REVLOG.length > 2000) REVLOG = REVLOG.slice(-2000);
       return [pKey('revlog'), JSON.stringify(REVLOG)];
     }
@@ -555,6 +583,42 @@ function savePosErr(){ markStoreDirty('posErr'); }
 function savePosM(){ markStoreDirty('posM'); }
 function saveDailyStat(){ markStoreDirty('daily'); }
 function saveGapSkip(){ markStoreDirty('gapSkip'); }
+function saveGameCache(){ markStoreDirty('gameCache'); }
+function clearGameCache(){
+  GAME_CACHE = { user: '', games: [], newestTs: 0 };
+  GAME_SCAN = null;
+  saveGameCache();
+}
+function mergeGamesIntoCache(newGames, user){
+  const cleanUser = String(user || '').trim();
+  const prevUser = (GAME_CACHE && typeof GAME_CACHE.user === 'string') ? GAME_CACHE.user.trim() : '';
+  const userChanged = !!(cleanUser && prevUser && cleanUser.toLowerCase() !== prevUser.toLowerCase());
+  const baseGames = (!userChanged && GAME_CACHE && Array.isArray(GAME_CACHE.games)) ? GAME_CACHE.games : [];
+  const prevIds = new Set();
+  const byId = new Map();
+  baseGames.forEach(g => {
+    if(g && typeof g === 'object' && g.id && Array.isArray(g.sans)){
+      prevIds.add(g.id);
+      byId.set(g.id, g);
+    }
+  });
+  const incoming = Array.isArray(newGames) ? newGames : [];
+  incoming.forEach(g => {
+    if(!g || typeof g !== 'object' || !g.id || !Array.isArray(g.sans)) return;
+    const ex = byId.get(g.id);
+    if(!ex || (!ex.clk && g.clk)) byId.set(g.id, g);
+  });
+  const merged = [...byId.values()].sort((a, b) => ((+b.ts || 0) - (+a.ts || 0)) || String(b.id).localeCompare(String(a.id)));
+  const capped = merged.slice(0, 150);
+  let newestTs = 0, added = 0;
+  capped.forEach(g => {
+    if((+g.ts || 0) > newestTs) newestTs = +g.ts;
+    if(!prevIds.has(g.id)) added++;
+  });
+  GAME_CACHE = { user: cleanUser, games: capped, newestTs };
+  saveGameCache();
+  return { added, total: capped.length };
+}
 function saveProfileTiers(){ markStoreDirty('tiers'); }
 function saveRevlog(){ markStoreDirty('revlog'); }
 function pushRevlog(entry){
@@ -656,7 +720,10 @@ let S={
   treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, subtreeFilter:null,
   planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
-  activeGids:PROFILE_PRESETS.nara.slice(), theme:0,
+  activeGids:PROFILE_PRESETS.nara.slice(), focusGids:['sc','dr'],
+  gmFilter:{speeds:GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false},
+  newRot:{lastSide:'', focusStreak:{w:0, b:0}, recentNewGids:[], lastLineId:''},
+  theme:0,
   retryQ:[], runsSinceRetry:0, recentGids:[],
   sandbox:false, sbSpar:false, sbBasePos:null, sbBasePly:0, sbHist:[], sbPly:0, sbSelSq:-1, sbEngineOn:true, flipped:false, altBranch:null,
   blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false}
@@ -667,6 +734,7 @@ function savePrefs(){
   try{localStorage.setItem(pKey('prefs'),JSON.stringify({
     filt:S.filt, showArrows:S.showArrows, recallMode:S.recallMode, muted:S.muted,
     startMode:S.startMode, hideName:S.hideName, autoNext:S.autoNext, activeGids:S.activeGids,
+    focusGids:S.focusGids, gmFilter:S.gmFilter,
     theme:S.theme, budgetMin:S.budgetMin, maxRevDay:S.maxRevDay, showPlans:S.showPlans, showAllTabs:S.showAllTabs,
     sparDiff:S.sparDiff, advTools:S.advTools, pgnFmt:S.pgnFmt, anki:S.anki, v19:1, v20:1, v21:1, v22:1, v23:1, v24:1, v25:1, v26:1, v27:1, v28:1, v29:1, v30:1, v31:1, v32:1
   }));}catch(e){}

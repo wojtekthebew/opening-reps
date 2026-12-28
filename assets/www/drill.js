@@ -374,6 +374,31 @@ function weakScore(l){
 }
 function buildSpotQueue(scopeOpt){
   const now = Date.now(), seen = new Set(), items = [];
+  if(scopeOpt === 'live' || scopeOpt === 'live+hes'){
+    if(GAME_SCAN && GAME_SCAN.lapses && GAME_SCAN.lapses.size){
+      GAME_SCAN.lapses.forEach(e=>{
+        if(!e || !e.line || !e.line.moves || typeof e.k !== 'number' || e.k < 0 || e.k >= e.line.moves.length) return;
+        const pk = e.pk || (e.line.keys && e.line.keys[e.k]) || '';
+        const dk = pk || (e.line.id + ':' + e.k);
+        if(seen.has(dk)) return;
+        seen.add(dk);
+        items.push({ line: e.line, ply: e.k, key: pk, weight: 10 + (e.count || 1) * 2, live: true });
+      });
+    }
+    const incHes = (scopeOpt === 'live+hes') || (scopeOpt === 'live' && S.gmFilter && S.gmFilter.spotIncludeHes);
+    if(incHes && GAME_SCAN && GAME_SCAN.hesitations && GAME_SCAN.hesitations.size){
+      GAME_SCAN.hesitations.forEach(h=>{
+        if(!h || !h.line || !h.line.moves || typeof h.k !== 'number' || h.k < 0 || h.k >= h.line.moves.length) return;
+        const pk = h.pk || (h.line.keys && h.line.keys[h.k]) || '';
+        const dk = pk || (h.line.id + ':' + h.k);
+        if(seen.has(dk)) return;
+        seen.add(dk);
+        items.push({ line: h.line, ply: h.k, key: pk, weight: 5 + (h.count || 1), live: true, hes: true });
+      });
+    }
+    items.sort((a,b)=>b.weight - a.weight);
+    return { items: items.slice(0, 10), totalAvail: items.length, scopeLabel: 'Live Mistakes' };
+  }
   const tb = TABS[S.tab];
   const useAll = (scopeOpt === 'all') || (!scopeOpt && (!tb || tb.isDueTab || S.tab === TABS.length - 1));
   const rawPool = useAll ? ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off') : (tb ? tb.lines.filter(l=>tierOf(l)!=='off') : ALL.filter(isActiveLine));
@@ -406,7 +431,11 @@ function toggleSpotDrill(forceOn, scopeOpt){
   }
   const res = buildSpotQueue(scopeOpt);
   if(!res.items.length){
-    setMsg('🎉 No unresolved wrong moves'+(res.scopeLabel==='All'?'':(' in '+res.scopeLabel))+'!','ok');
+    if(scopeOpt === 'live' || scopeOpt === 'live+hes'){
+      setMsg('🎉 No live-game mistakes to spot drill!','ok');
+    } else {
+      setMsg('🎉 No unresolved wrong moves'+(res.scopeLabel==='All'?'':(' in '+res.scopeLabel))+'!','ok');
+    }
     render(); return;
   }
   exitSandbox(true); cancelBlitzRun();
@@ -451,6 +480,186 @@ function learningWorkingSet(lines, now, limit){
   });
   const wsIds = new Set(ranked.slice(0, lim).map(l=>l.id));
   return { wsIds, totalDueLearn: dueLearn.length, wsDueLearn: ranked.slice(0, lim) };
+}
+function newLinePlyFanout(l, ply){
+  if(!l || !l.keys || ply < 0 || ply >= l.keys.length) return 1;
+  const pk = l.keys[ply];
+  if(!pk) return 1;
+  if(typeof POS_LINES !== 'undefined' && POS_LINES && POS_LINES[pk]){
+    return POS_LINES[pk].size || 1;
+  }
+  const active = typeof isActiveLine === 'function' ? isActiveLine(l) : true;
+  const idxRoot = active
+    ? (typeof ACTIVE_POS_INDEX !== 'undefined' ? ACTIVE_POS_INDEX : null)
+    : (typeof ALL_POS_INDEX !== 'undefined' ? ALL_POS_INDEX : null);
+  const idx = idxRoot && idxRoot[l.side];
+  if(!idx) return (typeof hubFanout === 'function' ? Math.max(1, hubFanout(l, ply)) : 1);
+  const arr = idx.get(pk);
+  if(!arr) return 1;
+  const ids = new Set();
+  const isCore = typeof tierOf === 'function' ? tierOf(l) === 'core' : true;
+  for(let i = 0; i < arr.length; i++){
+    const lines = arr[i].lines || [];
+    for(let j = 0; j < lines.length; j++){
+      const xl = lines[j].l;
+      if(!xl) continue;
+      if(active){
+        if(isActiveLine(xl) && (!isCore || tierOf(xl) === 'core')) ids.add(xl.id);
+      } else {
+        if(xl.gid === l.gid && (!isCore || tierOf(xl) === 'core')) ids.add(xl.id);
+      }
+    }
+  }
+  return Math.max(1, ids.size);
+}
+function scoreNewLineInGid(l, now){
+  const t = now || Date.now();
+  const hit = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.unseenByLineId)
+    ? (GAME_SCAN.unseenByLineId.get(l.id) || null)
+    : null;
+  const wt = l.side === 'w' ? 0 : 1;
+  const len = (l.moves && l.moves.length) || 0;
+  let firstUnmasteredPly = len;
+  if(l.keys && l.moves){
+    for(let k = wt; k < len; k += 2){
+      if(!isAutoPos(l.keys[k], t, l.moves[k])){
+        firstUnmasteredPly = k;
+        break;
+      }
+    }
+  }
+  let fanSum = 0;
+  const startK = firstUnmasteredPly < len ? firstUnmasteredPly : wt;
+  let steps = 0;
+  for(let k = startK; k < len && steps < 4; k += 2, steps++){
+    fanSum += Math.max(0, newLinePlyFanout(l, k) - 1);
+  }
+  return {
+    hit,
+    urgent: !!(hit && hit.urgent),
+    hitScore: hit ? (+hit.score || 0) : 0,
+    firstUnmasteredPly,
+    hubFanout: fanSum,
+    len
+  };
+}
+function compareNewLines(a, b, now, scoreCache){
+  const sa = (scoreCache && scoreCache.get(a.id)) || scoreNewLineInGid(a, now);
+  const sb = (scoreCache && scoreCache.get(b.id)) || scoreNewLineInGid(b, now);
+  if(sa.urgent !== sb.urgent) return sa.urgent ? -1 : 1;
+  if(sa.urgent && sb.urgent){
+    if(Math.abs(sb.hitScore - sa.hitScore) > 1e-6) return sb.hitScore - sa.hitScore;
+    if(sa.len !== sb.len) return sa.len - sb.len;
+    return String(a.id).localeCompare(String(b.id));
+  }
+  if(sa.firstUnmasteredPly !== sb.firstUnmasteredPly) return sa.firstUnmasteredPly - sb.firstUnmasteredPly;
+  if(sb.hubFanout !== sa.hubFanout) return sb.hubFanout - sa.hubFanout;
+  const ha = sa.hit ? 1 : 0, hb = sb.hit ? 1 : 0;
+  if(hb !== ha) return hb - ha;
+  if(sa.len !== sb.len) return sa.len - sb.len;
+  return String(a.id).localeCompare(String(b.id));
+}
+function ensureNewRot(){
+  if(!S.newRot || typeof S.newRot !== 'object'){
+    S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
+  }
+  if(!S.newRot.focusStreak || typeof S.newRot.focusStreak !== 'object'){
+    S.newRot.focusStreak = { w: 0, b: 0 };
+  }
+  if(!Array.isArray(S.newRot.recentNewGids)){
+    S.newRot.recentNewGids = [];
+  }
+  return S.newRot;
+}
+function noteNewLineRotation(line){
+  if(!line || !line.id) return;
+  const nr = ensureNewRot();
+  const side = line.side === 'b' ? 'b' : 'w';
+  const isFocused = Array.isArray(S.focusGids) && S.focusGids.includes(line.gid);
+  const cur = nr.focusStreak[side] || 0;
+  nr.lastLineId = line.id;
+  nr.lastSide = side;
+  nr.focusStreak[side] = isFocused ? Math.min(2, cur + 1) : 0;
+  if(line.gid){
+    nr.recentNewGids = [line.gid].concat(nr.recentNewGids.filter(g => g !== line.gid)).slice(0, 32);
+  }
+}
+function pickNewLine(newPool, isMixed, now){
+  if(!newPool || !newPool.length) return null;
+  const t = now || Date.now();
+  const scoreCache = new Map();
+  for(let i = 0; i < newPool.length; i++){
+    const l = newPool[i];
+    scoreCache.set(l.id, scoreNewLineInGid(l, t));
+  }
+  const byGid = new Map();
+  for(let i = 0; i < newPool.length; i++){
+    const l = newPool[i];
+    const gid = l.gid || '';
+    if(!byGid.has(gid)) byGid.set(gid, []);
+    byGid.get(gid).push(l);
+  }
+  byGid.forEach(arr => arr.sort((a, b) => compareNewLines(a, b, t, scoreCache)));
+  if(!isMixed || byGid.size <= 1){
+    const sorted = byGid.size === 1
+      ? [...byGid.values()][0]
+      : newPool.slice().sort((a, b) => compareNewLines(a, b, t, scoreCache));
+    return sorted[0] || null;
+  }
+  const nr = ensureNewRot();
+  const wGids = [], bGids = [];
+  byGid.forEach((arr, gid) => {
+    if(arr[0].side === 'w') wGids.push(gid);
+    else bGids.push(gid);
+  });
+  let color;
+  if(wGids.length && bGids.length){
+    color = (nr.lastSide === 'w') ? 'b' : 'w';
+  } else {
+    color = wGids.length ? 'w' : 'b';
+  }
+  const colorGids = color === 'w' ? wGids : bGids;
+  const focusSet = new Set(Array.isArray(S.focusGids) ? S.focusGids : []);
+  const focused = colorGids.filter(g => focusSet.has(g));
+  const other = colorGids.filter(g => !focusSet.has(g));
+  let poolGids;
+  if(focused.length && other.length){
+    const st = (nr.focusStreak && nr.focusStreak[color]) || 0;
+    poolGids = (st < 2) ? focused : other;
+  } else {
+    poolGids = focused.length ? focused : other;
+  }
+  const recNew = nr.recentNewGids || [];
+  const recAny = S.recentGids || [];
+  const orderMap = new Map();
+  const grps = typeof allGroups === 'function' ? allGroups() : (typeof DATA !== 'undefined' ? DATA : []);
+  for(let i = 0; i < grps.length; i++) orderMap.set(grps[i].id, i);
+  const rankedGids = poolGids.slice().sort((ga, gb) => {
+    const ra = recNew.indexOf(ga), rb = recNew.indexOf(gb);
+    if(ra !== rb){
+      if(ra === -1) return -1;
+      if(rb === -1) return 1;
+      return rb - ra;
+    }
+    const sa = recAny.indexOf(ga), sb = recAny.indexOf(gb);
+    if(sa !== sb){
+      if(sa === -1) return -1;
+      if(sb === -1) return 1;
+      return sb - sa;
+    }
+    const ua = scoreCache.get(byGid.get(ga)[0].id);
+    const ub = scoreCache.get(byGid.get(gb)[0].id);
+    if(ua.urgent !== ub.urgent) return ua.urgent ? -1 : 1;
+    if(ua.urgent && ub.urgent && Math.abs(ub.hitScore - ua.hitScore) > 1e-6){
+      return ub.hitScore - ua.hitScore;
+    }
+    const oa = orderMap.has(ga) ? orderMap.get(ga) : 9999;
+    const ob = orderMap.has(gb) ? orderMap.get(gb) : 9999;
+    if(oa !== ob) return oa - ob;
+    return String(ga).localeCompare(String(gb));
+  });
+  const chosenGid = rankedGids[0];
+  return (byGid.get(chosenGid) && byGid.get(chosenGid)[0]) || null;
 }
 function pickLine(nowOpt){
   if(S.mode==='blitz') return pickBlitzLine();
@@ -545,7 +754,8 @@ function pickLine(nowOpt){
   const newCap = snap ? Math.min(localEffCap, snap.newAllow) : localEffCap;
   const budgetOk = !isDueTab || !overBudget();
   if(newPool.length>0 && getNewToday()<newCap && budgetOk){
-    return newPool[Math.floor(Math.random()*Math.min(6,newPool.length))];
+    const isMixed = !!(TABS[S.tab] && (TABS[S.tab].isDueTab || S.tab === TABS.length - 1));
+    return pickNewLine(newPool, isMixed, now);
   }
   const rHitLate = popRetry(1);
   if(rHitLate) return rHitLate;
@@ -641,6 +851,9 @@ function startLine(fresh){
   } else if(S.mode==='drill'){
     if(isNew(L)) S.intro=true;
     else if(r.extFromPly > 0 && r.extFromPly < L.moves.length) S.extIntro=true;
+    if(S.intro && S.sel === 'random' && L && L.id !== (S.newRot && S.newRot.lastLineId)){
+      noteNewLineRotation(L);
+    }
     if(S.forceFullOnce){
       jumpPly=0; S.startReason='';
     } else if(S.extIntro){
@@ -650,8 +863,9 @@ function startLine(fresh){
       if(S.startMode==='full'){
         jumpPly=0; S.startReason='';
       } else {
+        const nowSkip = Date.now();
         let k=want;
-        while(k<lastUser && isAutoPos(L.keys[k], Date.now(), L.moves[k])) k+=2;
+        while(k<lastUser && isAutoPos(L.keys[k], nowSkip, L.moves[k]) && !(typeof isLiveSkipBlocked === 'function' && isLiveSkipBlocked(L.keys[k]))) k+=2;
         if(k>want){
           jumpPly=k-1;
           S.startReason='🆕 New from move '+(Math.floor(k/2)+1);
@@ -678,21 +892,49 @@ function startLine(fresh){
         // 10m lock-in / relearn pass: always test moves 1 through the end so early moves are truly locked in
         jumpPly=0; S.startReason='';
       } else {
-        if(Math.random()<0.15){ S.spot=true; jumpPly=0; }
+        const nowSkip = Date.now();
+        let hasLiveAuto = false;
+        if(typeof isLiveSkipBlocked === 'function' && L.keys){
+          for(let p=want; p<lastUser; p+=2){
+            if(isAutoPos(L.keys[p], nowSkip, L.moves[p]) && isLiveSkipBlocked(L.keys[p])){ hasLiveAuto = true; break; }
+          }
+        }
+        if(!hasLiveAuto && Math.random()<0.15){ S.spot=true; jumpPly=0; }
         else {
           let k=want;
-          while(k<lastUser && isAutoPos(L.keys[k], Date.now(), L.moves[k])) k+=2;
-          if(k>want){
+          while(k<lastUser && isAutoPos(L.keys[k], nowSkip, L.moves[k]) && !(typeof isLiveSkipBlocked === 'function' && isLiveSkipBlocked(L.keys[k]))) k+=2;
+          const liveStopped = k<lastUser && isAutoPos(L.keys[k], nowSkip, L.moves[k]) && (typeof isLiveSkipBlocked === 'function' && isLiveSkipBlocked(L.keys[k]));
+          if(liveStopped){
+            jumpPly = k>want ? k-1 : 0;
+            S.startReason = (k>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(k/2)+1) + ')';
+          } else if(k>want){
             jumpPly=k-1;
             S.startReason='⏩ Skipped known moves';
           }
         }
       }
       if(S.subtreeFilter && S.subtreeFilter.path && S.subtreeFilter.path.length > 1 && !S.forceFullOnce && !S.isFromRetry && r.state!=='learning' && r.state!=='relearning' && r.reps!==1){
-        const subPly = Math.max(0, S.subtreeFilter.path.length - 1);
+        let subPly = Math.max(0, S.subtreeFilter.path.length - 1);
+        let subBlockedPly = -1;
+        if(typeof isLiveSkipBlocked === 'function' && L.keys){
+          for(let p=want; p<subPly && p<L.keys.length; p+=2){
+            if(isLiveSkipBlocked(L.keys[p])){
+              subBlockedPly = p;
+              subPly = p>want ? p-1 : 0;
+              break;
+            }
+          }
+        }
         if(subPly > jumpPly){
           jumpPly = subPly;
-          S.startReason = 'From m' + (Math.floor(jumpPly/2)+1);
+          S.startReason = subBlockedPly >= 0
+            ? ((subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')')
+            : ('From m' + (Math.floor(jumpPly/2)+1));
+        } else if(subBlockedPly >= 0 && jumpPly > subPly){
+          jumpPly = subPly;
+          S.startReason = (subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')';
+        } else if(subBlockedPly >= 0 && !S.startReason){
+          S.startReason = (subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')';
         }
       }
     }
@@ -891,6 +1133,7 @@ function finish(){
       const st = posErrStatus(pe, Date.now());
       beep('ok'); haptic(18);
       if(st && st.tier==='fixed') setMsg('Spot fixed (3/3). Next…','ok');
+      else if(S.spotCur.live && !pe) setMsg('Live spot clean! Next…','ok');
       else setMsg('Clean · streak '+(pe?pe.streak:1)+'/3','ok');
     } else {
       S.spotQueue.splice(Math.min(3, S.spotQueue.length), 0, S.spotCur);

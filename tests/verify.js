@@ -1362,5 +1362,640 @@ test('Drill Subtree scopes tabLines/pickLine/retryScopeLines & Core-only PGN + c
   assert.strictEqual(res.parses, true);
 });
 
+console.log('\n=== 5. Feature 3 New-Line Pacing & Lichess GAME_SCAN Upgrade ===');
+
+test('Feature 3 newPool: 50/50 W/B balance, 2:1 Focus (sc/dr) vs non-focused LRS rotation, prefs & restart guard', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const defNaraFocus = S.focusGids.slice();
+    ST = {}; POS_M = {}; GAME_SCAN = null; S.tab = 0; S.sel = 'random';
+    S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
+    DAILY_STAT.snap = null; S.maxRevDay = 0;
+    const picks = [];
+    for (let i = 0; i < 12; i++) {
+      const pool = tabLines(0).filter(isNew);
+      const l = pickNewLine(pool, true, Date.now());
+      picks.push({ id: l.id, gid: l.gid, side: l.side, focused: S.focusGids.includes(l.gid) });
+      noteNewLineRotation(l);
+      ST[l.id] = { reps: 1, ivl: 1, due: Date.now() + DAY, state: 'review', seen: 1, S: 1, D: 5 };
+    }
+    const wPicks = picks.filter(p => p.side === 'w');
+    const bPicks = picks.filter(p => p.side === 'b');
+    const alternating = picks.every((p, i) => p.side === (i % 2 === 0 ? 'w' : 'b'));
+    const wFocusPattern = wPicks.map(p => p.focused); // [T, T, F, T, T, F]
+    const bFocusPattern = bPicks.map(p => p.focused); // [T, T, F, T, T, F]
+    const wOtherGids = wPicks.filter(p => !p.focused).map(p => p.gid);
+
+    // Restart of same line does NOT skew focusStreak or lastSide
+    const beforeRot = JSON.stringify(S.newRot);
+    const sameL = ALL.find(l => l.id === S.newRot.lastLineId);
+    S.sel = 'random'; S.mode = 'drill'; S.line = sameL;
+    delete ST[sameL.id];
+    startLine(false);
+    const rotAfterSameRestart = JSON.stringify(S.newRot);
+
+    // Explicit empty focusGids persists across savePrefs/loadPrefsForProfile
+    S.focusGids = [];
+    savePrefs();
+    loadPrefsForProfile();
+    const emptyFocusPersisted = Array.isArray(S.focusGids) && S.focusGids.length === 0;
+
+    // yatta profile defaults to empty focusGids
+    switchProfile('yatta');
+    const yattaFocus = S.focusGids.slice();
+    switchProfile('nara');
+
+    return {
+      defNaraFocus, alternating,
+      wCount: wPicks.length, bCount: bPicks.length,
+      wFocusPattern, bFocusPattern, wOtherGids,
+      restartNoSkew: beforeRot === rotAfterSameRestart,
+      emptyFocusPersisted, yattaFocus
+    };
+  })()`);
+  assert.deepStrictEqual(Array.from(res.defNaraFocus), ['sc', 'dr'], 'nara default focusGids must be [sc, dr]');
+  assert.strictEqual(res.alternating, true, '12 mixed draws must alternate W/B strictly');
+  assert.strictEqual(res.wCount, 6);
+  assert.strictEqual(res.bCount, 6);
+  assert.deepStrictEqual(Array.from(res.wFocusPattern), [true, true, false, true, true, false], 'White must follow 2:1 Focus:Other');
+  assert.deepStrictEqual(Array.from(res.bFocusPattern), [true, true, false, true, true, false], 'Black must follow 2:1 Focus:Other');
+  assert.notStrictEqual(res.wOtherGids[0], res.wOtherGids[1], 'Non-focused White gids must rotate LRS');
+  assert.strictEqual(res.restartNoSkew, true, 'Restarting same intro line must not double-count rotation');
+  assert.strictEqual(res.emptyFocusPersisted, true, 'Explicit empty focusGids [] must persist');
+  assert.deepStrictEqual(Array.from(res.yattaFocus), [], 'yatta default focusGids must be []');
+});
+
+test('Feature 3 newPool: blended Unseen Book Hit urgency vs trunk-first (firstUnmasteredPly + hubFanout) + short tie-break', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; GAME_SCAN = null;
+    const scLines = ALL.filter(l => l.gid === 'sc' && isQueueLine(l));
+    // 1. Trunk-first + short tie-break without GAME_SCAN
+    const baseSorted = scLines.slice().sort((a, b) => compareNewLines(a, b, now));
+    const topBase = baseSorted[0];
+    const topScore = scoreNewLineInGid(topBase, now);
+
+    // 2. Mastering early user plies on topBase pushes its firstUnmasteredPly deeper so an earlier-unmastered line wins
+    const otherLine = scLines.find(l => l.id !== topBase.id && l.keys[0] === topBase.keys[0] && l.moves[0].to === topBase.moves[0].to && l.keys[6] !== topBase.keys[6]);
+    // Mark ONLY topBase's unique user plies (0, 2, 4, 6) mastered with matching mv where otherLine differs at ply 6
+    [0, 2, 4].forEach(p => { POS_M[topBase.keys[p]] = { ok: 5, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(topBase.moves[p]) }; });
+    const sTop0 = scoreNewLineInGid(topBase, now);
+    // Also master ply 6 of topBase only -> topBase.firstUnmasteredPly becomes >= 8 while otherLine stays 6
+    POS_M[topBase.keys[6]] = { ok: 5, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(topBase.moves[6]) };
+    const sTopAfter = scoreNewLineInGid(topBase, now);
+    const sOtherAfter = scoreNewLineInGid(otherLine, now);
+    const earlierPlyWins = compareNewLines(otherLine, topBase, now) < 0;
+
+    // 3. Urgent Unseen Book Hit beats non-urgent lines (even shorter/earlier-ply ones), and higher score wins among urgents
+    POS_M = {};
+    const deepA = scLines.find(l => l.moves.length >= 19);
+    const deepB = scLines.find(l => l.moves.length >= 19 && l.id !== deepA.id);
+    const shortLine = scLines.find(l => l.moves.length <= 9);
+    GAME_SCAN = {
+      unseenByLineId: new Map([
+        [deepA.id, { count: 2, urgent: true, score: 2.1, lastTs: now, dev: 16, pk: deepA.keys[16] }],
+        [deepB.id, { count: 3, urgent: true, score: 3.4, lastTs: now, dev: 16, pk: deepB.keys[16] }]
+      ])
+    };
+    const urgentPick = pickNewLine([shortLine, deepA, deepB], false, now);
+
+    // 4. Non-urgent 1-off unseen hit does NOT jump ahead of higher-fanout trunk, only breaks ties
+    const narrowLine = scLines.find(l => scoreNewLineInGid(l, now).hubFanout < topScore.hubFanout);
+    GAME_SCAN = {
+      unseenByLineId: new Map([
+        [narrowLine.id, { count: 1, urgent: false, score: 0.2, lastTs: now, dev: 18, pk: narrowLine.keys[narrowLine.keys.length - 1] }]
+      ])
+    };
+    const nonUrgentBeatsTrunk = compareNewLines(narrowLine, topBase, now) < 0;
+
+    // 5. Same firstUnmasteredPly & same hubFanout -> non-urgent hit wins over non-hit; otherwise shorter wins
+    const scoreTie = new Map([
+      ['x_long',  { hit: null, urgent: false, hitScore: 0, firstUnmasteredPly: 6, hubFanout: 10, len: 18 }],
+      ['x_short', { hit: null, urgent: false, hitScore: 0, firstUnmasteredPly: 6, hubFanout: 10, len: 11 }],
+      ['x_hit',   { hit: { urgent: false }, urgent: false, hitScore: 0.2, firstUnmasteredPly: 6, hubFanout: 10, len: 18 }]
+    ]);
+    const shortWinsTie = compareNewLines({ id: 'x_short' }, { id: 'x_long' }, now, scoreTie) < 0;
+    const hitWinsTie = compareNewLines({ id: 'x_hit' }, { id: 'x_short' }, now, scoreTie) < 0;
+
+    return {
+      topBaseId: topBase.id, topBaseFan: topScore.hubFanout,
+      sTopAfterPly: sTopAfter.firstUnmasteredPly, sOtherAfterPly: sOtherAfter.firstUnmasteredPly,
+      earlierPlyWins,
+      urgentPickId: urgentPick.id, deepBId: deepB.id,
+      nonUrgentBeatsTrunk, shortWinsTie, hitWinsTie
+    };
+  })()`);
+  assert(res.topBaseFan > 0, 'top Scotch line must have positive shared hubFanout');
+  assert(res.sTopAfterPly > res.sOtherAfterPly, 'mastering ply 6 must push firstUnmasteredPly deeper');
+  assert.strictEqual(res.earlierPlyWins, true, 'earlier firstUnmasteredPly must beat deeper unmastered line');
+  assert.strictEqual(res.urgentPickId, res.deepBId, 'higher-score urgent Unseen Book Hit must win over shorter non-urgent and lower-score urgent');
+  assert.strictEqual(res.nonUrgentBeatsTrunk, false, 'non-urgent 1-off unseen hit must NOT jump ahead of broader trunk');
+  assert.strictEqual(res.shortWinsTie, true, 'shorter line must win tie-break at equal ply & fanout');
+  assert.strictEqual(res.hitWinsTie, true, 'non-urgent 1-off unseen hit must beat non-hit at equal ply & fanout');
+});
+
+test('Compact GAME_CACHE: parsePgnToCompactGames, 150-game cap, dedup by id, user switch, excluded from encodeSave(), offline rebuildRepertoire()', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const pgn = [
+      '[Event "Rated Blitz game"]',
+      '[Site "https://lichess.org/AbCd1234"]',
+      '[UTCDate "2026.12.26"]',
+      '[UTCTime "12:00:00"]',
+      '[White "NaraPlayer"]',
+      '[Black "OppOne"]',
+      '[Result "1-0"]',
+      '[BlackElo "1250"]',
+      '[TimeControl "300+0"]',
+      '',
+      '1. e4 { [%clk 0:05:00] } 1... e5 { [%clk 0:05:00] } 2. Nf3 { [%clk 0:04:55.5] } 2... Nc6 { [%clk 0:04:54] } 3. d4 { [%clk 0:04:50] } 1-0',
+      '',
+      '[Event "Rated Chess960 game"]',
+      '[Variant "Chess960"]',
+      '[Site "https://lichess.org/Skip960x"]',
+      '[White "NaraPlayer"]',
+      '[Black "OppTwo"]',
+      '[Result "1-0"]',
+      '[TimeControl "300+0"]',
+      '',
+      '1. e4 e5 1-0',
+      '',
+      '[Event "Casual Rapid game"]',
+      '[Site "https://lichess.org/Casual99"]',
+      '[UTCDate "2026.12.25"]',
+      '[UTCTime "08:30:00"]',
+      '[White "OppThree"]',
+      '[Black "NaraPlayer"]',
+      '[Result "0-1"]',
+      '[WhiteElo "1310"]',
+      '[TimeControl "600+5"]',
+      '',
+      '1. e4 c5 2. Nf3 d6 3. d4 cxd4 0-1'
+    ].join('\\n');
+
+    const parsed = parsePgnToCompactGames(pgn, 'naraplayer');
+    // Build 165 synthetic games with duplicate IDs to verify 150 cap + dedup + clk preference
+    const bulk = [];
+    const baseTs = Date.UTC(2026, 11, 1, 0, 0, 0);
+    for (let i = 0; i < 165; i++) {
+      bulk.push({
+        id: 'gm_' + i, ts: baseTs + i * 60000, side: 'w', speed: 'blitz', rated: true,
+        oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4', 'e5', 'Nf3', 'Nc6', 'd4', 'exd4', 'Nxd4', 'h5', 'Nc3', 'h4'], clk: null
+      });
+    }
+    const m1 = mergeGamesIntoCache(bulk, 'NaraPlayer');
+    // Re-merge existing gm_164 WITH clock data + 1 brand-new gm_200
+    const m2 = mergeGamesIntoCache([
+      { id: 'gm_164', ts: baseTs + 164 * 60000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4', 'e5', 'Nf3', 'Nc6', 'd4'], clk: [300, 300, 290, 290, 250] },
+      { id: 'gm_200', ts: baseTs + 200 * 60000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0, sans: ['e4', 'e5', 'Nf3', 'Nc6', 'd4', 'exd4', 'Nxd4', 'h5', 'Nc3', 'h4'], clk: null }
+    ], 'naraplayer');
+    const keptClkOnDup = !!(GAME_CACHE.games.find(g => g.id === 'gm_164') || {}).clk;
+    const newestId = GAME_CACHE.games[0] && GAME_CACHE.games[0].id;
+    const oldestId = GAME_CACHE.games[GAME_CACHE.games.length - 1] && GAME_CACHE.games[GAME_CACHE.games.length - 1].id;
+
+    // Flush to localStorage & reload via loadStorage()
+    flushDirtyStorageNow();
+    const lsRaw = localStorage.getItem(pKey('gameCache'));
+    GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    loadStorage();
+    const reloadedCount = GAME_CACHE.games.length;
+
+    // encodeSave() MUST exclude gameCache
+    const enc = encodeSave();
+    const decoded = JSON.parse(decodeURIComponent(escape(atob(enc.slice('REPS_V4:'.length)))));
+    const hasGameCacheInBackup = Object.prototype.hasOwnProperty.call(decoded, 'gameCache');
+
+    // rebuildRepertoire() auto-reindexes GAME_SCAN offline from GAME_CACHE
+    GAME_SCAN = null;
+    rebuildRepertoire();
+    const autoReindexed = !!(GAME_SCAN && GAME_SCAN.games === 150 && GAME_SCAN.gaps.size >= 1);
+
+    // Switching username replaces cache
+    const mSwitch = mergeGamesIntoCache([parsed[0]], 'OtherUser');
+    const afterSwitchTotal = GAME_CACHE.games.length;
+    const afterSwitchUser = GAME_CACHE.user;
+
+    clearGameCache();
+    const clearedOk = GAME_CACHE.games.length === 0 && GAME_SCAN === null;
+
+    return {
+      parsedCount: parsed.length,
+      p0: { id: parsed[0].id, side: parsed[0].side, speed: parsed[0].speed, rated: parsed[0].rated, oppElo: parsed[0].oppElo, score: parsed[0].score, clkLen: parsed[0].clk && parsed[0].clk.length, clk2: parsed[0].clk && parsed[0].clk[2] },
+      p1: { id: parsed[1].id, side: parsed[1].side, speed: parsed[1].speed, rated: parsed[1].rated, oppElo: parsed[1].oppElo, score: parsed[1].score, clkNull: parsed[1].clk === null },
+      m1, m2, keptClkOnDup, newestId, oldestId,
+      lsSaved: !!lsRaw, reloadedCount, hasGameCacheInBackup, autoReindexed,
+      mSwitch, afterSwitchTotal, afterSwitchUser, clearedOk
+    };
+  })()`);
+  assert.strictEqual(res.parsedCount, 2, 'Chess960 game must be skipped, leaving 2 valid games');
+  assert.strictEqual(res.p0.id, 'AbCd1234');
+  assert.strictEqual(res.p0.side, 'w');
+  assert.strictEqual(res.p0.speed, 'blitz');
+  assert.strictEqual(res.p0.rated, true);
+  assert.strictEqual(res.p0.oppElo, 1250);
+  assert.strictEqual(res.p0.score, 1);
+  assert.strictEqual(res.p0.clkLen, 5);
+  assert.strictEqual(res.p0.clk2, 295.5);
+  assert.strictEqual(res.p1.side, 'b');
+  assert.strictEqual(res.p1.speed, 'rapid');
+  assert.strictEqual(res.p1.rated, false);
+  assert.strictEqual(res.p1.clkNull, true);
+  assert.strictEqual(res.m1.total, 150, 'cache must cap at 150 games');
+  assert.strictEqual(res.m1.added, 150);
+  assert.strictEqual(res.m2.total, 150);
+  assert.strictEqual(res.m2.added, 1, 'deduping gm_164 must count only 1 added game');
+  assert.strictEqual(res.keptClkOnDup, true, 'dedup must prefer entry with clk data');
+  assert.strictEqual(res.newestId, 'gm_200');
+  assert.strictEqual(res.oldestId, 'gm_16', 'oldest 16 games (gm_0..gm_15) must be evicted');
+  assert.strictEqual(res.lsSaved, true);
+  assert.strictEqual(res.reloadedCount, 150);
+  assert.strictEqual(res.hasGameCacheInBackup, false, 'encodeSave() MUST exclude gameCache');
+  assert.strictEqual(res.autoReindexed, true, 'rebuildRepertoire() must offline-reindex GAME_SCAN from GAME_CACHE');
+  assert.strictEqual(res.afterSwitchTotal, 1, 'switching username must replace old user cache');
+  assert.strictEqual(res.afterSwitchUser, 'OtherUser');
+  assert.strictEqual(res.clearedOk, true);
+});
+
+test('GAME_SCAN 4-way taxonomy: unseenHits (urgency + score), lapses (+errs), gaps (hubPk + Pain), horizons + strugglingHorizons', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; GAP_SKIP = new Set();
+    // Mark sc_potter_bb4 studied so ply 8 (5.Nb3) or ply 12 (7.Bb5) becomes a Live Recall Lapse!
+    // Line: sc_potter_bb4 = 1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb4+ 6.c3 Be7 7.Bb5
+    // Mark ONLY sc_potter_bb4 studied; leave sc_potter_qf6_oo (1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 Qf6 7.Qe2 Nge7 8.Be3 O-O 9.O-O-O d6 10.f3) NEW!
+    ST['sc_potter_bb4'] = { reps: 3, ivl: 5, ease: 2.5, due: now + 3*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 2*DAY };
+
+    const games = [
+      // 1. Live Recall Lapse on studied sc_potter_bb4 at ply 12 (7.Bb5 -> played 7.Bd3), lost
+      { id: 'lap1', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4+','c3','Be7','Bd3','Nf6'], clk: null },
+      // 2. Non-urgent Unseen Book Hit on sc_potter_qf6_oo at ply 18 (>14!), count=1, winRate=1.0 (>0.5)
+      { id: 'un_nonurg', ts: now - DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 1, initSec: 600, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','O-O','O-O-O','d6','h3','Be6'], clk: null },
+      // 3. Urgent Unseen Book Hit by early dev <= 14 (ply 10 on sc_d6_4d6: 1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d6 5.Nc3 Nf6 6.Bb5 -> played 6.Be2, won)
+      { id: 'un_early', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Be2','Be7'], clk: null },
+      // 4. True Opponent Sideline: 4...h5 (dev=7, gapPly=8), lost twice -> high Pain Score
+      { id: 'gap1', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null },
+      { id: 'gap2', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','d6'], clk: null },
+      // 5. Book Horizon -> Struggling Horizon on sc_3d5 (13 plies, true terminal leaf) lost twice (0/2 = 0% <= 40%)
+      { id: 'hor1', ts: now - DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','d5','exd5','Qxd5','Nc3','Bb4','Bd2','Bxc3','Bxc3','exd4','Nxd4'], clk: null },
+      { id: 'hor2', ts: now - DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','d5','exd5','Qxd5','Nc3','Bb4','Bd2','Bxc3','Bxc3','Nge7','Be2'], clk: null },
+      // 6. Book Horizon -> Healthy (won twice on sc_3qe7_4nc3: 1.e4 e5 2.Nf3 Nc6 3.d4 Qe7 4.Nc3), NOT struggling
+      { id: 'hor_ok1', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','Qe7','Nc3','d6','Bb5'], clk: null },
+      { id: 'hor_ok2', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','Qe7','Nc3','Nf6','Bb5'], clk: null }
+    ];
+
+    const scan = analyzeGames(games, 'nara', { speeds: ['blitz','rapid','classical'], ratedOnly: false });
+    // Also test urgent trigger by count>=2 and winRate<=0.5 at ply 18 (>14)
+    const scanUrgLoss = analyzeGames([{
+      id: 'un_loss', ts: now - DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','O-O','O-O-O','d6','h3','Be6'], clk: null
+    }], 'nara', { speeds: ['blitz','rapid','classical'], ratedOnly: false });
+    const scanUrgCnt2 = analyzeGames([
+      games[1],
+      { ...games[1], id: 'un_nonurg_2' }
+    ], 'nara', { speeds: ['blitz','rapid','classical'], ratedOnly: false });
+
+    const lapseEntry = [...scan.lapses.values()][0];
+    const unseenArr = [...scan.unseenHits.values()];
+    const nonUrg = unseenArr.find(u => u.k === 18);
+    const earlyUrg = unseenArr.find(u => u.k === 10);
+    const gapEntry = [...scan.gaps.values()][0];
+    const scLine = ALL.find(l => l.id === 'sc_potter_bb4');
+    const expectedHubPk = scLine.keys[7]; // position after 4.Nxd4 (before opponent's 4...h5)
+
+    return {
+      errsAlias: scan.errs === scan.lapses,
+      lapseCount: scan.lapses.size,
+      lapseLineId: lapseEntry && lapseEntry.line && lapseEntry.line.id,
+      lapseInPks: !!(lapseEntry && scan.lapsePks.has(lapseEntry.pk)),
+      lapseInByLine: !!(lapseEntry && scan.lapseByLineId.has('sc_potter_bb4')),
+      nonUrgFlag: nonUrg && nonUrg.urgent,
+      earlyUrgFlag: earlyUrg && earlyUrg.urgent,
+      urgByLoss: [...scanUrgLoss.unseenHits.values()][0].urgent,
+      urgByCnt2: [...scanUrgCnt2.unseenHits.values()][0].urgent,
+      unseenByLineHasQf6: scan.unseenByLineId.has('sc_potter_qf6_oo'),
+      gapCount: scan.gaps.size,
+      gapOppMove: gapEntry && gapEntry.oppMove,
+      gapHubMatches: !!(gapEntry && gapEntry.hubPk === expectedHubPk),
+      gapPainPos: !!(gapEntry && gapEntry.pain > 1.5),
+      hubGapHasHub: !!(gapEntry && scan.hubGapPks.has(expectedHubPk)),
+      horizonsCount: scan.horizons.size,
+      strugglingIds: scan.strugglingHorizons.map(h => h.lineId),
+      fullyCount: scan.fully
+    };
+  })()`);
+  assert.strictEqual(res.errsAlias, true, 'res.errs must alias res.lapses');
+  assert.strictEqual(res.lapseCount, 1);
+  assert.strictEqual(res.lapseLineId, 'sc_potter_bb4');
+  assert.strictEqual(res.lapseInPks, true);
+  assert.strictEqual(res.lapseInByLine, true);
+  assert.strictEqual(res.nonUrgFlag, false, 'ply 18, count=1, winRate=1.0 must NOT be urgent');
+  assert.strictEqual(res.earlyUrgFlag, true, 'dev <= 14 must be urgent');
+  assert.strictEqual(res.urgByLoss, true, 'winRate <= 0.50 at ply 18 must be urgent');
+  assert.strictEqual(res.urgByCnt2, true, 'count >= 2 at ply 18 must be urgent');
+  assert.strictEqual(res.unseenByLineHasQf6, true);
+  assert.strictEqual(res.gapCount, 1);
+  assert.strictEqual(res.gapOppMove, 'h5');
+  assert.strictEqual(res.gapHubMatches, true, 'gap.hubPk must equal in-book keys[dev]');
+  assert.strictEqual(res.gapPainPos, true, '2 losses must yield Pain > 1.5');
+  assert.strictEqual(res.hubGapHasHub, true);
+  assert.strictEqual(res.horizonsCount, 2);
+  assert.deepStrictEqual(Array.from(res.strugglingIds), ['sc_3d5'], 'only <=40% over 2+ games belongs in strugglingHorizons');
+  assert.strictEqual(res.fullyCount, 4, 'all 4 horizon games stayed cleanly to Core leaf');
+});
+
+test('GAME_SCAN: Transposition Recovery, Clock Hesitation thresholds (Blitz/Rapid/Classical/Bullet/ply>12), Blind Spots, Speed/Rated filters', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; GAP_SKIP = new Set();
+
+    // 1. Transposition Recovery: 8...d6 (not in Core) -> 9.O-O-O O-O -> returns to sc_potter_qf6_oo at ply 18 (10.f3)!
+    const trGame = {
+      id: 'tr1', ts: now - DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 1, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6'],
+      clk: null
+    };
+    const scanTr = analyzeGames([trGame], 'nara', { speeds: ['rapid'], ratedOnly: false });
+    const trEntry = [...scanTr.transpositions.values()][0];
+
+    // 2. Clock Hesitations
+    // Blitz 300+0 -> thresh = max(36, 12) = 36s: ply 4 thinks 36s (FLAG), ply 6 thinks 35s (NO)
+    const blitz300 = {
+      id: 'hb300', ts: now, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [300, 300, 296, 295, 260, 290, 225, 285, 220, 280, 215]
+      // ply 2: 300-296=4s; ply 4: 296-260=36s (>=36 FLAG); ply 6: 260-225=35s (<36 NO)
+    };
+    // Blitz 60+3 (est=180 -> blitz, thresh = max(7.2, 12) = 12s): ply 4 thinks 12s (FLAG), ply 6 thinks 11s (NO)
+    const blitzFloor = {
+      id: 'hb60', ts: now, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 60, incSec: 3,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [60,  60,  61,  60,  52,  60,  44,  60,  45,  60,  46]
+      // ply 4: 61-52+3 = 12s (>=12 FLAG); ply 6: 52-44+3 = 11s (<12 NO)
+    };
+    // Rapid 600+0 -> thresh = max(90, 45) = 90s: ply 4 thinks 90s (FLAG), ply 6 thinks 89s (NO)
+    const rapid600 = {
+      id: 'hr600', ts: now, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 1, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [600, 600, 595, 595, 505, 590, 416, 585, 410, 580, 405]
+      // ply 4: 595-505=90s (>=90 FLAG); ply 6: 505-416=89s (<90 NO)
+    };
+    // Rapid 300+5 (est=500 -> rapid, thresh = max(45, 45) = 45s): ply 4 thinks 45s (FLAG), ply 6 thinks 44s (NO)
+    const rapidFloor = {
+      id: 'hr300', ts: now, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 5,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [300, 300, 300, 300, 260, 300, 221, 300, 220, 300, 220]
+      // ply 4: 300-260+5 = 45s (>=45 FLAG); ply 6: 260-221+5 = 44s (<45 NO)
+    };
+    // Classical 1800+0 (300s think) & Bullet 60+0 (25s think) -> NEVER flagged!
+    const classical30 = {
+      id: 'hclass', ts: now, side: 'w', speed: 'classical', rated: true, oppElo: 1200, score: 1, initSec: 1800, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [1800, 1800, 1790, 1790, 1490, 1780, 1190, 1770, 1180, 1760, 1170]
+    };
+    const bullet60 = {
+      id: 'hbul', ts: now, side: 'w', speed: 'bullet', rated: true, oppElo: 1200, score: 1, initSec: 60, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Bb5'],
+      clk:  [60, 60, 58, 58, 30, 55, 10, 50, 8, 45, 5]
+    };
+
+    const sB300 = analyzeGames([blitz300], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const sBFloor = analyzeGames([blitzFloor], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const sR600 = analyzeGames([rapid600], 'nara', { speeds: ['rapid'], ratedOnly: false });
+    const sRFloor = analyzeGames([rapidFloor], 'nara', { speeds: ['rapid'], ratedOnly: false });
+    const sClass = analyzeGames([classical30], 'nara', { speeds: ['classical'], ratedOnly: false });
+    const sBul = analyzeGames([bullet60], 'nara', { speeds: ['bullet'], ratedOnly: false });
+
+    // Ply > 12 eligibility: ply 14 (8.Be3 on sc_potter_qf6_oo) thinks 50s in blitz 300+0 -> NOT flagged until isAutoPos!
+    const deepLine = ALL.find(l => l.id === 'sc_potter_qf6_oo');
+    const deepHesGame = {
+      id: 'hdeep', ts: now, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+      sans: deepLine.sans.slice(),
+      clk:  [300,300,298,298,296,296,294,294,292,292,290,290,288,288,238,286,236,284,234]
+      // ply 14: 288 - 238 = 50s (>= 36s), all earlier plies 2s
+    };
+    const sDeepUnmastered = analyzeGames([deepHesGame], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    POS_M[deepLine.keys[14]] = { ok: 5, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(deepLine.moves[14]) };
+    const sDeepAuto = analyzeGames([deepHesGame], 'nara', { speeds: ['blitz'], ratedOnly: false });
+
+    // 3. Mix Blind Spots: inactive Caro-Kann ('ck') + active 'alt' line
+    const ckGame = {
+      id: 'bs_ck', ts: now, side: 'b', speed: 'blitz', rated: true, oppElo: 1200, score: 0.5, initSec: 300, incSec: 0,
+      sans: ['e4','c6','d4','d5','e5','Bf5','Nf3','e6'], clk: null
+    };
+    const sBsInact = analyzeGames([ckGame], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const ckBs = sBsInact.blindSpots.get('ck');
+
+    // Add an active 'alt' line diverging at ply 2 (1.e4 e5 2.Bc4 Nf6 3.d3 Bc5)
+    PATCHES.added.push({ gid: 'sc', id: 'sc_alt_bs_test', n: 'Alt Bishop', m: '1.e4 e5 2.Bc4 Nf6 3.d3 Bc5', k: '', t: 'alt' });
+    rebuildRepertoire();
+    const altGame = {
+      id: 'bs_alt', ts: now, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Bc4','Nf6','d3','Bc5'], clk: null
+    };
+    const sBsAlt = analyzeGames([altGame], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const altBs = sBsAlt.blindSpots.get('sc');
+    PATCHES.added = PATCHES.added.filter(x => x.id !== 'sc_alt_bs_test');
+    rebuildRepertoire();
+
+    // 4. Speed & Rated filtering
+    const mixGames = [
+      { ...blitz300, id: 'f1', speed: 'bullet', rated: true },
+      { ...blitz300, id: 'f2', speed: 'blitz', rated: false },
+      { ...blitz300, id: 'f3', speed: 'rapid', rated: true },
+      { ...blitz300, id: 'f4', speed: '', rated: true } // headerless unknown speed kept
+    ];
+    const sFilt = analyzeGames(mixGames, 'nara', { speeds: ['blitz', 'rapid'], ratedOnly: true });
+
+    return {
+      trGapsCount: scanTr.gaps.size,
+      trCount: scanTr.transpositions.size,
+      trMovesToReturn: trEntry && trEntry.movesToReturn,
+      trReturnPly: trEntry && trEntry.returnPly,
+      trReturnSan: trEntry && trEntry.returnSan,
+      trLineId: trEntry && trEntry.line && trEntry.line.id,
+      b300Plies: [...sB300.hesitations.values()].map(h => h.k),
+      bFloorPlies: [...sBFloor.hesitations.values()].map(h => h.k),
+      r600Plies: [...sR600.hesitations.values()].map(h => h.k),
+      rFloorPlies: [...sRFloor.hesitations.values()].map(h => h.k),
+      classHes: sClass.hesitations.size,
+      bulHes: sBul.hesitations.size,
+      deepUnmasteredHes: sDeepUnmastered.hesitations.size,
+      deepAutoHes: [...sDeepAuto.hesitations.values()].map(h => h.k),
+      ckBsReason: ckBs && ckBs.reason,
+      ckBsDepth: ckBs && ckBs.maxDepth,
+      ckBsNoLapse: sBsInact.lapses.size === 0,
+      altBsReason: altBs && altBs.reason,
+      filtMatched: sFilt.games,
+      filtOut: sFilt.filteredOut
+    };
+  })()`);
+  assert.strictEqual(res.trGapsCount, 0, 'Transposition must NOT be classified as a True Opponent Sideline gap');
+  assert.strictEqual(res.trCount, 1);
+  assert.strictEqual(res.trMovesToReturn, 2);
+  assert.strictEqual(res.trReturnPly, 18);
+  assert.strictEqual(res.trReturnSan, 'f3');
+  assert.strictEqual(res.trLineId, 'sc_potter_qf6_oo');
+  assert.deepStrictEqual(Array.from(res.b300Plies), [4], 'Blitz 300+0 must flag 36s (ply 4) and ignore 35s (ply 6)');
+  assert.deepStrictEqual(Array.from(res.bFloorPlies), [4], 'Blitz 12s floor must flag 12s and ignore 11s');
+  assert.deepStrictEqual(Array.from(res.r600Plies), [4], 'Rapid 600+0 must flag 90s and ignore 89s');
+  assert.deepStrictEqual(Array.from(res.rFloorPlies), [4], 'Rapid 45s floor must flag 45s and ignore 44s');
+  assert.strictEqual(res.classHes, 0, 'Classical (>=30m) must NEVER be flagged in hesitations');
+  assert.strictEqual(res.bulHes, 0, 'Bullet must NEVER be flagged in hesitations');
+  assert.strictEqual(res.deepUnmasteredHes, 0, 'ply > 12 unmastered must NOT be flagged');
+  assert.deepStrictEqual(Array.from(res.deepAutoHes), [14], 'ply > 12 with isAutoPos MUST be flagged');
+  assert.strictEqual(res.ckBsReason, 'inactive');
+  assert(res.ckBsDepth >= 6);
+  assert.strictEqual(res.ckBsNoLapse, true, 'Blind spot must not pollute Dragon lapses');
+  assert.strictEqual(res.altBsReason, 'alt');
+  assert.strictEqual(res.filtMatched, 2, 'rapid rated + unknown-speed rated should pass filter');
+  assert.strictEqual(res.filtOut, 2, 'bullet + casual blitz must be filtered out');
+});
+
+test('Soft SRS coupling: reviewPriority boosts, Smart auto-skip suppression, zero ST/POS_M mutation, Live Spot Drill, XSS', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = {}; GAP_SKIP = new Set();
+    const lLap = ALL.find(l => l.id === 'sc_potter_bb4');
+    const lGap = ALL.find(l => l.id === 'sc_d6_4d6');
+    const lPlain = ALL.find(l => l.gid === 'dr' && isQueueLine(l));
+    const lRelearn = ALL.find(l => l.gid === 'qg' && isQueueLine(l));
+
+    const makeDue = () => ({ reps: 3, ivl: 8, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 8, D: 5, lastRev: now - 9*DAY });
+    ST[lLap.id] = makeDue();
+    ST[lGap.id] = makeDue();
+    ST[lPlain.id] = makeDue();
+    ST[lRelearn.id] = { reps: 3, ivl: 10/1440, ease: 2.5, due: now - 5*MIN, lapses: 1, s: 0, state: 'relearning', step: 0, seen: 1, S: 2, D: 6, lastRev: now - 15*MIN };
+
+    // Master all user plies of lLap in POS_M (up to penultimate user ply)
+    const upLap = getUserTurnPlies(lLap);
+    upLap.slice(0, -1).forEach(p => {
+      POS_M[lLap.keys[p]] = { ok: 5, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(lLap.moves[p]) };
+    });
+
+    const stSnapBefore = JSON.stringify(ST);
+    const posMSnapBefore = JSON.stringify(POS_M);
+
+    GAME_SCAN = null;
+    const priLapBase = reviewPriority(lLap, now);
+    const priGapBase = reviewPriority(lGap, now);
+
+    // Run real analyzeGames producing: lapse on lLap at ply 8 (5.Nb3), hesitation on lLap at ply 4 (3.d4), gap hub on lGap at ply 7 (4...h5)
+    const gLapse = { id: 's1', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Be3','Bb6'],
+      clk:  [300, 300, 298, 298, 250, 295, 248, 292, 245, 290] }; // ply 4 think=48s (>=36 hes), ply 8 lapse (5.Be3 vs 5.Nb3)
+    const gGap = { id: 's2', ts: now - DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null };
+
+    // First verify pure lapse boost without gap hub
+    GAME_SCAN = analyzeGames([gLapse], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const priLapOnly = reviewPriority(lLap, now);
+
+    // Now verify combined lapse + hubGapPks
+    GAME_SCAN = analyzeGames([gLapse, gGap], 'nara', { speeds: ['blitz'], ratedOnly: false });
+    const priLapAfter = reviewPriority(lLap, now);
+    const priGapAfter = reviewPriority(lGap, now);
+    const priPlainAfter = reviewPriority(lPlain, now);
+    const priRelearnAfter = reviewPriority(lRelearn, now);
+
+    // Smart auto-skip suppression at lapse ply 8 (even though POS_M is Automatic!)
+    S.mode = 'drill'; S.startMode = 'smart'; S.sel = lLap.id; S.line = lLap; S.forceFullOnce = false;
+    S.gmFilter.pauseSkipOnHes = false;
+    startLine(false);
+    const autoToLapse = S.autoTo;
+    const reasonLapse = S.startReason;
+
+    // Now enable pauseSkipOnHes -> must stop earlier at ply 4 (hesitation)!
+    S.gmFilter.pauseSkipOnHes = true;
+    startLine(false);
+    const autoToHes = S.autoTo;
+    const reasonHes = S.startReason;
+
+    // Subtree Smart jump must also NOT skip past blocked ply 4
+    S.subtreeFilter = { path: lLap.sans.slice(0, 10), label: 'sub', side: 'w' };
+    startLine(false);
+    const autoToSubtree = S.autoTo;
+    S.subtreeFilter = null;
+
+    // Zero ST / POS_M mutation invariant
+    const stUnchanged = JSON.stringify(ST) === stSnapBefore;
+    const posMUnchanged = JSON.stringify(POS_M) === posMSnapBefore;
+
+    // toggleSpotDrill(true, 'live') & 'live+hes'
+    S.gmFilter.spotIncludeHes = false;
+    toggleSpotDrill(true, 'live');
+    const liveOnlyCount = S.spotTotal;
+    const liveScope = S.spotScopeLabel;
+    toggleSpotDrill(false);
+    toggleSpotDrill(true, 'live+hes');
+    const liveHesCount = S.spotTotal;
+    toggleSpotDrill(false);
+
+    // Empty live spot drill friendly message
+    const savedScan = GAME_SCAN;
+    GAME_SCAN = { lapses: new Map(), hesitations: new Map() };
+    toggleSpotDrill(true, 'live');
+    const emptySpotActive = S.spotDrill;
+    const emptySpotMsg = $('msg').textContent;
+
+    // XSS check in renderGameScan with malicious syncNote & line name
+    GAME_SCAN = savedScan;
+    const origName = lLap.n;
+    lLap.n = '<img src=x onerror=alert(1)>';
+    renderGameScan('<img src=x onerror=alert(2)>');
+    const gmOutHtml = $('gmOut').innerHTML;
+    lLap.n = origName;
+
+    return {
+      lapOnlyDelta: priLapOnly - priLapBase,
+      lapStackedDelta: priLapAfter - priLapBase,
+      gapDelta: priGapAfter - priGapBase,
+      relearnAboveAll: priRelearnAfter >= 115 && priRelearnAfter > priLapAfter && priRelearnAfter > priGapAfter,
+      plainUnboosted: priPlainAfter < priGapAfter,
+      autoToLapse, reasonLapse,
+      autoToHes, reasonHes,
+      autoToSubtree,
+      stUnchanged, posMUnchanged,
+      liveOnlyCount, liveScope, liveHesCount,
+      emptySpotActive, emptySpotMsg,
+      gmOutHasRawImg: gmOutHtml.includes('<img src=x'),
+      gmOutHasEscaped: gmOutHtml.includes('&lt;img src=x')
+    };
+  })()`);
+  assert(Math.abs(res.lapOnlyDelta - 3.0) < 0.05, 'pure lapse boost (count=1) expected 3.0, got ' + res.lapOnlyDelta);
+  assert(res.gapDelta >= 0.9 && res.gapDelta <= 1.85, 'hubGapPks boost expected in [0.9, 1.8], got ' + res.gapDelta);
+  assert(Math.abs(res.lapStackedDelta - (res.lapOnlyDelta + res.gapDelta)) < 0.05, 'lapse + hubGapPks should stack cleanly');
+  assert.strictEqual(res.relearnAboveAll, true, 'overdue relearn tier must remain strictly above boosted reviews');
+  assert.strictEqual(res.plainUnboosted, true);
+  assert.strictEqual(res.autoToLapse, 7, 'Smart skip must stop right before blocked lapse ply 8 (autoTo=7)');
+  assert(res.reasonLapse.includes('live spot (m5)'), 'reason must cite live spot m5: ' + res.reasonLapse);
+  assert.strictEqual(res.autoToHes, 3, 'With pauseSkipOnHes=true, Smart skip must stop before hesitation ply 4 (autoTo=3)');
+  assert(res.reasonHes.includes('live spot (m3)'), 'reason must cite live spot m3: ' + res.reasonHes);
+  assert.strictEqual(res.autoToSubtree, 3, 'Subtree Smart jump must NOT skip past blocked live ply 4');
+  assert.strictEqual(res.stUnchanged, true, 'GAME_SCAN coupling MUST NEVER mutate ST');
+  assert.strictEqual(res.posMUnchanged, true, 'GAME_SCAN coupling MUST NEVER mutate POS_M');
+  assert.strictEqual(res.liveOnlyCount, 1);
+  assert.strictEqual(res.liveScope, 'Live Mistakes');
+  assert.strictEqual(res.liveHesCount, 2, 'live+hes must queue lapse + hesitation');
+  assert.strictEqual(res.emptySpotActive, false);
+  assert.strictEqual(res.emptySpotMsg, '🎉 No live-game mistakes to spot drill!');
+  assert.strictEqual(res.gmOutHasRawImg, false, 'renderGameScan must escape all dynamic HTML');
+  assert.strictEqual(res.gmOutHasEscaped, true);
+});
+
 console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
+
 
