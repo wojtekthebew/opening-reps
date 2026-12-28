@@ -1,4 +1,4 @@
-// ======================= OPENING REPS v32 — REPERTOIRE, AI SYNC, AUDIT & CUSTOMIZER =======================
+// ======================= OPENING REPS v33 — REPERTOIRE, AI SYNC, AUDIT & CUSTOMIZER =======================
 // ======================= REPERTOIRE BUILD, BOOK INDEX & BRANCH POINTS =======================
 const $=id=>document.getElementById(id);
 let errors=[], ALL=[], TABS=[];
@@ -325,7 +325,7 @@ function buildAISpecText(){
   const gidList = allGroups().map(g=>`${g.id} (${g.name}, side=${g.side})`).join(', ');
   return [
     '# === INSTRUCTIONS & JSON PATCH SPEC FOR AI ===',
-    '# You are auditing or expanding a chess opening repertoire for Opening Reps v32 ('+currentProfile().name+').',
+    '# You are auditing or expanding a chess opening repertoire for Opening Reps v33 ('+currentProfile().name+').',
     '# Follow every rule strictly:',
     '# 1. VALID GROUP IDs (gid) & PLAYER SIDE: ' + gidList,
     '# 2. NO SELF-BRANCHING: Within the same gid, from any board position where `side` is to move, all core sound lines (`k:""`, `t:"core"` or omitted) MUST play the exact same move. Opponent moves SHOULD branch across lines. Exceptions are ONLY allowed if marked `k:"g"` (gambit/risky), `k:"p"` (trap/blunder), `t:"alt"`, or `t:"extra"`.',
@@ -360,7 +360,7 @@ function buildAISpecText(){
 function buildAIBlurb(){
   const active = allGroups().filter(g=>S.activeGids.includes(g.id)).map(g=>`${g.id} (${g.name})`).join(', ');
   return [
-    'You are helping expand/audit my chess opening repertoire for Opening Reps v32 ('+currentProfile().name+', offline FSRS trainer).',
+    'You are helping expand/audit my chess opening repertoire for Opening Reps v33 ('+currentProfile().name+', offline FSRS trainer).',
     'Active openings: ' + active,
     '',
     buildAISpecText(),
@@ -451,7 +451,7 @@ function buildCoachContextText(groups){
 function exportTextForAI(full, includeBp, includeCoach){
   const groups = activeGroupsForExport(full);
   let out = [
-    '# Opening Reps v32 ('+currentProfile().name+') — Repertoire Export (' + (full ? 'FULL' : (groups.length===1 ? groups[0].name : (currentProfile().name+' Active'))) + ')',
+    '# Opening Reps v33 ('+currentProfile().name+') — Repertoire Export (' + (full ? 'FULL' : (groups.length===1 ? groups[0].name : (currentProfile().name+' Active'))) + ')',
     '#',
     buildAISpecText(),
     '#',

@@ -1,6 +1,6 @@
 # Opening Reps — Project Spec & Invariants
 
-- **Repo:** `wojtekthebew/opening-reps` on GitHub (`main` branch, currently at app version `v32` = `versionCode 48` / `versionName "1.32.0"` — check `AndroidManifest.xml` for live version). Auto-cloned at `/home/antigravity/wojtekthebew/opening-reps`.
+- **Repo:** `wojtekthebew/opening-reps` on GitHub (`main` branch, currently at app version `v33` = `versionCode 49` / `versionName "1.33.0"` — check `AndroidManifest.xml` for live version). Auto-cloned at `/home/antigravity/wojtekthebew/opening-reps`.
 - **Package:** `com.nara.openingreps` (Android WebView offline chess opening trainer).
 - **Keystore:** `nara-release.jks` stays **outside** Git and **outside** all source `.zip` exports (kept locally for sideloaded builds).
 

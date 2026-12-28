@@ -4,3 +4,4 @@
 SPEC.md export-ignore
 tests export-ignore
 scripts export-ignore
+.agents export-ignore
