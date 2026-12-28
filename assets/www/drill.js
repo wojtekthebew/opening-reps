@@ -1,4 +1,4 @@
-// ======================= OPENING REPS v33 — DRILL, LEARN, SPOT, BLITZ & INPUT =======================
+// ======================= OPENING REPS v34 — DRILL, LEARN, SPOT, BLITZ & INPUT =======================
 function haptic(pat){
   if(S.muted) return;
   if(window.AndroidBridge && typeof window.AndroidBridge.haptic === 'function'){
