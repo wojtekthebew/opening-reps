@@ -5,7 +5,7 @@
 - **Keystore:** `nara-release.jks` stays **outside** Git and **outside** all source `.zip` exports (kept locally for sideloaded builds).
 
 ## 1. Workflow & Repertoire Policy
-- **Single Git repo:** Work directly on `main` (or a feature branch if large). Never clone `opening-reps-vN` folders.
+- **Single Git repo & auto-push:** Work directly on `main` (or a feature branch if large). Never clone `opening-reps-vN` folders. Push verified commits (`node tests/verify.js` + `python3 tests/e2e_chrome.py` passing) to `origin/main` automatically without waiting for confirmation (never force-push).
 - **No automatic zipping:** Do **not** cut a `.zip` after every edit. Only run `scripts/release.sh <tag>` when explicitly asked to release.
 - **Deliverable:** Source `.zip` only via `git archive` (no APK build unless explicitly requested).
 - **Repertoire delivery policy:**
@@ -77,14 +77,14 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
 ## 5. Verification & Release Protocol
 1. **Start of every chat:** Read `SPEC.md` and `git log -n 5 --oneline`, then confirm scope before modifying code.
 2. **Design / SRS / Queue changes:** Audit actual code first, present findings or a plan, and wait for approval before modifying code.
-3. **Implementation:** Edit directly inside the repo with small, focused commits. Keep code/test scripts outside the repo (or clean up temp files).
+3. **Implementation & Push:** Edit directly inside the repo with small, focused commits. Keep code/test scripts outside the repo (or clean up temp files). Once mandatory verification passes, `git push origin main` automatically (never force-push).
 4. **Mandatory verification before claiming done:**
    - `node tests/verify.js` — syntax (`node --check` all 8 JS files), `javac` on `MainActivity.java`, hygiene (no `.jks`, no `app.js`, no duplicate HTML IDs, no `var(--text)`, no curly apostrophes in code JS, Android persistence keys preserved), built-in repertoire integrity (`0` conflicts on `nara` & `yatta`), SRS/queue/grading/POS_M/Subtree/PGN unit tests, Feature 3 `newPool` pacing + `GAME_CACHE` + 4-way `GAME_SCAN` taxonomy + Transposition Recovery + Blitz/Rapid Clock Hesitation + Blind Spots + soft SRS coupling + Live Spot Drill unit tests, PGN tree round-trip, and 10-day / 250+ rep lifecycle simulation (`0` issues).
    - `python3 tests/e2e_chrome.py` — headless Chrome Playwright at `360x800` and `390x844` (64 squares, `0` horizontal overflow, panels, single Spar button, disabled Hint states, tap-through drill to Finish Card, Subtree Drill open/banner/exit, `★` Focus toggle in `#repModal` + Mix chip badge, `📥 From Games` drawer filters + all 7 scan sections + Live Mistakes Spot Drill + Clear cache with `0` overflow, optional backup reload via `OPENING_REPS_BACKUP`, Spot Drill, PGN export, profile switch, Blitz, `0` `pageerror`, `0` HTTP `>=400`, `0` `console.error`).
 5. **Cutting a release zip (OPT-IN ONLY):**
    - Only when explicitly asked to release `vN`:
      1. Bump version in `AndroidManifest.xml`, `assets/www/index.html`, module headers (`storage.js`, `srs.js`, `repertoire_mgr.js`, `engine.js`, `drill.js`, `ui.js`), export strings (`repertoire_mgr.js`), and `savePrefs()` (`vN:1`).
-     2. Commit cleanly on `main`.
+     2. Commit cleanly on `main` and push `origin/main` (plus tag `vN`).
      3. Run `./scripts/release.sh vN` (runs both suites, tags `vN`, exports `/home/antigravity/opening-reps-vN-source.zip` via `git archive` honoring `.gitattributes`, verifies `unzip -t` and exclusions).
 
 ## 6. Pending Backlog (Work On When Asked)
