@@ -3952,6 +3952,367 @@ test('Milestone 2: computeStabilityLadder, computeDueForecast7d, computeRhythm30
   Object.entries(dstM2).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 DST check failed: ' + k));
 });
 
+test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeReflexStats, #statsPanel SVG/HTML & REPS_V4', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+
+    // 1. analyzeGames() read-only gameDepths & gidDepths (walk.dev >= 1 guard, blindSpot exclusion, zero ST/POS_M mutation)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    clearGameCache();
+    const stBeforeScan = JSON.stringify(ST);
+    const pmBeforeScan = JSON.stringify(POS_M);
+    const scanGames = [
+      // Active Scotch (sc): 10 plies in book
+      { id: 'm3_sc1', ts: now - 10000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','a4','a6'], clk: null },
+      // Off-book move 1 (1.c4 as White -> walk.dev === 0): MUST NOT attribute gid via guessGid fallback!
+      { id: 'm3_off', ts: now - 9000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+        sans: ['c4','e5','Nc3','Nf6'], clk: null },
+      // Mix Blind Spot (inactive Caro-Kann 'ck' as Black: matches 1.e4 in dr -> walk.dev=1, blindSpot to depth 8): MUST NOT pollute dr gidDepths!
+      { id: 'm3_bs', ts: now - 8000, side: 'b', speed: 'blitz', rated: true, oppElo: 1200, score: 0.5, initSec: 300, incSec: 0,
+        sans: ['e4','c6','d4','d5','e5','Bf5','Nf3','e6'], clk: null },
+      // Unknown ts (0) Scotch game: gameDepths must keep ts === 0
+      { id: 'm3_nots', ts: 0, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null }
+    ];
+    const scanRes = analyzeGames(scanGames, 'm3_u', { speeds: ['bullet','blitz','rapid','classical'], ratedOnly: false });
+    const scGd = scanRes.gidDepths.get('sc');
+    const drGd = scanRes.gidDepths.get('dr');
+    const scanDepthsOk = Array.isArray(scanRes.gameDepths) && scanRes.gameDepths.length === 4 &&
+      scanRes.gidDepths instanceof Map &&
+      scanRes.gameDepths[0].gid === 'sc' && scanRes.gameDepths[0].depthPly >= 10 && scanRes.gameDepths[0].ts === now - 10000 &&
+      scanRes.gameDepths[1].depthPly === 0 && scanRes.gameDepths[1].gid === null &&
+      scanRes.gameDepths[2].gid === null && scanRes.blindSpots.has('ck') &&
+      scanRes.gameDepths[3].ts === 0 && scanRes.gameDepths[3].gid === 'sc' &&
+      scGd && scGd.count === 2 && scGd.sumPly === scanRes.gameDepths[0].depthPly + scanRes.gameDepths[3].depthPly &&
+      !drGd &&
+      JSON.stringify(ST) === stBeforeScan && JSON.stringify(POS_M) === pmBeforeScan;
+
+    // 2. computeConquestStats: empty state
+    GAME_SCAN = null; GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    POS_ERR = { _migrated: 1 }; REVLOG = [];
+    const cqEmpty = computeConquestStats(now);
+    const cqEmptyOk = cqEmpty.fixed === 0 && cqEmpty.total === 0 && cqEmpty.fresh === 0 && cqEmpty.cooling === 0 &&
+      cqEmpty.medianFixDays === null && cqEmpty.otbProven === 0 && cqEmpty.otbTotal === 0 &&
+      cqEmpty.zoneTotal === 0 && cqEmpty.blankedCnt === 0 && cqEmpty.depthDelta === null;
+
+    // 3. computeConquestStats: POS_ERR pipeline (old folded into cooling, nested moves[san].first, legacy first:0, skew, corrupt, odd & even median)
+    POS_ERR = {
+      _migrated: 1,
+      corruptNull: null,
+      corruptArr: [1, 2],
+      corruptNoMoves: { streak: 3, lastOk: now, moves: null },
+      corruptBadVal: { streak: 0, lastOk: 0, moves: { e4: null } },
+      pk_fresh: { streak: 0, lastOk: 0, moves: { Nf3: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
+      pk_cool: { streak: 1, lastOk: now - 1*DAY, moves: { Bc4: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
+      pk_old: { streak: 0, lastOk: 0, moves: { d3: { cnt: 1, last: now - 20*DAY, first: now - 25*DAY } } },
+      pk_old_leg: { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: 0, first: 0 } } },
+      // Fixed #1: multiple moves -> min non-zero first is now - 8*DAY, lastOk = now - 6*DAY => 2.0d
+      pk_fix1: { streak: 3, lastOk: now - 6*DAY, moves: {
+        a4: { cnt: 1, last: now - 9*DAY, first: 0 },
+        b4: { cnt: 2, last: now - 7*DAY, first: now - 8*DAY },
+        c4: { cnt: 1, last: now - 6.5*DAY, first: now - 7*DAY }
+      }},
+      // Fixed #2: 5.0d
+      pk_fix2: { streak: 3, lastOk: now - 1*DAY, moves: { h4: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } },
+      // Fixed #3: 11.0d
+      pk_fix3: { streak: 4, lastOk: now - 2*DAY, moves: { g4: { cnt: 1, last: now - 10*DAY, first: now - 13*DAY } } },
+      // Fixed #4: legacy first:0 -> counted in fixed, excluded from median!
+      pk_fix_leg: { streak: 3, lastOk: now - 1*DAY, moves: { f4: { cnt: 1, last: 0, first: 0 } } },
+      // Fixed #5: clock skew lastOk < minFirst -> counted in fixed, excluded from median!
+      pk_fix_skew: { streak: 3, lastOk: now - 10*DAY, moves: { g3: { cnt: 1, last: now - 12*DAY, first: now - 5*DAY } } }
+    };
+    // Odd median: [2, 5, 11] => 5
+    const cqOdd = computeConquestStats(now);
+    const oddMedOk = cqOdd.total === 9 && cqOdd.fresh === 1 && cqOdd.cooling === 3 && cqOdd.fixed === 5 &&
+      (cqOdd.fresh + cqOdd.cooling + cqOdd.fixed === cqOdd.total) && cqOdd.medianFixDays === 5;
+    // Even median: add 8.0d -> [2, 5, 8, 11] => 6.5
+    POS_ERR.pk_fix4 = { streak: 3, lastOk: now - 1*DAY, moves: { e3: { cnt: 1, last: now - 5*DAY, first: now - 9*DAY } } };
+    const cqEven = computeConquestStats(now);
+    const evenMedOk = cqEven.total === 10 && cqEven.fixed === 6 &&
+      (cqEven.fresh + cqEven.cooling + cqEven.fixed === cqEven.total) && cqEven.medianFixDays === 6.5;
+
+    // 4. computeConquestStats: OTB Proven (lapses + hesitations) & non-Map guard
+    GAME_SCAN = {
+      lapses: new Map([
+        ['w|p1', { resolved: true }],
+        ['w|p2', { resolved: false }],
+        ['w|p3', { resolved: true }]
+      ]),
+      hesitations: new Map([
+        ['w|h1', { resolved: true }],
+        ['w|h2', { resolved: false }]
+      ])
+    };
+    const cqOtb = computeConquestStats(now);
+    const otbOk = cqOtb.otbProven === 3 && cqOtb.otbTotal === 5;
+    GAME_SCAN = { lapses: { bad: true }, hesitations: null };
+    const cqBadMap = computeConquestStats(now);
+    const badMapOk = cqBadMap.otbProven === 0 && cqBadMap.otbTotal === 0;
+
+    // 5. computeConquestStats: 30d non-clean REVLOG zones + blanked (gf >= 2)
+    REVLOG = [
+      null,
+      'corrupt',
+      { ts: now - 1*DAY, q: 'again', zone: 'trunk', gf: 3 },
+      { ts: now - 2*DAY, q: 'partial', zone: 'branch', gf: 2 },
+      { ts: now - 3*DAY, q: 'again', zone: 'mid', gf: 1 },
+      { ts: now - 4*DAY, q: 'again', zone: 'trap_punchline', gf: 2 }, // folded into mid
+      { ts: now - 5*DAY, q: 'partial', zone: 'tail' },
+      { ts: now - 6*DAY, q: 'again', zone: 'trunk', gf: 2, abandoned: 1 }, // abandoned included!
+      { ts: now - 7*DAY, q: 'shaky', zone: 'branch', ovr: 'shaky' }, // ovr shaky included!
+      // Exclusions:
+      { ts: now - 2*DAY, q: 'easy', zone: 'mid', ovr: 'easy', gf: 3 }, // ovr easy excluded
+      { ts: now - 2*DAY, q: 'again', zone: 'trunk', flag: 'w', gf: 3 }, // flag excluded
+      { ts: now - 2*DAY, q: 'good', zone: 'clean', gf: 2 }, // clean excluded
+      { ts: now - 2*DAY, q: 'hard', zone: 'hesitation', gf: 2 }, // hesitation excluded
+      { ts: now - 31*DAY, q: 'again', zone: 'trunk', gf: 4 }, // >30d excluded
+      { ts: now - 1*DAY, q: 'again', zone: 'tail', gf: '3' }, // non-number gf not blanked, zone still counted
+      { ts: now - 1*DAY, q: 'again', zone: 'tail', gf: true }, // boolean gf not blanked, zone still counted
+      { ts: NaN, q: 'again', zone: 'trunk', gf: 5 } // non-finite ts excluded
+    ];
+    const cqZones = computeConquestStats(now);
+    const zonesOk = cqZones.zones.trunk === 2 && cqZones.zones.branch === 2 &&
+      cqZones.zones.mid === 2 && cqZones.zones.tail === 3 &&
+      cqZones.zoneTotal === 9 && cqZones.blankedCnt === 4;
+
+    // 6. computeConquestStats: older-vs-newer half OTB book depth delta (<10 -> null, >=10 -> exact delta, filtered <10 -> null)
+    const shallowSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4']; // dev=7 plies
+    const deepSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6']; // deeper
+    const mkGame = (id, ts, sans, rated) => ({ id, ts, side: 'w', speed: 'blitz', rated, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans, clk: null });
+    // 9 games -> null
+    const games9 = [];
+    for(let i = 0; i < 9; i++) games9.push(mkGame('g9_' + i, now - (20 - i)*DAY, shallowSans, true));
+    clearGameCache();
+    mergeGamesIntoCache(games9, 'm3_d9');
+    recomputeGameScan();
+    const depthUnder10Null = computeConquestStats(now).depthDelta === null;
+
+    // 12 games: 6 older shallow (7 plies = 3.5m), 6 newer deep (shuffled input order to prove chronological sort!)
+    const games12 = [];
+    for(let i = 0; i < 6; i++){
+      games12.push(mkGame('gn_' + i, now - (6 - i)*DAY, deepSans, i < 4));
+      games12.push(mkGame('go_' + i, now - (18 - i)*DAY, shallowSans, i < 4));
+    }
+    clearGameCache();
+    mergeGamesIntoCache(games12, 'm3_d12');
+    recomputeGameScan();
+    const dd12 = computeConquestStats(now).depthDelta;
+    const dShallow = GAME_SCAN.gameDepths.find(x => x.ts === now - 18*DAY).depthPly;
+    const dDeep = GAME_SCAN.gameDepths.find(x => x.ts === now - 6*DAY).depthPly;
+    const expOld = Math.round((dShallow / 2) * 10) / 10;
+    const expNew = Math.round((dDeep / 2) * 10) / 10;
+    const expDel = Math.round((expNew - expOld) * 10) / 10;
+    const depth12Ok = !!dd12 && dd12.sampleCnt === 12 && dd12.olderAvg === expOld && dd12.newerAvg === expNew && dd12.delta === expDel && dd12.delta > 0;
+
+    // Filter down to 8 rated games -> must return null even though GAME_CACHE.games.length === 12!
+    const origRatedOnly = S.gmFilter.ratedOnly;
+    S.gmFilter.ratedOnly = true;
+    recomputeGameScan();
+    const depthFilteredNull = GAME_CACHE.games.length === 12 && GAME_SCAN.gameDepths.length === 8 && computeConquestStats(now).depthDelta === null;
+    S.gmFilter.ratedOnly = origRatedOnly;
+    recomputeGameScan();
+
+    // 7. computeReflexStats: filtering, chronological sort, rolling median window 5, delta, instPct (<5 vs ===5), pausesFixed, >60 cap
+    REVLOG = [
+      // Unordered clean review entries with maxSec:
+      // Sorted order by ts: [14.0, 12.0, 10.0, 8.0, 5.0, 4.9, 3.0]
+      // Trailing 5-pt rolling medians:
+      // idx 0: [14] -> 14
+      // idx 1: [12, 14] -> 13
+      // idx 2: [10, 12, 14] -> 12
+      // idx 3: [8, 10, 12, 14] -> 11
+      // idx 4: [5, 8, 10, 12, 14] -> 10
+      // idx 5: [4.9, 5, 8, 10, 12] -> 8
+      // idx 6: [3, 4.9, 5, 8, 10] -> 5
+      // instCnt (<5): 4.9 and 3.0 = 2 of 7 => Math.round(2/7*100) = 29% (5.0 NOT counted!)
+      { ts: now - 3*DAY, id: 'm3_r5', st: 'review', q: 'good', maxSec: 5.0 },
+      { ts: now - 7*DAY, id: 'm3_r1', st: 'review', q: 'good', maxSec: 14.0 },
+      { ts: now - 5*DAY, id: 'm3_r3', st: 'review', q: 'good', maxSec: 10.0 },
+      { ts: now - 1*DAY, id: 'm3_r7', st: 'review', q: 'good', maxSec: 3.0 },
+      { ts: now - 6*DAY, id: 'm3_r2', st: 'review', q: 'good', maxSec: 12.0 },
+      { ts: now - 2*DAY, id: 'm3_r6', st: 'review', q: 'good', maxSec: 4.9 },
+      { ts: now - 4*DAY, id: 'm3_r4', st: 'review', q: 'good', maxSec: 8.0 },
+      // Excluded entries:
+      { ts: now - 1*DAY, id: 'm3_x1', st: 'learning', q: 'good', maxSec: 2.0 },
+      { ts: now - 1*DAY, id: 'm3_x2', st: 'relearning', q: 'good', maxSec: 2.0 },
+      { ts: now - 1*DAY, id: 'm3_x3', st: 'new', q: 'good', maxSec: 2.0 },
+      { ts: now - 1*DAY, id: 'm3_x4', st: 'review', q: 'hard', maxSec: 15.0 },
+      { ts: now - 1*DAY, id: 'm3_x5', st: 'review', q: 'again', maxSec: 20.0 },
+      { ts: now - 1*DAY, id: 'm3_x6', st: 'review', q: 'good', flag: 'sd', maxSec: 1.5 },
+      { ts: now - 1*DAY, id: 'm3_x7', st: 'review', q: 'good', ovr: 'easy', maxSec: 1.5 },
+      { ts: now - 1*DAY, id: 'm3_x8', st: 'review', q: 'good', abandoned: 1, maxSec: 1.5 },
+      { ts: now - 1*DAY, id: 'm3_x9', st: 'review', q: 'good', maxSec: 0 },
+      { ts: now - 1*DAY, id: 'm3_x10', st: 'review', q: 'good', maxSec: -2 },
+      { ts: now - 1*DAY, id: 'm3_x11', st: 'review', q: 'good', maxSec: NaN },
+      { ts: now - 1*DAY, id: 'm3_x12', st: 'review', q: 'good', maxSec: Infinity },
+      { ts: now - 1*DAY, id: 'm3_x13', st: 'review', q: 'good', maxSec: '4.0' },
+      { ts: now - 1*DAY, id: 'm3_x14', st: 'review', q: 'good', maxSec: true }
+    ];
+    GAME_SCAN = {
+      lapses: new Map([['w|l1', { resolved: true }]]),
+      hesitations: new Map([
+        ['w|h1', { resolved: true }],
+        ['w|h2', { resolved: true }],
+        ['w|h3', { resolved: false }]
+      ]),
+      gameDepths: GAME_SCAN.gameDepths
+    };
+    const rfx = computeReflexStats(now);
+    const meds = rfx.points.map(p => p.med);
+    const reflexMathOk = rfx.sampleCnt === 7 && rfx.points.length === 7 &&
+      JSON.stringify(meds) === JSON.stringify([14, 13, 12, 11, 10, 8, 5]) &&
+      rfx.firstMed === 14 && rfx.lastMed === 5 && rfx.delta === -9 &&
+      rfx.instPct === 29 && rfx.pausesFixed === 2 && rfx.pausesTotal === 3;
+
+    // 65-point reflex series: bounded to last 60 points with rolling median computed on full series
+    const bigRl = [];
+    for(let i = 0; i < 65; i++){
+      bigRl.push({ ts: now - (70 - i)*3600000, id: 'm3_b' + i, st: 'review', q: 'good', maxSec: i < 5 ? 20 : 4 });
+    }
+    const savedRl = REVLOG;
+    REVLOG = bigRl;
+    const rfx65 = computeReflexStats(now);
+    const reflexCap60Ok = rfx65.sampleCnt === 65 && rfx65.points.length === 60 && rfx65.points[0].med === 20 && rfx65.lastMed === 4 && rfx65.delta === -16;
+    REVLOG = savedRl;
+
+    // 8. #statsPanel M3 HTML/SVG rendering (empty, single-point, seeded, extreme maxSec, XSS, REPS_V4)
+    const savedPe = POS_ERR, savedGs = GAME_SCAN, savedGc = GAME_CACHE;
+    POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null; GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const htmlEmpty = $('statsPanel').innerHTML;
+    const htmlEmptyOk = htmlEmpty.includes('id="stConqCard"') && htmlEmpty.includes('id="stReflexCard"') &&
+      htmlEmpty.includes('No weak spots') && htmlEmpty.includes('OTB Proven <b>--</b>') &&
+      htmlEmpty.includes('viewBox="0 0 300 58"') && htmlEmpty.includes('data-guide="10s"') && htmlEmpty.includes('data-guide="13s"') &&
+      htmlEmpty.includes('stroke-dasharray="3 3"') && htmlEmpty.includes('Complete clean reviews to plot speed') &&
+      !htmlEmpty.includes('<polyline') && !htmlEmpty.includes('OTB Depth') &&
+      !htmlEmpty.includes('NaN') && !htmlEmpty.includes('Infinity') && !htmlEmpty.includes('undefined');
+
+    // Single-point reflex HTML
+    REVLOG = [{ ts: now - DAY, id: 'm3_one', st: 'review', q: 'good', maxSec: 6.4 }];
+    const htmlOne = buildStatsM3CardsHtml(now);
+    const htmlOneOk = htmlOne.includes('<circle') && !htmlOne.includes('<polyline') && htmlOne.includes('6.4s') && !htmlOne.includes('NaN');
+
+    // Extreme maxSec (120s, 300s, 10000s) clamping & >=8.5px guide label separation check
+    const parseGuideLblYs = html => {
+      const m13 = html.match(/y="([^"]+)"[^>]*>13s<\\/text>/);
+      const m10 = html.match(/y="([^"]+)"[^>]*>10s<\\/text>/);
+      return [m13 ? parseFloat(m13[1]) : NaN, m10 ? parseFloat(m10[1]) : NaN];
+    };
+    REVLOG = [
+      { ts: now - 2*DAY, id: 'm3_e1', st: 'review', q: 'good', maxSec: 120 },
+      { ts: now - 1*DAY, id: 'm3_e2', st: 'review', q: 'good', maxSec: 110 }
+    ];
+    const htmlExt = buildStatsM3CardsHtml(now);
+    const htmlExtOk = htmlExt.includes('<polyline') && !htmlExt.includes('NaN') && !htmlExt.includes('Infinity') && !htmlExt.includes('undefined');
+
+    let guideLabelGapOk = true;
+    for(const bigV of [300, 10000]){
+      REVLOG = [
+        { ts: now - 3*DAY, id: 'm3_g1', st: 'review', q: 'good', maxSec: 5 },
+        { ts: now - 2*DAY, id: 'm3_g2', st: 'review', q: 'good', maxSec: bigV },
+        { ts: now - 1*DAY, id: 'm3_g3', st: 'review', q: 'good', maxSec: bigV }
+      ];
+      const hBig = buildStatsM3CardsHtml(now);
+      const [y13L, y10L] = parseGuideLblYs(hBig);
+      if(!(Number.isFinite(y13L) && Number.isFinite(y10L) && y13L >= 8 && y13L <= 46.5 && y10L <= 55 && (y10L - y13L) >= 8.5 - 1e-9)){
+        guideLabelGapOk = false;
+      }
+    }
+
+    // Overflow-safe calcMedian & computeReflexStats / SVG plotting at 1e308 and 2e307
+    const medBigEven = calcMedian([1e308, 1e308]);
+    REVLOG = [{ ts: now - 2*DAY, id: 'm3_ov1', st: 'review', q: 'good', maxSec: 1e308 }];
+    const rfx1e308One = computeReflexStats(now);
+    const h1e308One = buildStatsM3CardsHtml(now);
+    const [y13Ov1, y10Ov1] = parseGuideLblYs(h1e308One);
+
+    REVLOG = [
+      { ts: now - 2*DAY, id: 'm3_ov2a', st: 'review', q: 'good', maxSec: 1e308 },
+      { ts: now - 1*DAY, id: 'm3_ov2b', st: 'review', q: 'good', maxSec: 1e308 }
+    ];
+    const rfx1e308Two = computeReflexStats(now);
+    const h1e308Two = buildStatsM3CardsHtml(now);
+
+    REVLOG = [
+      { ts: now - 3*DAY, id: 'm3_ov3a', st: 'review', q: 'good', maxSec: 5 },
+      { ts: now - 2*DAY, id: 'm3_ov3b', st: 'review', q: 'good', maxSec: 2e307 },
+      { ts: now - 1*DAY, id: 'm3_ov3c', st: 'review', q: 'good', maxSec: 2e307 }
+    ];
+    const rfx2e307 = computeReflexStats(now);
+    const h2e307 = buildStatsM3CardsHtml(now);
+    const [y13Ov3, y10Ov3] = parseGuideLblYs(h2e307);
+
+    const overflowSafeOk = medBigEven === 1e308 && Number.isFinite(medBigEven) &&
+      rfx1e308One.points.length === 1 && rfx1e308One.points[0].raw === 1e308 && rfx1e308One.points[0].med === 1e308 && rfx1e308One.delta === null &&
+      h1e308One.includes('cy="6"') && !h1e308One.includes('cy="52"') &&
+      !h1e308One.includes('Infinity') && !h1e308One.includes('NaN') && !h1e308One.includes('undefined') &&
+      (y10Ov1 - y13Ov1) >= 8.5 - 1e-9 &&
+      rfx1e308Two.points.length === 2 && rfx1e308Two.firstMed === 1e308 && rfx1e308Two.lastMed === 1e308 && rfx1e308Two.delta === 0 &&
+      h1e308Two.includes('cy="6"') && !h1e308Two.includes('cy="52"') &&
+      !h1e308Two.includes('Infinity') && !h1e308Two.includes('NaN') && !h1e308Two.includes('undefined') &&
+      rfx2e307.points.length === 3 && rfx2e307.points.every(p => Number.isFinite(p.raw) && Number.isFinite(p.med)) &&
+      rfx2e307.firstMed === 5 && rfx2e307.lastMed === 2e307 && rfx2e307.delta === 2e307 &&
+      h2e307.includes('cy="6"') && !h2e307.includes('cy="52"') &&
+      !h2e307.includes('Infinity') && !h2e307.includes('NaN') && !h2e307.includes('undefined') &&
+      (y10Ov3 - y13Ov3) >= 8.5 - 1e-9;
+
+    // Seeded #statsPanel HTML check
+    POS_ERR = savedPe; GAME_SCAN = savedGs; GAME_CACHE = savedGc; REVLOG = savedRl;
+    REVLOG.push(
+      { ts: now - 1*DAY, id: 'm3_z1', q: 'again', zone: 'trunk', gf: 3 },
+      { ts: now - 2*DAY, id: 'm3_z2', q: 'partial', zone: 'branch', gf: 2 },
+      { ts: now - 3*DAY, id: 'm3_z3', q: 'again', zone: 'mid' },
+      { ts: now - 4*DAY, id: 'm3_z4', q: 'partial', zone: 'tail' }
+    );
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const htmlSeed = $('statsPanel').innerHTML;
+    const htmlSeedOk = htmlSeed.includes('id="stConqCard"') && htmlSeed.includes('id="stReflexCard"') &&
+      htmlSeed.includes('Fixed <b class="st-ok-num">6/10</b>') &&
+      htmlSeed.includes('OTB Proven <b>3/4</b>') &&
+      htmlSeed.includes('Median fix <b>6.5d</b>') &&
+      htmlSeed.includes('OTB Depth <b>+') &&
+      htmlSeed.includes('Fresh <b>1</b>') && htmlSeed.includes('Cooling <b>3</b>') && htmlSeed.includes('Fixed <b>6</b>') &&
+      htmlSeed.includes('Blanked (gf&gt;=2): <b>2</b>') &&
+      (htmlSeed.match(/class="st-z-row"/g) || []).length === 4 &&
+      htmlSeed.includes('viewBox="0 0 300 58"') && htmlSeed.includes('<polyline') && htmlSeed.includes('is-fast') &&
+      htmlSeed.includes('Instinctive (&lt;5s): <b>29%</b>') && htmlSeed.includes('OTB pauses fixed: <b>2/3</b>') &&
+      !htmlSeed.includes('NaN') && !htmlSeed.includes('Infinity') && !htmlSeed.includes('undefined');
+    $('statsPanel').style.display = 'none';
+
+    // XSS safety + REPS_V4 round-trip
+    POS_ERR.pk_xss = { streak: 0, lastOk: 0, moves: { '<img src=x onerror=alert(1)>': { cnt: 2, last: now - DAY, first: now - 2*DAY } } };
+    const xssHtml = buildStatsM3CardsHtml(now);
+    const xssSafe = !xssHtml.includes('<img') && !xssHtml.includes('onerror=');
+    delete POS_ERR.pk_xss;
+    // Remove corrupt test keys before REPS_V4 round-trip
+    delete POS_ERR.corruptNull; delete POS_ERR.corruptArr; delete POS_ERR.corruptNoMoves; delete POS_ERR.corruptBadVal;
+    const enc = encodeSave();
+    const dec = JSON.parse(decodeURIComponent(escape(atob(enc.slice('REPS_V4:'.length)))));
+    const beforeCq = computeConquestStats(now);
+    const beforeRfx = computeReflexStats(now);
+    POS_ERR = { _migrated: 1 }; REVLOG = [];
+    await applySavePayload(enc);
+    const afterCq = computeConquestStats(now);
+    const afterRfx = computeReflexStats(now);
+    const repsV4Ok = enc.startsWith('REPS_V4:') && dec.v === 4 && !('gameCache' in dec) &&
+      afterCq.fixed === beforeCq.fixed && afterCq.total === beforeCq.total &&
+      afterCq.medianFixDays === beforeCq.medianFixDays && afterCq.blankedCnt === beforeCq.blankedCnt &&
+      afterRfx.sampleCnt === beforeRfx.sampleCnt && afterRfx.delta === beforeRfx.delta;
+
+    clearGameCache();
+    return {
+      scanDepthsOk, cqEmptyOk, oddMedOk, evenMedOk, otbOk, badMapOk, zonesOk,
+      depthUnder10Null, depth12Ok, depthFilteredNull,
+      reflexMathOk, reflexCap60Ok, htmlEmptyOk, htmlOneOk, htmlExtOk, guideLabelGapOk, overflowSafeOk, htmlSeedOk, xssSafe, repsV4Ok
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 check failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });

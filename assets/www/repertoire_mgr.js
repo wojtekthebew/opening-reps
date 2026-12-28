@@ -833,6 +833,36 @@ function guessGid(side, keys, ply){
   const _ag=allGroups(); const g=_ag.find(x=>x.side===side && S.activeGids.includes(x.id)) || _ag.find(x=>x.side===side);
   return g ? g.id : null;
 }
+function matchedActiveGid(side, keys, moves, depthPly){
+  if(!(depthPly >= 1)) return null;
+  const idx = ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side];
+  if(!idx) return null;
+  const maxK = Math.min(depthPly - 1, moves.length - 1, keys.length - 1);
+  for(let k = maxK; k >= 0; k--){
+    const ents = idx.get(keys[k]);
+    if(!ents || !ents.length) continue;
+    const mv = moves[k];
+    const matchEnt = mv
+      ? ents.find(e => e.move && e.move.from === mv.from && e.move.to === mv.to && (e.move.promo || '') === (mv.promo || ''))
+      : null;
+    const targetEnts = matchEnt ? [matchEnt] : (k >= 1 ? ents : []);
+    if(!targetEnts.length) continue;
+    const tally = {}, seen = new Set();
+    for(let i = 0; i < targetEnts.length; i++){
+      const ls = targetEnts[i].lines || [];
+      for(let j = 0; j < ls.length; j++){
+        const l = ls[j] && ls[j].l;
+        if(l && tierOf(l) === 'core' && isActiveLine(l) && !seen.has(l.id)){
+          seen.add(l.id);
+          tally[l.gid] = (tally[l.gid] || 0) + 1;
+        }
+      }
+    }
+    const best = Object.keys(tally).sort((a, b) => tally[b] - tally[a])[0];
+    if(best) return best;
+  }
+  return null;
+}
 const plyLabel=(ply, san)=>(Math.floor(ply/2)+1)+(ply%2===0?'. ':'... ')+san;
 
 const GAME_REPLAY_CACHE = new Map();
@@ -1074,6 +1104,8 @@ function analyzeGames(rawOrGames, user, filterOpt){
     skipped: preSkipped,
     fully: 0,
     depthSum: 0,
+    gameDepths: [],
+    gidDepths: new Map(),
     ts: now,
     source: isRaw ? 'raw' : 'cache',
     unseenHits: new Map(),
@@ -1143,7 +1175,8 @@ function analyzeGames(rawOrGames, user, filterOpt){
     }
 
     res.games++;
-    res.depthSum += Math.min(walk.dev, moves.length);
+    const depthPly = Math.min(walk.dev, moves.length);
+    res.depthSum += depthPly;
 
     let score = (g.score === 1 || g.score === 0.5 || g.score === 0) ? g.score : null;
     if(score === null && g.result){
@@ -1151,7 +1184,8 @@ function analyzeGames(rawOrGames, user, filterOpt){
       else if(g.result === '0-1') score = side === 'b' ? 1 : 0;
       else if(g.result === '1/2-1/2') score = 0.5;
     }
-    const gameTs = (+g.ts > 0) ? +g.ts : now;
+    const depthTs = (typeof g.ts === 'number' && Number.isFinite(g.ts) && g.ts > 0) ? g.ts : 0;
+    const gameTs = depthTs > 0 ? depthTs : now;
     const label = g.id || ('Game ' + res.games);
 
     // Mix Blind Spots: when active bookWalk exits early (<4 plies), check ALL_POS_INDEX (inactive groups or Alt lines)
@@ -1173,6 +1207,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
         }
       }
       if(bestBs && bestBs.allDev >= Math.max(4, walk.dev + 2)){
+        res.gameDepths.push({ ts: depthTs, depthPly, gid: null });
         let bs = res.blindSpots.get(bestBs.gid);
         if(!bs){
           bs = {
@@ -1196,6 +1231,15 @@ function analyzeGames(rawOrGames, user, filterOpt){
         if(bestBs.isInactive) bs.reason = 'inactive';
         continue;
       }
+    }
+
+    const depthGid = (walk.dev >= 1) ? matchedActiveGid(side, keys, moves, depthPly) : null;
+    res.gameDepths.push({ ts: depthTs, depthPly, gid: depthGid });
+    if(depthGid){
+      let gd = res.gidDepths.get(depthGid);
+      if(!gd){ gd = { sumPly: 0, count: 0 }; res.gidDepths.set(depthGid, gd); }
+      gd.sumPly += depthPly;
+      gd.count++;
     }
 
     // In-book clock hesitations (Blitz & Rapid only; Classical >=30m and Bullet never flagged)

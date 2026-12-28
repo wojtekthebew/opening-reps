@@ -1,14 +1,22 @@
 // ======================= OPENING REPS v32 — FSRS-5, SRS, QUEUE & GRADING =======================
 function posErrStatus(entry, now){
-  if(!entry || !entry.moves) return null;
+  if(!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if(!entry.moves || typeof entry.moves !== 'object' || Array.isArray(entry.moves)) return null;
   const vals = Object.values(entry.moves);
   if(!vals.length) return null;
   let cnt = 0, latest = 0;
-  vals.forEach(v=>{ cnt += (v.cnt||0); if((v.last||0) > latest) latest = v.last; });
+  vals.forEach(v=>{
+    if(!v || typeof v !== 'object') return;
+    const c = (typeof v.cnt === 'number' && Number.isFinite(v.cnt) && v.cnt > 0) ? v.cnt : 0;
+    const ls = (typeof v.last === 'number' && Number.isFinite(v.last) && v.last > 0) ? v.last : 0;
+    cnt += c;
+    if(ls > latest) latest = ls;
+  });
   if(!cnt) return null;
-  const t = now || Date.now();
-  const streak = entry.streak || 0;
-  if(streak >= 3 && (!latest || latest <= (entry.lastOk || 0))) return { tier:'fixed', cnt, latest, streak, weight:0, label:'✓ Fixed' };
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const streak = (typeof entry.streak === 'number' && Number.isFinite(entry.streak) && entry.streak > 0) ? entry.streak : 0;
+  const lastOk = (typeof entry.lastOk === 'number' && Number.isFinite(entry.lastOk) && entry.lastOk > 0) ? entry.lastOk : 0;
+  if(streak >= 3 && (!latest || latest <= lastOk)) return { tier:'fixed', cnt, latest, streak, weight:0, label:'✓ Fixed' };
   if(!latest) return { tier:'old', cnt, latest:0, streak, weight:0.25 * cnt, label:'old' };
   const ageDays = Math.max(0, (t - latest) / DAY);
   const decay = Math.pow(0.5, ageDays / 10);
@@ -1613,3 +1621,185 @@ function computeRhythm30d(now){
   }
   return out;
 }
+
+function round1(v){
+  if(typeof v !== 'number' || !Number.isFinite(v)) return null;
+  const r = Math.abs(v) >= 1e15 ? v : (Math.round(v * 10) / 10);
+  return r === 0 ? 0 : r;
+}
+
+function calcMedian(arr){
+  if(!Array.isArray(arr) || !arr.length) return null;
+  const s = arr.slice().sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  const val = (s.length % 2 === 1) ? s[mid] : ((s[mid - 1] / 2) + (s[mid] / 2));
+  return round1(val);
+}
+
+function computeConquestStats(now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  let fixed = 0, total = 0, fresh = 0, cooling = 0;
+  const fixDaysArr = [];
+  const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : {};
+  const peKeys = Object.keys(peMap);
+  for(let i = 0; i < peKeys.length; i++){
+    const pk = peKeys[i];
+    if(pk === '_migrated' || pk.startsWith('_')) continue;
+    const pe = peMap[pk];
+    if(!pe || typeof pe !== 'object' || Array.isArray(pe)) continue;
+    const st = posErrStatus(pe, t);
+    if(!st) continue;
+    total++;
+    if(st.tier === 'fixed'){
+      fixed++;
+      if(pe.moves && typeof pe.moves === 'object' && !Array.isArray(pe.moves)){
+        let minFirst = Infinity;
+        const mVals = Object.values(pe.moves);
+        for(let j = 0; j < mVals.length; j++){
+          const mv = mVals[j];
+          if(!mv || typeof mv !== 'object') continue;
+          const f = mv.first;
+          if(typeof f === 'number' && Number.isFinite(f) && f > 0 && f < minFirst){
+            minFirst = f;
+          }
+        }
+        const lastOk = pe.lastOk;
+        if(minFirst < Infinity && typeof lastOk === 'number' && Number.isFinite(lastOk) && lastOk >= minFirst){
+          fixDaysArr.push((lastOk - minFirst) / DAY);
+        }
+      }
+    } else if(st.tier === 'fresh'){
+      fresh++;
+    } else {
+      // Fold 'old' into cooling so fresh + cooling + fixed === total always holds
+      cooling++;
+    }
+  }
+  const medianFixDays = calcMedian(fixDaysArr);
+
+  let otbProven = 0, otbTotal = 0;
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object') ? GAME_SCAN : null;
+  if(gs){
+    if(gs.lapses instanceof Map){
+      gs.lapses.forEach(e => {
+        if(!e || typeof e !== 'object') return;
+        otbTotal++;
+        if(e.resolved) otbProven++;
+      });
+    }
+    if(gs.hesitations instanceof Map){
+      gs.hesitations.forEach(h => {
+        if(!h || typeof h !== 'object') return;
+        otbTotal++;
+        if(h.resolved) otbProven++;
+      });
+    }
+  }
+
+  const zones = { trunk: 0, branch: 0, mid: 0, tail: 0 };
+  let blankedCnt = 0;
+  const rlCutoff = t - 30 * DAY;
+  const rlArr = (typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)) ? REVLOG : [];
+  for(let i = 0; i < rlArr.length; i++){
+    const e = rlArr[i];
+    if(!e || typeof e !== 'object') continue;
+    if(typeof e.ts !== 'number' || !Number.isFinite(e.ts) || e.ts < rlCutoff) continue;
+    if(e.flag || e.ovr === 'easy') continue;
+    const z = e.zone;
+    if(z === 'clean' || z === 'hesitation' || (e.q === 'good' && !e.ovr)) continue;
+    if(z === 'trunk') zones.trunk++;
+    else if(z === 'branch') zones.branch++;
+    else if(z === 'mid' || z === 'trap_punchline') zones.mid++;
+    else if(z === 'tail') zones.tail++;
+    if(typeof e.gf === 'number' && Number.isFinite(e.gf) && e.gf >= 2){
+      blankedCnt++;
+    }
+  }
+  const zoneTotal = zones.trunk + zones.branch + zones.mid + zones.tail;
+
+  let depthDelta = null;
+  const gc = (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && typeof GAME_CACHE === 'object') ? GAME_CACHE : null;
+  if(gc && Array.isArray(gc.games) && gc.games.length >= 10 && gs && Array.isArray(gs.gameDepths)){
+    const valid = [];
+    for(let i = 0; i < gs.gameDepths.length; i++){
+      const d = gs.gameDepths[i];
+      if(!d || typeof d !== 'object') continue;
+      const ts = d.ts, dp = d.depthPly;
+      if(typeof ts === 'number' && Number.isFinite(ts) && ts > 0 &&
+         typeof dp === 'number' && Number.isFinite(dp) && dp >= 0){
+        valid.push({ ts, depthPly: dp, idx: i });
+      }
+    }
+    if(valid.length >= 10){
+      valid.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+      const mid = Math.floor(valid.length / 2);
+      let olderSum = 0, newerSum = 0;
+      for(let i = 0; i < mid; i++) olderSum += valid[i].depthPly;
+      for(let i = mid; i < valid.length; i++) newerSum += valid[i].depthPly;
+      const olderMeanPly = Number.isFinite(olderSum)
+        ? (olderSum / mid)
+        : valid.slice(0, mid).reduce((acc, x) => acc + x.depthPly / mid, 0);
+      const newerCnt = valid.length - mid;
+      const newerMeanPly = Number.isFinite(newerSum)
+        ? (newerSum / newerCnt)
+        : valid.slice(mid).reduce((acc, x) => acc + x.depthPly / newerCnt, 0);
+      const olderAvg = round1(olderMeanPly / 2);
+      const newerAvg = round1(newerMeanPly / 2);
+      const delta = (olderAvg !== null && newerAvg !== null) ? round1(newerAvg - olderAvg) : null;
+      if(olderAvg !== null && newerAvg !== null && delta !== null){
+        depthDelta = {
+          olderAvg,
+          newerAvg,
+          delta,
+          sampleCnt: valid.length
+        };
+      }
+    }
+  }
+
+  return { fixed, total, fresh, cooling, medianFixDays, otbProven, otbTotal, zones, zoneTotal, blankedCnt, depthDelta };
+}
+
+function computeReflexStats(now){
+  const rlArr = (typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)) ? REVLOG : [];
+  const clean = [];
+  for(let i = 0; i < rlArr.length; i++){
+    const e = rlArr[i];
+    if(!e || typeof e !== 'object') continue;
+    if(e.st !== 'review' || e.q !== 'good' || e.flag || e.ovr || e.abandoned) continue;
+    if(typeof e.maxSec !== 'number' || !Number.isFinite(e.maxSec) || e.maxSec <= 0) continue;
+    const ts = (typeof e.ts === 'number' && Number.isFinite(e.ts)) ? e.ts : 0;
+    clean.push({ ts, raw: e.maxSec, idx: i });
+  }
+  clean.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
+
+  const allPts = [];
+  let instCnt = 0;
+  for(let i = 0; i < clean.length; i++){
+    if(clean[i].raw < 5) instCnt++;
+    const start = Math.max(0, i - 4);
+    const win = [];
+    for(let j = start; j <= i; j++) win.push(clean[j].raw);
+    const med = calcMedian(win);
+    allPts.push({ ts: clean[i].ts, raw: round1(clean[i].raw), med });
+  }
+  const points = allPts.length > 60 ? allPts.slice(-60) : allPts;
+  const sampleCnt = clean.length;
+  const firstMed = points.length ? points[0].med : null;
+  const lastMed = points.length ? points[points.length - 1].med : null;
+  const delta = (points.length >= 2 && firstMed !== null && lastMed !== null) ? round1(lastMed - firstMed) : null;
+  const instPct = sampleCnt > 0 ? Math.round((instCnt / sampleCnt) * 100) : null;
+
+  let pausesFixed = 0, pausesTotal = 0;
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object') ? GAME_SCAN : null;
+  if(gs && gs.hesitations instanceof Map){
+    gs.hesitations.forEach(h => {
+      if(!h || typeof h !== 'object') return;
+      pausesTotal++;
+      if(h.resolved) pausesFixed++;
+    });
+  }
+
+  return { points, firstMed, lastMed, delta, instPct, pausesFixed, pausesTotal, sampleCnt };
+}
+

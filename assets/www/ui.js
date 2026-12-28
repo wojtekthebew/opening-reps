@@ -2766,6 +2766,133 @@ function buildStatsM2CardHtml(coreLines, now){
   '</div>';
 }
 
+function buildStatsM3CardsHtml(now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const c = computeConquestStats(t);
+  const r = computeReflexStats(t);
+
+  const fixedBadge = c.total > 0
+    ? ('Fixed <b' + (c.fixed > 0 ? ' class="st-ok-num"' : '') + '>' + c.fixed + '/' + c.total + '</b>')
+    : 'No weak spots';
+  const otbTxt = c.otbTotal > 0 ? (c.otbProven + '/' + c.otbTotal) : '--';
+  const kpis = [
+    '<span class="st-conq-kpi" data-kpi="otb">OTB Proven <b>' + escHtml(otbTxt) + '</b></span>'
+  ];
+  if(c.medianFixDays !== null && Number.isFinite(c.medianFixDays)){
+    kpis.push('<span class="st-conq-kpi" data-kpi="median">Median fix <b>' + escHtml(c.medianFixDays.toFixed(1) + 'd') + '</b></span>');
+  }
+  if(c.depthDelta && Number.isFinite(c.depthDelta.delta)){
+    const dSign = c.depthDelta.delta > 0 ? '+' : '';
+    const dCls = c.depthDelta.delta > 0 ? ' is-pos' : (c.depthDelta.delta < 0 ? ' is-neg' : '');
+    const dTitle = 'Older half: ' + c.depthDelta.olderAvg.toFixed(1) + 'm -> Newer half: ' + c.depthDelta.newerAvg.toFixed(1) + 'm (' + c.depthDelta.sampleCnt + ' games)';
+    kpis.push('<span class="st-conq-kpi' + dCls + '" data-kpi="depth" title="' + escHtml(dTitle) + '">OTB Depth <b>' + escHtml(dSign + c.depthDelta.delta.toFixed(1) + 'm') + '</b></span>');
+  }
+
+  const maxZone = Math.max(1, c.zones.trunk, c.zones.branch, c.zones.mid, c.zones.tail);
+  const zoneSpecs = [
+    ['trunk', 'Trunk', c.zones.trunk],
+    ['branch', 'Branch', c.zones.branch],
+    ['mid', 'Mid', c.zones.mid],
+    ['tail', 'Tail', c.zones.tail]
+  ];
+  const zoneBarsHtml = zoneSpecs.map(z => {
+    const pct = z[2] > 0 ? Math.max(4, Math.round((z[2] / maxZone) * 100)) : 0;
+    return '<div class="st-z-row" data-zone="' + z[0] + '">' +
+      '<span class="st-z-lbl">' + escHtml(z[1]) + '</span>' +
+      '<div class="st-z-trk"><div class="st-z-fill z-' + z[0] + '" style="width:' + pct + '%"></div></div>' +
+      '<span class="st-z-cnt">' + z[2] + '</span>' +
+    '</div>';
+  }).join('');
+
+  const conqHtml = '<div class="st-m3-card" id="stConqCard">' +
+    '<div class="st-m2-hd"><span class="st-m2-ttl">Weak-Spot Conquest</span><span class="st-m2-meta">' + fixedBadge + '</span></div>' +
+    '<div class="st-conq-kpis">' + kpis.join('') + '</div>' +
+    '<div class="st-conq-pipe" aria-label="Weak-spot pipeline">' +
+      '<span class="st-pipe-pill p-fresh" data-pipe="fresh">Fresh <b>' + c.fresh + '</b></span>' +
+      '<span class="st-pipe-arr" aria-hidden="true">→</span>' +
+      '<span class="st-pipe-pill p-cool" data-pipe="cooling">Cooling <b>' + c.cooling + '</b></span>' +
+      '<span class="st-pipe-arr" aria-hidden="true">→</span>' +
+      '<span class="st-pipe-pill p-fix" data-pipe="fixed">Fixed <b>' + c.fixed + '</b></span>' +
+    '</div>' +
+    '<div class="st-conq-zones">' +
+      '<div class="st-conq-zhd"><span>30d Error Zones</span><span class="st-blank-b" data-blanked="' + c.blankedCnt + '">Blanked (gf&gt;=2): <b>' + c.blankedCnt + '</b></span></div>' +
+      zoneBarsHtml +
+    '</div>' +
+  '</div>';
+
+  // Reflex Speed SVG Sparkline (viewBox 0 0 300 58)
+  let deltaHtml = '<span class="st-rfx-delta">--</span>';
+  if(r.points.length >= 2 && r.delta !== null && Number.isFinite(r.delta) && Number.isFinite(r.firstMed) && Number.isFinite(r.lastMed)){
+    const sgn = r.delta > 0 ? '+' : '';
+    const dCls = r.delta < 0 ? ' is-fast' : (r.delta > 0 ? ' is-slow' : '');
+    const txt = r.firstMed.toFixed(1) + 's → ' + r.lastMed.toFixed(1) + 's (' + sgn + r.delta.toFixed(1) + 's)';
+    deltaHtml = '<span class="st-rfx-delta' + dCls + '">' + escHtml(txt) + '</span>';
+  } else if(r.points.length === 1 && r.lastMed !== null && Number.isFinite(r.lastMed)){
+    deltaHtml = '<span class="st-rfx-delta">' + escHtml(r.lastMed.toFixed(1) + 's') + '</span>';
+  }
+
+  let maxMed = 0;
+  for(let i = 0; i < r.points.length; i++){
+    const mVal = r.points[i] && r.points[i].med;
+    if(typeof mVal === 'number' && Number.isFinite(mVal) && mVal > maxMed) maxMed = mVal;
+  }
+  const yMax = Math.max(16, maxMed >= 1e15 ? maxMed : Math.ceil(maxMed + 1));
+  const yTop = 6, yBot = 52;
+  const xLeft = 6, xRight = 272;
+  const yOf = sec => {
+    const val = (typeof sec === 'number' && Number.isFinite(sec)) ? sec : 0;
+    const clamped = Math.max(0, Math.min(yMax, val));
+    const rawY = yBot - (clamped / yMax) * (yBot - yTop);
+    return Math.round(Math.max(4, Math.min(54, rawY)) * 10) / 10;
+  };
+  const y10 = yOf(10);
+  const y13 = yOf(13);
+  const y13Lbl = Math.round(Math.min(46.5, Math.max(8, y13 - 1)) * 10) / 10;
+  const y10Lbl = Math.round(Math.min(55, Math.max(y13Lbl + 8.5, y10 + 3)) * 10) / 10;
+
+  let plotEl = '';
+  if(r.points.length >= 2){
+    const n = r.points.length;
+    const coords = r.points.map((pt, i) => {
+      const x = Math.round((xLeft + (i / (n - 1)) * (xRight - xLeft)) * 10) / 10;
+      const y = yOf(pt.med);
+      return [x, y];
+    });
+    const ptsAttr = coords.map(pt => pt[0] + ',' + pt[1]).join(' ');
+    const lastPt = coords[coords.length - 1];
+    const lineCls = (r.delta !== null && r.delta < 0) ? ' is-fast' : '';
+    plotEl = '<polyline class="st-rfx-line' + lineCls + '" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="' + ptsAttr + '" />' +
+      '<circle class="st-rfx-dot' + lineCls + '" cx="' + lastPt[0] + '" cy="' + lastPt[1] + '" r="2.8" />';
+  } else if(r.points.length === 1){
+    const cy = yOf(r.points[0].med);
+    plotEl = '<circle class="st-rfx-dot" cx="139" cy="' + cy + '" r="3" />';
+  } else {
+    plotEl = '<text class="st-rfx-empty" x="139" y="34" text-anchor="middle">Complete clean reviews to plot speed</text>';
+  }
+
+  const instTxt = r.instPct !== null ? (r.instPct + '%') : '--';
+  const pauseTxt = r.pausesTotal > 0 ? (r.pausesFixed + '/' + r.pausesTotal) : String(r.pausesFixed);
+
+  const reflexHtml = '<div class="st-m3-card" id="stReflexCard">' +
+    '<div class="st-m2-hd"><span class="st-m2-ttl">Reflex Speed</span><span class="st-m2-meta">' + deltaHtml + '</span></div>' +
+    '<div class="st-rfx-wrap">' +
+      '<svg class="st-rfx-svg" viewBox="0 0 300 58" role="img" aria-label="Reflex speed sparkline" style="width:100%;height:auto;display:block">' +
+        '<line class="st-rfx-guide g-13" data-guide="13s" x1="4" y1="' + y13 + '" x2="274" y2="' + y13 + '" stroke-dasharray="3 3" />' +
+        '<text class="st-rfx-glbl" x="298" y="' + y13Lbl + '" text-anchor="end">13s</text>' +
+        '<line class="st-rfx-guide g-10" data-guide="10s" x1="4" y1="' + y10 + '" x2="274" y2="' + y10 + '" stroke-dasharray="3 3" />' +
+        '<text class="st-rfx-glbl" x="298" y="' + y10Lbl + '" text-anchor="end">10s</text>' +
+        plotEl +
+      '</svg>' +
+    '</div>' +
+    '<div class="st-rfx-foot">' +
+      '<span>Instinctive (&lt;5s): <b>' + escHtml(instTxt) + '</b></span>' +
+      '<span>OTB pauses fixed: <b>' + escHtml(pauseTxt) + '</b></span>' +
+    '</div>' +
+  '</div>';
+
+  return conqHtml + reflexHtml;
+}
+
 (function initStatsPanel(){
   const btn = $('statsTogBtn'), panel = $('statsPanel');
   if(!btn || !panel) return;
@@ -2905,6 +3032,7 @@ function buildStatsM2CardHtml(coreLines, now){
         '<div class="st-box"><div class="k">Blitz Best</div><div class="v">'+BLITZ_REC.bestScore+' (🔥 '+BLITZ_REC.bestStreak+')</div></div>' +
       '</div>' +
       buildStatsM2CardHtml(coreLines, now) +
+      buildStatsM3CardsHtml(now) +
       '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span style="display:flex;gap:4px">' +
         (mistakes.length?'<button id="stSpotAllBtn" class="st-sel" style="color:var(--acc);border-color:var(--acc)">⚡ Spot Drill</button>':'') +
         '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +

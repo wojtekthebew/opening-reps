@@ -310,6 +310,50 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 .st-rhy-sw.lv-2{background:rgba(47,191,113,.58);border-color:rgba(47,191,113,.75)}
 .st-rhy-sw.lv-3{background:var(--ok);border-color:#48d688}
 
+/* Milestone 3: Weak-Spot Conquest & OTB Proof Loop + Reflex Speed sparkline */
+.st-m3-card{background:var(--card);border:1px solid #2d333b;border-radius:8px;padding:8px 9px;margin:0 0 8px;min-width:0}
+.st-ok-num{color:var(--ok)}
+.st-conq-kpis{display:flex;flex-wrap:wrap;gap:4px 6px;margin:2px 0 6px}
+.st-conq-kpi{font-size:10px;color:var(--mute);background:#1a1f26;border:1px solid #2b313a;border-radius:999px;padding:1px 7px;white-space:nowrap}
+.st-conq-kpi b{color:var(--ink);font-weight:700}
+.st-conq-kpi.is-pos b{color:var(--ok)}
+.st-conq-kpi.is-neg b{color:var(--due)}
+.st-conq-pipe{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:0 0 7px}
+.st-pipe-pill{font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;border:1px solid #2e3540;background:#1a1f26;color:var(--ink);white-space:nowrap}
+.st-pipe-pill.p-fresh{background:rgba(224,82,82,.14);border-color:rgba(224,82,82,.38);color:#ff9b9b}
+.st-pipe-pill.p-cool{background:rgba(227,168,87,.14);border-color:rgba(227,168,87,.38);color:var(--acc)}
+.st-pipe-pill.p-fix{background:rgba(47,191,113,.14);border-color:rgba(47,191,113,.38);color:var(--ok)}
+.st-pipe-pill b{font-weight:700;color:inherit}
+.st-pipe-arr{font-size:10px;color:var(--mute)}
+.st-conq-zones{padding-top:6px;border-top:1px solid #2a3038}
+.st-conq-zhd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;font-size:10px;color:var(--mute);margin-bottom:4px}
+.st-blank-b{background:#1a1f26;border:1px solid #2d343e;border-radius:999px;padding:1px 6px;font-size:9.5px;color:var(--mute);white-space:nowrap}
+.st-blank-b b{color:var(--ink);font-weight:700}
+.st-z-row{display:flex;align-items:center;gap:6px;margin-top:3px;min-width:0}
+.st-z-lbl{width:42px;flex:none;font-size:10px;color:var(--mute);white-space:nowrap}
+.st-z-trk{flex:1;min-width:0;height:7px;background:#171b21;border:1px solid #272d36;border-radius:999px;overflow:hidden}
+.st-z-fill{height:100%;border-radius:999px;transition:width .15s}
+.st-z-fill.z-trunk{background:var(--bad)}
+.st-z-fill.z-branch{background:var(--due)}
+.st-z-fill.z-mid{background:var(--acc)}
+.st-z-fill.z-tail{background:var(--blu)}
+.st-z-cnt{min-width:20px;text-align:right;font-size:10px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;flex:none}
+.st-rfx-delta{font-size:10.5px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
+.st-rfx-delta.is-fast{color:var(--ok)}
+.st-rfx-delta.is-slow{color:var(--due)}
+.st-rfx-wrap{background:#171b21;border:1px solid #293039;border-radius:6px;padding:3px 4px;margin:2px 0 5px;overflow:hidden}
+.st-rfx-svg{width:100%;height:auto;display:block}
+.st-rfx-guide{stroke:rgba(227,168,87,.42);stroke-width:1}
+.st-rfx-guide.g-13{stroke:rgba(255,123,114,.42)}
+.st-rfx-glbl{fill:var(--mute);font-size:7.5px;font-family:ui-monospace,monospace}
+.st-rfx-line{stroke:var(--blu)}
+.st-rfx-line.is-fast{stroke:var(--ok)}
+.st-rfx-dot{fill:var(--blu)}
+.st-rfx-dot.is-fast{fill:var(--ok)}
+.st-rfx-empty{fill:var(--mute);font-size:9px}
+.st-rfx-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;font-size:10.5px;color:var(--mute)}
+.st-rfx-foot b{color:var(--ink);font-weight:700}
+
 .act-mix{margin-top:8px;padding-top:6px;border-top:1px solid #2d333b;font-size:11px}
 .act-mix-hd{display:flex;justify-content:space-between;align-items:center;color:var(--mute);margin-bottom:4px}
 .act-chips{display:flex;flex-wrap:wrap;gap:4px}

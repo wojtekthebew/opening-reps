@@ -191,6 +191,50 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         and m2_empty["pScrollW"] <= m2_empty["pClientW"] + 2,
         str(m2_empty),
     )
+    m3_empty = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const cq = document.getElementById('stConqCard');
+            const rf = document.getElementById('stReflexCard');
+            const svg = rf ? rf.querySelector('svg.st-rfx-svg') : null;
+            const guides = svg ? svg.querySelectorAll('line.st-rfx-guide[stroke-dasharray="3 3"]').length : 0;
+            const poly = svg ? svg.querySelector('polyline') : null;
+            const txt = ((cq ? cq.textContent : '') + ' ' + (rf ? rf.textContent : ''));
+            const pRect = p ? p.getBoundingClientRect() : null;
+            const svgRect = svg ? svg.getBoundingClientRect() : null;
+            return {
+                hasConq: !!cq,
+                hasReflex: !!rf,
+                hasNoWeak: txt.includes('No weak spots'),
+                hasOtbDash: txt.includes('OTB Proven --'),
+                hasViewBox: !!(svg && svg.getAttribute('viewBox') === '0 0 300 58'),
+                svgFits: !!(pRect && svgRect && svgRect.width > 100 && svgRect.right <= pRect.right + 1 && svgRect.left >= pRect.left - 1),
+                guides,
+                noPoly: !poly,
+                hasEmptySvgTxt: txt.includes('Complete clean reviews to plot speed'),
+                noBadNums: !txt.includes('NaN') && !txt.includes('undefined') && !txt.includes('Infinity'),
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p ? p.scrollWidth : 0,
+                pClientW: p ? p.clientWidth : 0
+            };
+        }"""
+    )
+    check(
+        "M3 empty #statsPanel renders Conquest & 300x58 Reflex SVG gracefully with 0 overflow",
+        m3_empty["hasConq"]
+        and m3_empty["hasReflex"]
+        and m3_empty["hasNoWeak"]
+        and m3_empty["hasOtbDash"]
+        and m3_empty["hasViewBox"]
+        and m3_empty["svgFits"]
+        and m3_empty["guides"] == 2
+        and m3_empty["noPoly"]
+        and m3_empty["hasEmptySvgTxt"]
+        and m3_empty["noBadNums"]
+        and m3_empty["docScrollW"] <= inner_w + 1
+        and m3_empty["pScrollW"] <= m3_empty["pClientW"] + 2,
+        str(m3_empty),
+    )
     page.click("#statsTogBtn")
 
     # 3. Hint disabled in Learn mode and after line ends in Drill
@@ -469,6 +513,145 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         and m2_seed["docScrollW"] <= inner_w + 1
         and m2_seed["pScrollW"] <= m2_seed["pClientW"] + 2,
         str(m2_seed),
+    )
+
+    # 3e. Milestone 3: Seeded #statsPanel Weak-Spot Conquest & OTB Proof Loop + Reflex Speed SVG sparkline
+    m3_seed = page.evaluate(
+        r"""() => {
+            const now = Date.now();
+            const savedSt = JSON.parse(JSON.stringify(ST));
+            const savedPm = JSON.parse(JSON.stringify(POS_M));
+            const savedPe = JSON.parse(JSON.stringify(POS_ERR));
+            const savedRl = JSON.parse(JSON.stringify(REVLOG));
+
+            ST = {}; POS_M = {}; REVLOG = [];
+            clearGameCache();
+
+            // Seed POS_ERR: 1 fresh, 1 cooling, 2 fixed (3.0d and 5.0d -> median 4.0d)
+            POS_ERR = {
+                _migrated: 1,
+                m3_fresh: { streak: 0, lastOk: 0, moves: { Bc4: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
+                m3_cool:  { streak: 1, lastOk: now - 2*DAY, moves: { d3: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
+                m3_fix1:  { streak: 3, lastOk: now - 2*DAY, moves: { h3: { cnt: 2, last: now - 3*DAY, first: now - 5*DAY } } },
+                m3_fix2:  { streak: 3, lastOk: now - 1*DAY, moves: { a3: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } }
+            };
+
+            // Seed 30d non-clean REVLOG across all 4 zones + 2 blanked (gf >= 2)
+            REVLOG.push(
+                { ts: now - 1*DAY, id: 'sc1', gid: 'sc', q: 'again', zone: 'trunk', st: 'review', ivl: 1, S: 1, D: 6, sec: 18, maxSec: 8, mp: 2, gf: 3 },
+                { ts: now - 2*DAY, id: 'sc2', gid: 'sc', q: 'partial', zone: 'branch', st: 'review', ivl: 2, S: 2, D: 5.5, sec: 16, maxSec: 7, mp: 1, gf: 2 },
+                { ts: now - 3*DAY, id: 'sc3', gid: 'sc', q: 'again', zone: 'mid', st: 'review', ivl: 1, S: 1, D: 6, sec: 20, maxSec: 9, mp: 2 },
+                { ts: now - 4*DAY, id: 'sc4', gid: 'sc', q: 'partial', zone: 'tail', st: 'review', ivl: 4, S: 4, D: 5, sec: 15, maxSec: 6, mp: 1 }
+            );
+            // Seed 10 clean review REVLOG entries decreasing 14.0 -> 4.2s (4 entries < 5s -> 40%)
+            const cleanSecs = [14.0, 13.2, 11.8, 10.4, 9.0, 7.6, 4.8, 4.6, 4.4, 4.2];
+            cleanSecs.forEach((ms, idx) => {
+                REVLOG.push({
+                    ts: now - (12 - idx)*DAY, id: 'sc_cln_' + idx, gid: 'sc', q: 'good', zone: 'clean',
+                    st: 'review', ivl: 10, S: 10, D: 5, sec: Math.round(ms * 2), maxSec: ms, mp: 0
+                });
+            });
+
+            // Seed 12 compact games: older 6 shallow (7 plies), newer 6 deep (16+ plies),
+            // including 1 resolved lapse on sc_potter_bb4 & 1 resolved blitz hesitation on 3.d4
+            const potter = ALL.find(l => l.id === 'sc_potter_bb4');
+            ST['sc_potter_bb4'] = { reps: 3, ivl: 5, ease: 2.5, due: now + 3*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 5, D: 5, lastRev: now - 1000 };
+            const shallowSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'];
+            const deepSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6'];
+            const lapseSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4+','c3','Be7','Bd3','Nf6'];
+            const hesSans = ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6'];
+            const hesClk = [300,300,296,296,254,290,250,285,245,280,240,275,235,270,230,265,225,260,220,255];
+            const games = [];
+            for (let i = 0; i < 6; i++) {
+                games.push({ id: 'm3_old_' + i, ts: now - (20 - i)*DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0.5, initSec: 300, incSec: 0, sans: shallowSans, clk: null });
+            }
+            games.push({ id: 'm3_new_0', ts: now - 7*DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1220, score: 0, initSec: 300, incSec: 0, sans: lapseSans, clk: null });
+            games.push({ id: 'm3_new_1', ts: now - 6*DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1230, score: 1, initSec: 300, incSec: 0, sans: hesSans, clk: hesClk });
+            for (let i = 2; i < 6; i++) {
+                games.push({ id: 'm3_new_' + i, ts: now - (6 - i)*DAY, side: 'w', speed: 'blitz', rated: true, oppElo: 1250, score: 1, initSec: 300, incSec: 0, sans: deepSans, clk: null });
+            }
+            // Mark hesitation position (ply 4 = 3.d4) proved in POS_M after gameTs
+            if (potter && potter.keys && potter.keys[4] && potter.moves && potter.moves[4]) {
+                POS_M[potter.keys[4]] = { ok: 4, last: now - 1000, bad: 0, S: 15, mv: moveKeyOf(potter.moves[4]) };
+            }
+            mergeGamesIntoCache(games, 'm3_e2e');
+            recomputeGameScan();
+
+            const panel = document.getElementById('statsPanel');
+            if (panel.style.display !== 'none') document.getElementById('statsTogBtn').click();
+            document.getElementById('statsTogBtn').click();
+
+            const cq = document.getElementById('stConqCard');
+            const rf = document.getElementById('stReflexCard');
+            const cqTxt = cq ? cq.textContent : '';
+            const rfTxt = rf ? rf.textContent : '';
+            const svg = rf ? rf.querySelector('svg.st-rfx-svg') : null;
+            const g10 = svg ? svg.querySelector('line[data-guide="10s"][stroke-dasharray="3 3"]') : null;
+            const g13 = svg ? svg.querySelector('line[data-guide="13s"][stroke-dasharray="3 3"]') : null;
+            const poly = svg ? svg.querySelector('polyline.st-rfx-line') : null;
+            const deltaEl = rf ? rf.querySelector('.st-rfx-delta') : null;
+            const zRows = cq ? [...cq.querySelectorAll('.st-z-row')] : [];
+            const zFillsOk = zRows.length === 4 && zRows.every(r => {
+                const f = r.querySelector('.st-z-fill');
+                return f && f.getBoundingClientRect().width > 0;
+            });
+            const pRect = panel.getBoundingClientRect();
+            const cqRect = cq ? cq.getBoundingClientRect() : null;
+            const rfRect = rf ? rf.getBoundingClientRect() : null;
+            const svgRect = svg ? svg.getBoundingClientRect() : null;
+            const docScrollW = document.documentElement.scrollWidth;
+            const pScrollW = panel.scrollWidth;
+            const pClientW = panel.clientWidth;
+
+            // Close panel & restore clean state
+            document.getElementById('statsTogBtn').click();
+            clearGameCache();
+            ST = savedSt; POS_M = savedPm; POS_ERR = savedPe; REVLOG = savedRl;
+            save(); savePosM(); savePosErr(); saveRevlog();
+            buildTabs(); buildSel(); render();
+
+            return {
+                hasFixed24: cqTxt.includes('Fixed 2/4'),
+                hasOtbProven: cqTxt.includes('OTB Proven 2/2'),
+                hasMedianFix: cqTxt.includes('Median fix 4.0d'),
+                hasDepthPos: /OTB Depth \+\d+\.\dm/.test(cqTxt),
+                hasPipe: cqTxt.includes('Fresh 1') && cqTxt.includes('Cooling 1') && cqTxt.includes('Fixed 2'),
+                hasBlanked: cqTxt.includes('Blanked (gf>=2): 2'),
+                zFillsOk,
+                hasViewBox: !!(svg && svg.getAttribute('viewBox') === '0 0 300 58'),
+                hasGuides: !!(g10 && g13),
+                hasPoly: !!(poly && (poly.getAttribute('points') || '').split(' ').length === 10),
+                hasFastDelta: !!(deltaEl && deltaEl.classList.contains('is-fast') && deltaEl.textContent.includes('-')),
+                hasInstPct: rfTxt.includes('Instinctive (<5s): 40%'),
+                hasPausesFixed: rfTxt.includes('OTB pauses fixed: 1/1'),
+                noBadNums: !(cqTxt + rfTxt).includes('NaN') && !(cqTxt + rfTxt).includes('undefined') && !(cqTxt + rfTxt).includes('Infinity'),
+                cardsFit: !!(cqRect && rfRect && svgRect && cqRect.right <= pRect.right + 1 && rfRect.right <= pRect.right + 1 && svgRect.right <= pRect.right + 1),
+                docScrollW,
+                pScrollW,
+                pClientW
+            };
+        }"""
+    )
+    check(
+        "M3 seeded #statsPanel renders Conquest card (Fixed, OTB Proven, Pipeline, Median, Zones, Depth Delta) & Reflex 300x58 SVG with 0 overflow",
+        m3_seed["hasFixed24"]
+        and m3_seed["hasOtbProven"]
+        and m3_seed["hasMedianFix"]
+        and m3_seed["hasDepthPos"]
+        and m3_seed["hasPipe"]
+        and m3_seed["hasBlanked"]
+        and m3_seed["zFillsOk"]
+        and m3_seed["hasViewBox"]
+        and m3_seed["hasGuides"]
+        and m3_seed["hasPoly"]
+        and m3_seed["hasFastDelta"]
+        and m3_seed["hasInstPct"]
+        and m3_seed["hasPausesFixed"]
+        and m3_seed["noBadNums"]
+        and m3_seed["cardsFit"]
+        and m3_seed["docScrollW"] <= inner_w + 1
+        and m3_seed["pScrollW"] <= m3_seed["pClientW"] + 2,
+        str(m3_seed),
     )
 
     # 4. Real backup import & reload persistence (v: 6 snap)
