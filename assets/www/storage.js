@@ -653,7 +653,7 @@ let S={
   retryPly:{}, retryLeft:{}, autoTo:0, intro:false, extIntro:false, spot:false, spotOnly:new Set(), isFromRetry:false,
   spotDrill:false, spotQueue:[], spotCur:null, spotCleared:0, spotTotal:0, spotAvail:0, spotScopeLabel:'', spotEndPly:0,
   runUndo:null, lastWrong:null, firstWrong:null, learnFocusNote:'',
-  treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null,
+  treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, subtreeFilter:null,
   planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
   activeGids:PROFILE_PRESETS.nara.slice(), theme:0,

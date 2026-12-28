@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Chrome E2E verification for Opening Reps v31 at 360x800 and 390x844."""
+"""Headless Chrome E2E verification for Opening Reps at 360x800 and 390x844."""
 
 import functools
 import http.server
@@ -128,7 +128,24 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     tt = rect(page, "#treeTogBtn")
     tp = rect(page, "#treePanel")
     check("#treePanel opens below #treeTogBtn", tp and tt and tp["top"] >= tt["bottom"] - 2, f"panel.top={tp['top']} btn.bottom={tt['bottom']}")
-    page.click("#treeTogBtn")
+    first_item = page.locator("#treePanel .tr-item").first
+    if first_item.count() > 0:
+        first_item.click()
+        page.wait_for_timeout(120)
+        check("#trDrillSubBtn visible after stepping into branch", page.locator("#trDrillSubBtn").count() == 1, "missing #trDrillSubBtn")
+        page.click("#trDrillSubBtn")
+        page.wait_for_timeout(180)
+        sh = rect(page, "#startHintBar")
+        sw_sub = page.evaluate("() => document.documentElement.scrollWidth")
+        tb_sub = rect(page, "#treeTogBtn")
+        check("Subtree Drill shows banner with zero overflow", sh and "Subtree:" in sh["text"] and sw_sub <= inner_w + 1 and tb_sub and "•" in tb_sub["text"], f"sh={sh}, scrollWidth={sw_sub}, tb={tb_sub}")
+        page.click("#shExitSubtreeBtn")
+        page.wait_for_timeout(150)
+        sub_cleared = page.evaluate("() => !S.subtreeFilter")
+        tb_clr = rect(page, "#treeTogBtn")
+        check("Exit Subtree Drill clears filter cleanly", sub_cleared and tb_clr and "•" not in tb_clr["text"], f"cleared={sub_cleared}, tb={tb_clr}")
+    else:
+        page.click("#treeTogBtn")
 
     page.click("#statsTogBtn")
     page.wait_for_timeout(150)

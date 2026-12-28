@@ -507,8 +507,14 @@ function parsePgnStudy(raw, gid, opts){
   return {results, warns};
 }
 
-function exportToPGN(groups, mode){
+function exportToPGN(groups, mode, opts){
   const fmt = (mode === 'flat') ? 'flat' : 'tree';
+  const coreOnly = !!(opts && opts.coreOnly);
+  const keepLine = l => {
+    if(!coreOnly) return true;
+    const t = (typeof tierOf === 'function') ? tierOf(l) : (l.t || (l.k==='p' ? 'trap' : 'core'));
+    return t === 'core' && l.k !== 'p';
+  };
   const blocks=[];
   const esc=s=>String(s||'').replace(/"/g,"'").replace(/[{}]/g,'').replace(/\s+/g,' ').trim();
   const pushUniq=(arr, txt)=>{ if(txt && !arr.includes(txt)) arr.push(txt); };
@@ -541,7 +547,7 @@ function exportToPGN(groups, mode){
   };
   if(fmt === 'flat'){
     groups.forEach(g=>{
-      (g.lines||[]).forEach(l=>{
+      (g.lines||[]).filter(keepLine).forEach(l=>{
         const com=formatLeafComment(l, false);
         const hdr=[
           `[Event "${esc(g.name)} — ${esc(l.n)}"]`,
@@ -584,7 +590,7 @@ function exportToPGN(groups, mode){
     return out.join(' ');
   };
   groups.forEach(g=>{
-    const rawLines=(g.lines||[]).slice();
+    const rawLines=(g.lines||[]).filter(keepLine);
     if(!rawLines.length) return;
     const compiled=[];
     rawLines.forEach(l=>{

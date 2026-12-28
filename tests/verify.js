@@ -1174,5 +1174,193 @@ test('v32: altLine switch & switchBranchBtn reset/filter plyFailCnt and plyHintL
   assert.strictEqual(res.lapses, 1);
 });
 
+test('Unified Scotch (211 lines): 0 conflicts, 11...Kf8 unified, comment fixes, all blueprints valid', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const sc = DATA.find(g => g.id === 'sc');
+    const scCompiled = ALL.filter(l => l.gid === 'sc');
+    const kf8 = scCompiled.filter(l => l.m.includes('11.Qxc6+ Kf8'));
+    const kf8Moves = kf8.map(l => l.sans.slice(22).join(' '));
+    const pa5 = scCompiled.find(l => l.id === 'sc_potter_a5');
+    const nc6 = scCompiled.find(l => l.id === 'sc_qg6_nc3_ne7_nc6');
+    const traps = scCompiled.filter(l => l.t === 'trap' || l.k === 'p').map(l => l.id).sort();
+    const alts = scCompiled.filter(l => l.t === 'alt');
+    const missingP = scCompiled.filter(l => !l.p || !l.p.st);
+    const arrowRe = /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+    const badArrows = [];
+    scCompiled.forEach(l => (l.p && l.p.a || []).forEach(a => { if (!arrowRe.test(a)) badArrows.push(l.id + ':' + a); }));
+    return {
+      count: sc.lines.length,
+      compiledCount: scCompiled.length,
+      kf8Count: kf8.length,
+      kf8Moves,
+      pa5NoPin: !!(pa5 && !/double pin/i.test(pa5.p.g)),
+      nc6Fixed: !!(nc6 && /Kd8 guards c7/i.test(nc6.p.w) && !nc6.p.a.includes('b:b5-c7')),
+      traps,
+      altsCount: alts.length,
+      missingPCount: missingP.length,
+      badArrows
+    };
+  })()`);
+  assert.strictEqual(res.count, 211);
+  assert.strictEqual(res.compiledCount, 211);
+  assert.strictEqual(res.kf8Count, 2, 'both move orders reaching 11...Kf8 must be present');
+  assert(res.kf8Moves.every(m => m.startsWith('Be3 Rb8 Rd1 Bd6 Bc5')), '11...Kf8 must unify on 12.Be3: ' + JSON.stringify(res.kf8Moves));
+  assert.strictEqual(res.pa5NoPin, true, 'sc_potter_a5 must remove nonexistent double-pin wording');
+  assert.strictEqual(res.nc6Fixed, true, 'sc_qg6_nc3_ne7_nc6 must note Kd8 guards c7 and drop b:b5-c7');
+  assert.deepStrictEqual(Array.from(res.traps), ['sc_qb6_d6_nf6_mate', 'sc_qg6_nc3_bb4']);
+  assert.strictEqual(res.altsCount, 0);
+  assert.strictEqual(res.missingPCount, 0);
+  assert.strictEqual(res.badArrows.length, 0, 'bad arrows: ' + res.badArrows.join(','));
+});
+
+test('SRS integrity: Smart auto-skip denominator credits POS_M-verified skipped moves', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const l = ALL.find(x => isQueueLine(x) && getUserTurnPlies(x).length >= 10);
+    const up = getUserTurnPlies(l);
+    const now = Date.now();
+    // Mark first (up.length - 4) user moves Automatic in POS_M with matching .mv
+    const skipUserPlies = up.slice(0, up.length - 4);
+    skipUserPlies.forEach(p => {
+      POS_M[l.keys[p]] = { ok: 4, last: now - DAY, bad: 0, S: 25, mv: moveKeyOf(l.moves[p]) };
+    });
+    const lastSkippedPly = skipUserPlies[skipUserPlies.length - 1];
+    const autoTo = lastSkippedPly + 1;
+    const midPly = up.find(p => p >= autoTo && classifyErrorZone(l, p, up).zone === 'mid');
+    const targetPly = midPly !== undefined ? midPly : up[up.length - 2];
+
+    ST[l.id] = { reps: 4, ivl: 12, ease: 2.5, due: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: now - 13*DAY };
+    S.mode = 'drill'; S.line = l; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false;
+    S.autoTo = autoTo; S.ply = l.moves.length; S.mistakes = 1; S.usedHint = false;
+    S.plyMissed = new Set([targetPly]); S.plyHinted = new Set(); S.plyFailCnt = { [targetPly]: 1 }; S.plyHintLevel = {}; S.moveTimes = [];
+    finish();
+    const qAutoSkip = S.lastFinish.q;
+
+    // Contrast: unverified manual skip (empty POS_M) on 4 remaining moves gives again for mid slip (1.00 / 4 = 0.25 > 0.22)
+    skipUserPlies.forEach(p => delete POS_M[l.keys[p]]);
+    const grManual = evaluateDrillGrade(l, new Set([targetPly]), new Set(), null, { state: 'review', reps: 4, ivl: 12, S: 12, D: 5 }, ankiCfg(), { attemptedCount: 4, plyFailCnt: { [targetPly]: 1 }, plyHintLevel: {} });
+    return { qAutoSkip, qManual: grManual.q, targetZone: classifyErrorZone(l, targetPly, up).zone, autoCount: skipUserPlies.length };
+  })()`);
+  assert.strictEqual(res.qAutoSkip, 'partial', `Smart auto-skip with ${res.autoCount} POS_M moves should grade partial on 1x ${res.targetZone} slip`);
+  if (res.targetZone === 'mid') assert.strictEqual(res.qManual, 'again', 'unverified 4-move mid slip must still grade again');
+});
+
+test('SRS integrity: deep bp >= 18 preserves tail zone (0.65) and late hub does not force trunk', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const deep = ALL.find(l => tierOf(l) === 'core' && !l.k && getUserTurnPlies(l).length >= 10 && l.bp >= 18);
+    const up = getUserTurnPlies(deep);
+    const lastU = up[up.length - 1];
+    const zLast = classifyErrorZone(deep, lastU, up);
+    const earlyTail = up.find(p => (up.indexOf(p) / up.length) >= 0.72 && p < deep.bp);
+    const zEarlyTail = earlyTail !== undefined ? classifyErrorZone(deep, earlyTail, up) : null;
+    // Also check a line with >= 9 user moves and ply >= 10 with high fanout isn't forced trunk
+    const nonTrunkAt12 = ALL.filter(l => tierOf(l) === 'core' && !l.k && l.moves.length > 12).every(l => {
+      const z = classifyErrorZone(l, 12, getUserTurnPlies(l));
+      return z.zone !== 'trunk';
+    });
+    return { id: deep.id, bp: deep.bp, zLast, zEarlyTail, nonTrunkAt12 };
+  })()`);
+  assert.strictEqual(res.zLast.zone, 'tail', `${res.id} (bp=${res.bp}) last move must be tail`);
+  assert.strictEqual(res.zLast.weight, 0.65);
+  assert.strictEqual(res.zLast.forceAgain, false);
+  if (res.zEarlyTail) assert.strictEqual(res.zEarlyTail.zone, 'tail', 'plies >= 72% before late bp must still be tail');
+  assert.strictEqual(res.nonTrunkAt12, true, 'ply >= 10 must never be classified as trunk');
+});
+
+test('POS_M.mv check, move-change invalidation, legacy Scotch cleanup, shaky override, reviewPriority errBoost', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    // 1. isAutoPos rejects mismatched .mv
+    const l = ALL.find(isQueueLine);
+    const pk = l.keys[0];
+    POS_M[pk] = { ok: 4, last: now - DAY, bad: 0, S: 20, mv: 'a2-a3' };
+    const autoMismatch = isAutoPos(pk, now, l.moves[0]);
+    POS_M[pk].mv = moveKeyOf(l.moves[0]);
+    const autoMatch = isAutoPos(pk, now, l.moves[0]);
+
+    // 2. syncSrsOnLineMoveChange clears POS_M at diverging move
+    const oldM = '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.O-O-O';
+    const newM = '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.Nb3 Bb6 6.Nc3 d6 7.Qe2 Nf6 8.Be3 O-O 9.f3';
+    const oldC = compile({ id: 'o', n: 'o', m: oldM });
+    const divPk = oldC.keys[16];
+    POS_M[divPk] = { ok: 5, last: now - DAY, bad: 0, S: 25 };
+    POS_ERR[divPk] = { streak: 0, lastOk: 0, moves: { f3: { cnt: 2, last: now, first: now } } };
+    syncSrsOnLineMoveChange('tmp_move_chg', oldM, newM, false);
+    const divPosMCleared = !POS_M[divPk];
+    const divErrCleared = !(POS_ERR[divPk] && POS_ERR[divPk].moves && POS_ERR[divPk].moves.f3);
+
+    // 3. seedPosM clears keyless legacy Scotch diverged posKeys when ST has sc_ record
+    delete POS_M._m33ScReconciled;
+    ST['sc_potter_a5'] = { reps: 2, ivl: 2, due: now + DAY, state: 'review', seen: 1, S: 2, D: 5 };
+    const scKey = LEGACY_SC_DIVERGED_KEYS[0];
+    POS_M[scKey] = { ok: 4, last: now - DAY, bad: 0, S: 15 };
+    seedPosM();
+    const legacyCleared = !POS_M[scKey] && POS_M._m33ScReconciled === 1;
+
+    // 4. overrideLastGrade('shaky') clears retryQ & spotOnly
+    S.retryQ = [l.id]; S.retryPly[l.id] = 2; S.retryLeft[l.id] = 1; S.spotOnly.add(l.id);
+    S.lastFinish = { mode: 'drill', line: l, before: { state: 'review', ivl: 5, S: 5, D: 5, ease: 2.5, lastRev: now - 6*DAY, reps: 3, lapses: 0, prevIvl: 0, step: 0, due: now - DAY, s: 2, leech: 0 }, revlogIdx: null };
+    overrideLastGrade('shaky', { now });
+    const shakyCleared = !S.retryQ.includes(l.id) && !S.spotOnly.has(l.id) && S.retryPly[l.id] === undefined && S.retryLeft[l.id] === undefined;
+
+    // 5. reviewPriority boosts lines with fresh POS_ERR
+    const l2 = ALL.filter(isQueueLine)[1];
+    ST[l2.id] = { reps: 3, ivl: 5, due: now - DAY, lastRev: now - 6*DAY, state: 'review', S: 5, D: 5, lapses: 0, seen: 1 };
+    const priClean = reviewPriority(l2, now);
+    POS_ERR[l2.keys[2]] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: now - 1000, first: now - 1000 } } };
+    const priErr = reviewPriority(l2, now);
+    return { autoMismatch, autoMatch, divPosMCleared, divErrCleared, legacyCleared, shakyCleared, priBoosted: priErr > priClean + 0.5 };
+  })()`);
+  assert.strictEqual(res.autoMismatch, false);
+  assert.strictEqual(res.autoMatch, true);
+  assert.strictEqual(res.divPosMCleared, true);
+  assert.strictEqual(res.divErrCleared, true);
+  assert.strictEqual(res.legacyCleared, true);
+  assert.strictEqual(res.shakyCleared, true);
+  assert.strictEqual(res.priBoosted, true);
+});
+
+test('Drill Subtree scopes tabLines/pickLine/retryScopeLines & Core-only PGN + clean repertoire.js export', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    S.tab = tabIndexForGid('sc');
+    S.subtreeFilter = { path: ['e4', 'e5', 'Nf3', 'Nc6', 'd4', 'exd4', 'Nxd4', 'Bc5'], label: '4.Nxd4 Bc5', side: 'w' };
+    const subLines = tabLines(S.tab);
+    const allMatch = subLines.length >= 10 && subLines.every(l => l.sans[7] === 'Bc5' && l.gid === 'sc');
+    const pickedOk = [];
+    for (let i = 0; i < 10; i++) { const p = pickLine(Date.now()); pickedOk.push(!!p && passSubtree(p)); }
+    const retryOk = retryScopeLines(S.tab).every(passSubtree);
+    clearSubtreeFilter();
+
+    // Core-only PGN excludes traps & alts
+    const scGrp = getEffectiveData().find(g => g.id === 'sc');
+    const pgnFull = exportToPGN([scGrp], 'tree', { coreOnly: false });
+    const pgnCore = exportToPGN([scGrp], 'tree', { coreOnly: true });
+    const hasTrapFull = pgnFull.includes('Trap 6...Qg6');
+    const hasTrapCore = pgnCore.includes('Trap 6...Qg6');
+
+    // #dlRepJsBtn outputs pure window.DATA = [...];\n
+    let repJs = '';
+    const origDl = downloadFile;
+    window.downloadFile = async (_fn, content) => { repJs = content; return true; };
+    $('dlRepJsBtn').click();
+    window.downloadFile = origDl;
+    const cleanHeader = repJs.startsWith('window.DATA = [') && !repJs.includes('LEGACY_MAP') && !repJs.includes('__DATA_START__');
+    const parses = JSON.parse(repJs.slice('window.DATA = '.length).replace(/;\\s*$/, '')).length === DATA.length;
+
+    return { subCount: subLines.length, allMatch, allPickedOk: pickedOk.every(Boolean), retryOk, hasTrapFull, hasTrapCore, cleanHeader, parses };
+  })()`);
+  assert.strictEqual(res.allMatch, true, 'expected >=10 Potter lines matching subtree, got ' + res.subCount);
+  assert.strictEqual(res.allPickedOk, true);
+  assert.strictEqual(res.retryOk, true);
+  assert.strictEqual(res.hasTrapFull, true);
+  assert.strictEqual(res.hasTrapCore, false, 'coreOnly PGN export must exclude trap lines');
+  assert.strictEqual(res.cleanHeader, true, '#dlRepJsBtn must output clean pure window.DATA');
+  assert.strictEqual(res.parses, true);
+});
+
 console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 

@@ -225,7 +225,29 @@ const passType=l=>{
   return t===S.filt;
 };
 const passStruct=l=>S.struct==='all'||(l.p&&l.p.st===S.struct);
-const passF=l=>passType(l)&&passStruct(l);
+function passSubtree(l){
+  const sf = S.subtreeFilter;
+  if(!sf || !sf.path || !sf.path.length) return true;
+  if(sf.side && l.side !== sf.side) return false;
+  if(!l.sans || l.sans.length < sf.path.length) return false;
+  for(let i = 0; i < sf.path.length; i++){
+    if(l.sans[i] !== sf.path[i]) return false;
+  }
+  return true;
+}
+function clearSubtreeFilter(){ S.subtreeFilter = null; }
+function fmtSubtreeLabel(path){
+  if(!path || !path.length) return '';
+  const start = Math.max(0, path.length - 4);
+  const parts = [];
+  for(let i = start; i < path.length; i++){
+    if(i % 2 === 0) parts.push((i/2 + 1) + '.' + path[i]);
+    else if(i === start) parts.push((Math.floor(i/2) + 1) + '...' + path[i]);
+    else parts.push(path[i]);
+  }
+  return (start > 0 ? '... ' : '') + parts.join(' ');
+}
+const passF=l=>passType(l)&&passStruct(l)&&passSubtree(l);
 
 function rawTabLines(t){
   const tb=TABS[t];
@@ -234,10 +256,26 @@ function rawTabLines(t){
   if(t===TABS.length-1) return ALL.filter(isQueueLine);
   return tb.lines;
 }
-function filtLines(t){ const g=TABS[t]&&(TABS[t].isDueTab||t===TABS.length-1); return rawTabLines(t).filter(g?passStruct:passF); }
+function filtLines(t){
+  const g=TABS[t]&&(TABS[t].isDueTab||t===TABS.length-1);
+  return rawTabLines(t).filter(l=>(g?passStruct(l):(passType(l)&&passStruct(l)))&&passSubtree(l));
+}
 function tabLines(t){
   const L=filtLines(t);
   if(L.length) return L;
+  if(S.subtreeFilter){
+    if(TABS[t]&&TABS[t].isDueTab){
+      const actSub=ALL.filter(l=>isQueueLine(l)&&passSubtree(l));
+      if(actSub.length) return actSub;
+      const anySub=ALL.filter(l=>isActiveLine(l)&&tierOf(l)!=='off'&&passSubtree(l));
+      if(anySub.length) return anySub;
+    } else {
+      const byTypeSub=rawTabLines(t).filter(l=>passType(l)&&passSubtree(l));
+      if(byTypeSub.length) return byTypeSub;
+      const anyTabSub=(TABS[t]?TABS[t].lines:ALL).filter(passSubtree);
+      if(anyTabSub.length) return anyTabSub;
+    }
+  }
   if(TABS[t]&&TABS[t].isDueTab){ const act=ALL.filter(isQueueLine); return act.length?act:(ALL.filter(isActiveLine).length?ALL.filter(isActiveLine):ALL); }
   const byType=rawTabLines(t).filter(passType);
   return byType.length?byType:(TABS[t]?TABS[t].lines:ALL);
@@ -270,10 +308,11 @@ function buildAISpecText(){
     '#    - `p` (4-box middlegame blueprint, optional but recommended):',
     '#      * `st`: structure tag (e.g. "Space Edge", "Opposite Castling", "Open Center", "French Chain", "Carlsbad", "IQP", "Symmetrical", "Dragon Structure", "Gambit Attack", "Punish Blunder")',
     '#      * `g`: Structure & Goal | `b`: Key Pawn Breaks | `r`: Piece Routes & Targets | `w`: Watch Out For',
-    '#      * `a`: array of board overlays using ONLY these 3 formats:',
+    '#      * `a`: array of board overlays using ONLY these formats:',
     '#        - `"g:e2-e4"` = green arrow (pawn break)',
     '#        - `"b:g1-f3"` = blue arrow (piece route)',
-    '#        - `"r:d5"`    = red target circle on ONE square (never put two squares after `r:`)',
+    '#        - `"r:e4-e5"` = red arrow (threat / tactic)',
+    '#        - `"r:d5"`    = red target circle on ONE square (never put two squares after `r:` without a dash)',
     '#    - `c`: optional per-move notes map `{"ply":"short note"}` (e.g. `{"10":"Break the pin immediately"}`).',
     '#    - `resetSrs` (boolean on `update` items): set `true` ONLY if you changed earlier moves and want a full wipe; set `false` for text edits or extending the end of a line (v19 auto-queues a guided mini-intro for new tail moves while keeping FSRS S/D).',
     '#',
@@ -833,7 +872,7 @@ function closeRepCustomizer(){
   const modal = $('repModal'); if(modal) modal.style.display = 'none';
   cancelBlitzRun();
   saveProfileTiers(); savePrefs();
-  S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = [];
+  S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
   rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
   startLine(true);
 }

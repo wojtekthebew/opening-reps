@@ -197,10 +197,40 @@ function migrateSt23(){
 function parseMoveTokens(mStr){
   return String(mStr||'').replace(/\d+\.(\.\.)?/g,'').trim().split(/\s+/).filter(Boolean).map(s=>s.replace(/[+#!?]/g,''));
 }
+function moveKeyOf(mv){ return mv ? (mv.from + '-' + mv.to + (mv.promo || '')) : ''; }
+function invalidateDivergingPosOnMoveChange(oldM, newM, forceReset){
+  if(!oldM || !newM || typeof compile !== 'function') return;
+  const oldC = compile({ id:'_old', n:'_old', m:oldM });
+  const newC = compile({ id:'_new', n:'_new', m:newM });
+  if(oldC.err || newC.err) return;
+  let chM = false, chE = false;
+  const lim = Math.min(oldC.moves.length, newC.moves.length);
+  for(let k = 0; k < lim; k++){
+    const samePk = oldC.keys[k] === newC.keys[k];
+    const diffMv = moveKeyOf(oldC.moves[k]) !== moveKeyOf(newC.moves[k]);
+    if((samePk && diffMv) || (forceReset && diffMv)){
+      const pk = oldC.keys[k];
+      if(POS_M[pk]){ delete POS_M[pk]; chM = true; }
+      const newSan = newC.sans[k];
+      if(POS_ERR[pk] && POS_ERR[pk].moves && newSan && POS_ERR[pk].moves[newSan]){
+        delete POS_ERR[pk].moves[newSan];
+        chE = true;
+      }
+    }
+  }
+  if(chM) savePosM();
+  if(chE) savePosErr();
+}
 function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
   const r = ST[id];
-  if(!r || (r.reps===0 && !(r.lapses>0) && !r.seen)) return 'new';
-  if(forceReset){ delete ST[id]; refreshDailySnap(); save(); return 'reset'; }
+  if(!r || (r.reps===0 && !(r.lapses>0) && !r.seen)){
+    if(forceReset || (oldM && newM && oldM !== newM)) invalidateDivergingPosOnMoveChange(oldM, newM, !!forceReset);
+    return 'new';
+  }
+  if(forceReset){
+    invalidateDivergingPosOnMoveChange(oldM, newM, true);
+    delete ST[id]; refreshDailySnap(); save(); return 'reset';
+  }
   const oldT = parseMoveTokens(oldM), newT = parseMoveTokens(newM);
   if(oldT.length === newT.length && oldT.every((t,i)=>t===newT[i])) return 'same';
   const isPureExtend = oldT.length > 0 && newT.length > oldT.length && oldT.every((t,i)=>t===newT[i]);
@@ -218,6 +248,7 @@ function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
     refreshDailySnap(); save();
     return 'extended';
   }
+  invalidateDivergingPosOnMoveChange(oldM, newM, false);
   r.pm = {};
   delete r.extFromPly; delete r.extPending;
   r.partialRun = 0; delete r.hardRun; delete r.partialTs; delete r.pendingS; delete r.warmupPending; r.s = 0;
@@ -686,6 +717,10 @@ function overrideLastGrade(mode, opts){
     r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.pendingS; r.modTs = now;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     r.ease = mirrorEaseFromD(r.D);
+    S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
+    delete S.retryPly[lf.line.id];
+    delete S.retryLeft[lf.line.id];
+    S.spotOnly.delete(lf.line.id);
     S.planCollapsed = false;
     lf.overridden = 'shaky';
     lf.res = { ...r, before: b, grade: 'shaky', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
@@ -743,9 +778,18 @@ function posR(e, now){
   const dt = Math.max(0, ((now || Date.now()) - e.last) / DAY);
   return fsrsR(dt, s);
 }
-function isAutoPos(pk, now){
+const LEGACY_SC_DIVERGED_KEYS = [
+  'r1bq1rk1/ppp2ppp/1bnp1n2/8/4P3/1NN1B3/PPP1QPPP/R3KB1R w KQ',
+  'r1bqkb1r/ppp2ppp/3p1n2/8/3QP3/2N5/PPP2PPP/R1B1KB1R w KQkq',
+  'r3kbnr/pp3ppp/2pP2q1/5b2/3QN3/8/PPP2PPP/R1B1KB1R w KQkq',
+  'r2q1k1r/p1p1bppp/2Q2n2/4p3/8/2N5/PPP2PPP/R1B1K2R w KQ',
+  'r2q1rk1/p1p2ppp/1nQb4/1N2p3/8/4B3/PPP2PPP/2KR3R w -',
+  '1r1qr1k1/p1p2ppp/2p2n2/8/4p1b1/P1BB4/1PP2PPP/R1Q1R1K1 w -'
+];
+function isAutoPos(pk, now, expMove){
   const e = pk && POS_M[pk];
-  if(!e || (e.ok || 0) < 3) return false;
+  if(!e || typeof e !== 'object' || (e.ok || 0) < 3) return false;
+  if(expMove && e.mv && e.mv !== moveKeyOf(expMove)) return false;
   const t = now || Date.now();
   if(e.bad && (!e.last || e.bad >= e.last)) return false;
   const pe = POS_ERR[pk];
@@ -767,18 +811,37 @@ function seedPosM(){
     }
   });
   Object.keys(POS_M).forEach(pk=>{
+    if(pk === '_m33ScReconciled') return;
     const e = POS_M[pk];
     if(!e || typeof e !== 'object') return;
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
     if(!e.last && (e.ok||0) >= 3){ e.last = now; ch = true; }
   });
+  if(!POS_M._m33ScReconciled){
+    const hasLegacySc = Object.keys(ST || {}).some(id => id.startsWith('sc_'));
+    if(hasLegacySc){
+      LEGACY_SC_DIVERGED_KEYS.forEach(pk=>{
+        const e = POS_M[pk];
+        if(e && typeof e === 'object' && !e.mv){
+          delete POS_M[pk];
+          ch = true;
+        }
+      });
+    }
+    POS_M._m33ScReconciled = 1;
+    ch = true;
+  }
   if(ch) savePosM();
 }
 function mergePosM(inc){
   Object.keys(inc||{}).forEach(pk=>{
+    if(pk === '_m33ScReconciled'){ POS_M._m33ScReconciled = 1; return; }
     const a=inc[pk]; if(!a || typeof a!=='object') return;
     const c=POS_M[pk];
-    if(!c){ POS_M[pk]={ok:a.ok||0, last:a.last||0, bad:a.bad||0, S:a.S||posStability(a)}; return; }
+    if(!c || typeof c !== 'object'){
+      POS_M[pk]={ok:a.ok||0, last:a.last||0, bad:a.bad||0, S:a.S||posStability(a), ...(a.mv?{mv:a.mv}:{})};
+      return;
+    }
     const prevOk = c.ok || 0;
     const prevS = c.S || 0;
     const aLast = a.last || 0, cLast = c.last || 0;
@@ -790,10 +853,16 @@ function mergePosM(inc){
       c.last = aLast;
       const aS = a.S || posStability(a);
       c.S = aFailedLatest ? (a.S || 0.5) : ((c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
+      if(aFailedLatest) delete c.mv;
+      else if(a.mv) c.mv = a.mv;
     } else if(aLast === cLast){
-      if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = a.S || 0.5; }
+      if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = a.S || 0.5; delete c.mv; }
       else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
-      else { c.ok = Math.max(prevOk, a.ok || 0); c.S = Math.max(prevS, a.S || posStability(a)); }
+      else {
+        c.ok = Math.max(prevOk, a.ok || 0);
+        c.S = Math.max(prevS, a.S || posStability(a));
+        if(a.mv || c.mv) c.mv = a.mv || c.mv;
+      }
     }
     c.bad = Math.max(cBad, aBad);
   });
@@ -860,7 +929,16 @@ function reviewPriority(l, now){
       gameBoost = Math.max(gameBoost, 0.4);
     }
   }
-  return (1 - R) * 10 + Math.min(4, r.lapses || 0) * 0.6 + ((r.D || 5) - 5) * 0.25 + gameBoost;
+  let errBoost = 0;
+  if(l.keys && l.moves){
+    const wt = l.side === 'w' ? 0 : 1;
+    for(let k = wt; k < l.moves.length; k += 2){
+      const st = posErrStatus(POS_ERR[l.keys[k]], t);
+      if(st && st.tier !== 'fixed') errBoost += (st.tier === 'fresh' ? 0.6 : 0.25);
+    }
+    errBoost = Math.min(1.2, errBoost);
+  }
+  return (1 - R) * 10 + Math.min(4, r.lapses || 0) * 0.6 + ((r.D || 5) - 5) * 0.25 + gameBoost + errBoost;
 }
 function effLineSec(){
   const base = Math.max(30, Math.min(120, DAILY_STAT.avgSec || 50));
@@ -1007,13 +1085,14 @@ function classifyErrorZone(line, ply, userPlies){
     return { zone:'trap_punchline', label:'Trap punchline', weight:2.5, forceAgain:true };
   }
   const fan = hubFanout(line, ply);
-  if(ply < 6 || fan >= 4){
+  if(ply < 6 || (ply < 10 && fan >= 4)){
     return { zone:'trunk', label:(fan >= 4 ? 'Shared hub ('+fan+' lines)' : 'Opening trunk'), weight:1.50, forceAgain:true };
   }
-  if(line.bp > 0 && ply >= line.bp && ply <= line.bp + 2){
+  const isLateTail = totalUser >= 9 && uIdx >= 0 && (uIdx / totalUser) >= 0.72 && line.k !== 'p' && tier !== 'trap';
+  if(line.bp > 0 && line.bp < 18 && !isLateTail && ply >= line.bp && ply <= line.bp + 2){
     return { zone:'branch', label:'Branch point', weight:1.40, forceAgain:true };
   }
-  if(totalUser >= 9 && uIdx >= 0 && (uIdx / totalUser) >= 0.72 && (line.bp === 0 || ply > line.bp + 2) && line.k !== 'p' && tier !== 'trap'){
+  if(isLateTail){
     return { zone:'tail', label:'Late tail', weight:0.65, forceAgain:false };
   }
   return { zone:'mid', label:'Mid-line', weight:1.00, forceAgain:false };

@@ -307,23 +307,43 @@ function render(){
     chkBtn.style.display = showChk ? '' : 'none';
     if(showChk) chkBtn.onclick = () => checkWrongMoveInSandbox(S.lastWrong);
   }
+  if($('treeTogBtn')){
+    const treeOpenNow2 = !!($('treePanel') && $('treePanel').style.display !== 'none');
+    $('treeTogBtn').classList.toggle('on', treeOpenNow2 || !!S.subtreeFilter);
+    $('treeTogBtn').textContent = S.subtreeFilter ? 'Tree •' : 'Tree';
+  }
   const shBar=$('startHintBar');
   if(shBar){
     if(!S.sandbox && S.mode==='drill' && S.spotDrill && S.spotCur){
       shBar.style.display='flex'; shBar.className='spot';
       const scTag = S.spotScopeLabel ? (S.spotScopeLabel + ' · ') : '';
-      shBar.innerHTML='<span>'+escHtml(scTag+S.startReason)+' · Cleared '+S.spotCleared+'/'+S.spotTotal+'</span><button id="shExitSpotBtn">Done</button>';
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(scTag+S.startReason)+' · Cleared '+S.spotCleared+'/'+S.spotTotal+'</span><button id="shExitSpotBtn">Done</button>';
       $('shExitSpotBtn').onclick=()=>toggleSpotDrill(false);
+    } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && S.subtreeFilter){
+      shBar.style.display='flex'; shBar.className='';
+      const subCnt = tabLines(S.tab).length;
+      const reasonPart = (!S.intro && !S.extIntro && S.startReason) ? (' · ' + S.startReason) : '';
+      const extraFocus = S.learnFocusNote ? (' · ' + S.learnFocusNote) : '';
+      const canCleanFrom1 = !S.intro && !S.extIntro && S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
+      shBar.innerHTML='<span class="sh-txt">'+escHtml('Subtree: ' + S.subtreeFilter.label + ' (' + subCnt + ')' + reasonPart + extraFocus)+'</span>' +
+        (canCleanFrom1 ? '<button id="shFrom1Btn">Move 1</button>' : '') +
+        '<button id="shExitSubtreeBtn">✕ All</button>';
+      if(canCleanFrom1 && $('shFrom1Btn')) $('shFrom1Btn').onclick=()=>requestRestartLine(true);
+      if($('shExitSubtreeBtn')) $('shExitSubtreeBtn').onclick=()=>{
+        penalizeIfDirty(); clearSubtreeFilter(); S.sel='random';
+        buildTabs(); buildStructSel(); buildSel(); if(window.__syncFilterBtn) window.__syncFilterBtn();
+        setMsg('Exited Subtree Drill.', ''); startLine(true);
+      };
     } else if(!S.sandbox && S.mode==='drill' && !S.intro && !S.extIntro && S.startReason){
       shBar.style.display='flex'; shBar.className='';
       const extraFocus = S.learnFocusNote ? (' · ' + S.learnFocusNote) : '';
       const canCleanFrom1 = S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
-      shBar.innerHTML='<span>'+escHtml(S.startReason + extraFocus)+'</span>' +
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(S.startReason + extraFocus)+'</span>' +
         (canCleanFrom1 ? '<button id="shFrom1Btn">From move 1</button>' : '');
       if(canCleanFrom1 && $('shFrom1Btn')) $('shFrom1Btn').onclick=()=>requestRestartLine(true);
     } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro && S.learnFocusNote && S.sel==='random'){
       shBar.style.display='flex'; shBar.className='';
-      shBar.innerHTML='<span>'+escHtml(S.learnFocusNote)+'</span>';
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(S.learnFocusNote)+'</span>';
     } else {
       shBar.style.display='none'; shBar.innerHTML='';
     }
@@ -824,7 +844,7 @@ function renderActiveMixChips(){
     `</div>`;
   const applyChange = () => {
     penalizeIfDirty();
-    S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = [];
+    S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
     savePrefs(); rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
     if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
   };
@@ -966,7 +986,7 @@ function switchProfile(pid){
     scheduleNativeMirror();
   }
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
-  S.tab=0; S.sel='random'; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all';
+  S.tab=0; S.sel='random'; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.subtreeFilter=null;
   if($('treePanel')) $('treePanel').style.display='none';
   if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
   if($('statsPanel')) $('statsPanel').style.display='none';
@@ -1237,7 +1257,7 @@ $('moves').addEventListener('click',e=>{
 $('tabs').addEventListener('click',e=>{
   const b=e.target.closest('.tab'); if(!b) return;
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun();
-  S.tab=+b.dataset.t; S.sel='random'; S.struct='all';
+  S.tab=+b.dataset.t; S.sel='random'; S.struct='all'; S.subtreeFilter=null;
   buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 });
@@ -1663,6 +1683,7 @@ if($('pgnExpFmt')) $('pgnExpFmt').addEventListener('change',e=>{
 $('expPgnTabBtn').addEventListener('click',()=>{
   const fmt = ($('pgnExpFmt') && $('pgnExpFmt').value) || S.pgnFmt || 'tree';
   const sc = ($('pgnExpScope') && $('pgnExpScope').value) || 'auto';
+  const coreOnly = !!($('pgnCoreOnly') && $('pgnCoreOnly').checked);
   const eff = getEffectiveData();
   let groups, slug;
   if(sc === 'full'){ groups = eff; slug = 'full'; }
@@ -1678,25 +1699,27 @@ $('expPgnTabBtn').addEventListener('click',()=>{
     groups = activeGroupsForExport(false);
     slug = groups.length===1 ? groups[0].id : currentProfile().id;
   }
-  const pgn = exportToPGN(groups, fmt);
-  const lineCnt = groups.reduce((s,g)=>s+(g.lines||[]).length, 0);
-  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).length).length : lineCnt;
-  downloadFile(`repertoire-${slug}${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
-  setMsg(`✅ Exported ${slug}.pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${lineCnt} lines)`,'ok'); render();
+  const pgn = exportToPGN(groups, fmt, { coreOnly });
+  const keepL = l => !coreOnly || (tierOf(l)==='core' && l.k!=='p');
+  const lineCnt = groups.reduce((s,g)=>s+(g.lines||[]).filter(keepL).length, 0);
+  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).some(keepL)).length : lineCnt;
+  downloadFile(`repertoire-${slug}${coreOnly?'-core':''}${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
+  setMsg(`✅ Exported ${slug}${coreOnly?' (Core)':''}.pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${lineCnt} lines)`,'ok'); render();
 });
 $('expPgnAllBtn').addEventListener('click',()=>{
   const fmt = ($('pgnExpFmt') && $('pgnExpFmt').value) || S.pgnFmt || 'tree';
+  const coreOnly = !!($('pgnCoreOnly') && $('pgnCoreOnly').checked);
   const groups = activeGroupsForExport(true);
-  const pgn = exportToPGN(groups, fmt);
-  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).length).length : ALL.length;
-  downloadFile(`repertoire-full${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
-  setMsg(`✅ Exported full repertoire .pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${ALL.length} lines)`,'ok'); render();
+  const pgn = exportToPGN(groups, fmt, { coreOnly });
+  const keepL = l => !coreOnly || (tierOf(l)==='core' && l.k!=='p');
+  const lineCnt = groups.reduce((s,g)=>s+(g.lines||[]).filter(keepL).length, 0);
+  const chapCnt = fmt==='tree' ? groups.filter(g=>(g.lines||[]).some(keepL)).length : lineCnt;
+  downloadFile(`repertoire-full${coreOnly?'-core':''}${fmt==='flat'?'-flat':''}-${new Date().toISOString().slice(0,10)}.pgn`, pgn, 'application/x-chess-pgn');
+  setMsg(`✅ Exported full repertoire${coreOnly?' (Core)':''} .pgn (${chapCnt} chapter${chapCnt===1?'':'s'}, ${lineCnt} lines)`,'ok'); render();
 });
 $('dlRepJsBtn').addEventListener('click',()=>{
   const eff=getEffectiveData();
-  const txt = "// Opening Reps v32 — Repertoire Database\n" +
-    "/*__DATA_START__*/window.DATA = " + JSON.stringify(eff) + ";/*__DATA_END__*/\n" +
-    "window.LEGACY_MAP = " + JSON.stringify(window.LEGACY_MAP||{}) + ";\n";
+  const txt = "window.DATA = " + JSON.stringify(eff, null, 2) + ";\n";
   downloadFile('repertoire.js', txt, 'application/javascript;charset=utf-8');
   setMsg('✅ Downloaded repertoire.js ('+ALL.length+' lines)','ok'); render();
 });
@@ -1803,6 +1826,7 @@ window.__handleAndroidBack = function(){
   if(openDr){ openDr.classList.remove('open'); document.querySelectorAll('.tb-tabs button').forEach(x=>x.classList.remove('on')); return true; }
   if(S.sandbox){ exitSandbox(); return true; }
   if(S.spotDrill){ toggleSpotDrill(false); return true; }
+  if(S.subtreeFilter){ penalizeIfDirty(); clearSubtreeFilter(); S.sel='random'; buildTabs(); buildStructSel(); buildSel(); if(window.__syncFilterBtn) window.__syncFilterBtn(); setMsg('Exited Subtree Drill.',''); startLine(true); return true; }
   return false;
 };
 
@@ -1911,10 +1935,11 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
   window.renderTreePanel = function(){
     const t = TABS[S.tab];
     const isMixed = !t || t.isDueTab || S.tab===TABS.length-1;
-    const fLines = filtLines(S.tab);
+    const rawL = rawTabLines(S.tab);
+    const fLines = rawL.filter(l => isMixed ? passStruct(l) : (passType(l) && passStruct(l)));
     const dueAll = (t && t.isDueTab) ? t.lines.filter(passStruct) : [];
-    const fellBackAll = !(t && t.isDueTab) && !fLines.length && rawTabLines(S.tab).length > 0;
-    let lines = (t && t.isDueTab) ? (dueAll.length ? dueAll : t.lines).slice() : (fLines.length ? fLines : rawTabLines(S.tab)).slice();
+    const fellBackAll = !(t && t.isDueTab) && !fLines.length && rawL.length > 0;
+    let lines = (t && t.isDueTab) ? (dueAll.length ? dueAll : t.lines).slice() : (fLines.length ? fLines : rawL).slice();
     if(isMixed && S.treeSide !== 'all') lines = lines.filter(l => l.side === S.treeSide);
     const trie = buildTrie(lines);
     let node = trie;
@@ -1962,12 +1987,23 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       '</div>';
     }).join('') + '</div>' : '<div style="color:var(--mute);font-size:12px;padding:6px 2px">End of branch — tap 📖 Learn below to review this line.</div>';
     const openBtn = node.lines[0]
-      ? '<div class="drow" style="margin-top:8px"><button class="tree-go" id="trOpenBtn" style="flex:1;padding:6px">📖 Learn from here ('+escHtml(node.lines[0].n)+')</button></div>'
+      ? '<div class="drow" style="margin-top:8px;flex-wrap:wrap">' +
+          (validPath.length > 0 ? '<button class="tree-go pri" id="trDrillSubBtn" style="flex:1 1 130px;padding:6px">⚡ Drill Subtree ('+node.lines.length+')</button>' : '') +
+          '<button class="tree-go" id="trOpenBtn" style="flex:1 1 130px;padding:6px">📖 '+(validPath.length > 0 ? 'Learn (' : 'Learn from here (')+escHtml(node.lines[0].n)+')</button>' +
+        '</div>'
       : '';
     const filtNote = fellBackAll ? ' · filter empty, showing all' : '';
-    panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div><button id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button id="treeCloseBtn">✕</button></div></div>' +
+    const clrSubBtn = S.subtreeFilter ? '<button id="trClearSubBtn">✕ Subtree</button> ' : '';
+    panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div>'+clrSubBtn+'<button id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button id="treeCloseBtn">✕</button></div></div>' +
       sideBar + crumbs + listHtml + openBtn;
     $('treeCloseBtn').onclick = closeTree;
+    if($('trClearSubBtn')) $('trClearSubBtn').onclick = ()=>{
+      penalizeIfDirty(); clearSubtreeFilter(); S.sel='random';
+      buildTabs(); buildStructSel(); buildSel();
+      renderTreePanel();
+      if(window.__syncFilterBtn) window.__syncFilterBtn();
+      setMsg('Exited Subtree Drill.', ''); startLine(true);
+    };
     if($('treeBackBtn')) $('treeBackBtn').onclick = ()=>{ if(S.treePath.length){ S.treePath.pop(); renderTreePanel(); syncTreeBoard(S.treePath); } };
     panel.querySelectorAll('[data-cp]').forEach(b=>{
       b.onclick = ()=>{ S.treePath = S.treePath.slice(0, +b.dataset.cp); renderTreePanel(); syncTreeBoard(S.treePath); };
@@ -1978,6 +2014,26 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     panel.querySelectorAll('.tr-item').forEach(el=>{
       el.onclick = ()=>{ S.treePath.push(el.dataset.san); renderTreePanel(); syncTreeBoard(S.treePath); };
     });
+    if($('trDrillSubBtn')) $('trDrillSubBtn').onclick = ()=>{
+      if(!validPath.length) return;
+      penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true);
+      S.subtreeFilter = {
+        path: validPath.slice(),
+        label: fmtSubtreeLabel(validPath),
+        side: (isMixed && S.treeSide !== 'all') ? S.treeSide : null
+      };
+      panel.style.display='none'; btn.classList.remove('on');
+      S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null;
+      S.mode='drill'; S.sel='random';
+      document.querySelectorAll('#modeSeg button').forEach(x=>{
+        x.classList.toggle('on', x.dataset.mode==='drill');
+        x.classList.remove('blitz-on');
+      });
+      buildTabs(); buildStructSel(); buildSel();
+      if(window.__syncFilterBtn) window.__syncFilterBtn();
+      setMsg('', '');
+      startLine(true);
+    };
     if($('trOpenBtn')) $('trOpenBtn').onclick = ()=>{
       const l = node.lines[0]; if(!l) return;
       const ply = validPath.length;

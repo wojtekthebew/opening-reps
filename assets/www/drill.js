@@ -417,8 +417,10 @@ function toggleSpotDrill(forceOn, scopeOpt){
 }
 function retryScopeLines(t){
   if(TABS[t] && TABS[t].isDueTab){
-    const q = ALL.filter(l=>isQueueLine(l) && passStruct(l));
-    return q.length ? q : ALL.filter(isActiveLine);
+    const q = ALL.filter(l=>isQueueLine(l) && passStruct(l) && passSubtree(l));
+    if(q.length) return q;
+    const sub = S.subtreeFilter ? ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off' && passSubtree(l)) : [];
+    return sub.length ? sub : ALL.filter(isActiveLine);
   }
   return tabLines(t);
 }
@@ -493,7 +495,7 @@ function pickLine(nowOpt){
   const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap() : null;
   const dkNow = localDayKey(new Date(now));
   const newIdSet = new Set((snap && snap.newIds) || []);
-  const snapSet = (snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
+  const snapSet = (!S.subtreeFilter && snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
   if(snapSet){
     reviewDue = reviewDue.filter(l => snapSet.has(l.id) || recOf(l).state === 'relearning' || !!recOf(l).extPending);
   }
@@ -557,7 +559,7 @@ function pickLine(nowOpt){
     return (r.due - now) > earlyTol;
   };
   const isRolledOutLearn = l => !!(snapSet && !snapSet.has(l.id) && isNewLearning(recOf(l)));
-  const practiceBase = isDueTab ? ALL.filter(l => isQueueLine(l) && passStruct(l)) : lines;
+  const practiceBase = isDueTab ? ALL.filter(l => isQueueLine(l) && passStruct(l) && passSubtree(l)) : lines;
   const learned=practiceBase.filter(l=>!isNew(l));
   const otherLearned=learned.filter(l=>l.id!==S.lastId);
   const unlockedOther=otherLearned.filter(l=>!isLockedLearnCooldown(l) && !isRolledOutLearn(l));
@@ -649,7 +651,7 @@ function startLine(fresh){
         jumpPly=0; S.startReason='';
       } else {
         let k=want;
-        while(k<lastUser && isAutoPos(L.keys[k], Date.now())) k+=2;
+        while(k<lastUser && isAutoPos(L.keys[k], Date.now(), L.moves[k])) k+=2;
         if(k>want){
           jumpPly=k-1;
           S.startReason='🆕 New from move '+(Math.floor(k/2)+1);
@@ -679,11 +681,18 @@ function startLine(fresh){
         if(Math.random()<0.15){ S.spot=true; jumpPly=0; }
         else {
           let k=want;
-          while(k<lastUser && isAutoPos(L.keys[k], Date.now())) k+=2;
+          while(k<lastUser && isAutoPos(L.keys[k], Date.now(), L.moves[k])) k+=2;
           if(k>want){
             jumpPly=k-1;
             S.startReason='⏩ Skipped known moves';
           }
+        }
+      }
+      if(S.subtreeFilter && S.subtreeFilter.path && S.subtreeFilter.path.length > 1 && !S.forceFullOnce && !S.isFromRetry && r.state!=='learning' && r.state!=='relearning' && r.reps!==1){
+        const subPly = Math.max(0, S.subtreeFilter.path.length - 1);
+        if(subPly > jumpPly){
+          jumpPly = subPly;
+          S.startReason = 'From m' + (Math.floor(jumpPly/2)+1);
         }
       }
     }
@@ -790,7 +799,11 @@ function play(m, byUser){
       const now=Date.now();
       snapshotRunUndo('posM', pk);
       const e=POS_M[pk]||(POS_M[pk]={ok:0,last:0,bad:0,S:0});
-      const prevAuto=isAutoPos(pk, now);
+      const mvK=moveKeyOf(m);
+      const prevAuto=isAutoPos(pk, now, m);
+      if(e.mv && e.mv !== mvK){
+        e.ok=0; e.S=0; e.last=0; e.bad=0;
+      }
       const prevOk=e.ok||0;
       const curS=posStability(e);
       const sameStudyDay=!!(e.last && localDayKey(new Date(e.last))===localDayKey(new Date(now)));
@@ -806,8 +819,9 @@ function play(m, byUser){
         }
         e.ok=prevOk+1; e.last=now;
       }
+      e.mv=mvK;
       savePosM();
-      if(!prevAuto && isAutoPos(pk, now) && S.mode==='drill') S.lineNewAuto++;
+      if(!prevAuto && isAutoPos(pk, now, m) && S.mode==='drill') S.lineNewAuto++;
     }
   }
   if(byUser){ S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; }
@@ -986,8 +1000,10 @@ function finish(){
     } else {
       const mp = missedSet.size;
       const cfg = ankiCfg();
+      const nowGrade = Date.now();
+      const autoSkippedCnt = userPlies.filter(p => p < S.autoTo && isAutoPos(S.line.keys && S.line.keys[p], nowGrade, S.line.moves[p])).length;
       const gr = evaluateDrillGrade(S.line, missedSet, S.plyHinted, slowestMove, recOf(S.line), cfg, {
-        attemptedCount: Math.max(4, testedPlies.length),
+        attemptedCount: Math.max(4, testedPlies.length + autoSkippedCnt),
         plyFailCnt: S.plyFailCnt,
         plyHintLevel: S.plyHintLevel
       });
@@ -1221,7 +1237,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
         return;
       }
       const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && (!S.hideName || alt.transposed) && !isNew(alt.line) && isDue(alt.line, Date.now()));
+        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && isDue(alt.line, Date.now()));
       if(canAutoSwitch){
         S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
         if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); }
@@ -1313,7 +1329,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const pe = POS_ERR[pkErr] || (POS_ERR[pkErr] = {streak:0, lastOk:0, moves:{}});
       pe.streak = 0;
       const pmE = POS_M[pkErr] || (POS_M[pkErr] = {ok:0,last:0,bad:0,S:0});
-      pmE.ok = 0; pmE.S = 0.5; pmE.bad = Date.now(); pmE.last = Date.now(); savePosM();
+      pmE.ok = 0; pmE.S = 0.5; pmE.bad = Date.now(); pmE.last = Date.now(); delete pmE.mv; savePosM();
       const mv = pe.moves[badSan] || (pe.moves[badSan] = {cnt:0, last:0, first:Date.now()});
       prevLast = mv.last || 0;
       mv.cnt = (mv.cnt || 0) + 1;
