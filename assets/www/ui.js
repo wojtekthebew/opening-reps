@@ -2681,6 +2681,91 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
 })();
 
 // ======================= STATS & SETTINGS PANEL (v15) =======================
+function buildStatsM2CardHtml(coreLines, now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const ladder = computeStabilityLadder(coreLines, t);
+  const fc = computeDueForecast7d(coreLines, t);
+  const rhythm = computeRhythm30d(t);
+
+  const avgRTxt = ladder.avgR !== null ? (ladder.avgR + '%') : '--';
+  const segSpecs = [
+    ['new', 'New', ladder.buckets.new],
+    ['learn', 'Learn/Rel', ladder.buckets.learn],
+    ['young', 'Young <7d', ladder.buckets.young],
+    ['firm', 'Firm 7-29d', ladder.buckets.firm],
+    ['deep', 'Deep 30d+', ladder.buckets.deep]
+  ];
+  const barSegs = ladder.total > 0
+    ? segSpecs.filter(s => s[2] > 0).map(s => {
+        const pct = Math.round((s[2] / ladder.total) * 100);
+        const ttl = s[1] + ': ' + s[2] + ' (' + pct + '%)';
+        return '<div class="st-lad-seg seg-' + s[0] + '" data-bucket="' + s[0] + '" style="flex:' + s[2] + ' 0 0" title="' + escHtml(ttl) + '"></div>';
+      }).join('')
+    : '';
+  const ladLeg = segSpecs.map(s =>
+    '<span class="st-lad-it"><i class="st-lad-dot seg-' + s[0] + '"></i>' + escHtml(s[1]) + ' <b>' + s[2] + '</b></span>'
+  ).join('');
+
+  const plotH = 44;
+  const lblBottomH = 18;
+  const safeCeil = (Number.isFinite(+fc.ceiling) && +fc.ceiling > 0) ? Math.max(1, Math.round(+fc.ceiling)) : 1;
+  const safeMax = (Number.isFinite(+fc.maxCount) && +fc.maxCount > 0) ? +fc.maxCount : 0;
+  const scaleMax = Math.max(safeCeil, safeMax, 1);
+  const ceilFrac = Math.min(1, Math.max(0, safeCeil / scaleMax));
+  const ceilBottomPx = (lblBottomH + ceilFrac * plotH).toFixed(1);
+  const ceilLbl = fc.ceilingMode === 'cap' ? ('cap ' + safeCeil) : ('~' + safeCeil + '/d');
+  const ceilTitle = fc.ceilingMode === 'cap'
+    ? ('Max Reviews / Day cap: ' + safeCeil)
+    : ('Auto time-budget pace: ~' + safeCeil + ' lines/day');
+  const fcCols = fc.days.map((d, i) => {
+    const barH = d.count > 0 ? Math.max(2, Math.round((d.count / scaleMax) * plotH * 10) / 10) : 0;
+    const cls = ['st-fc-col'];
+    if(i === 0) cls.push('is-td');
+    if(d.count > safeCeil) cls.push('is-over');
+    if(i === fc.lightest.idx) cls.push('is-light');
+    const colTtl = d.label + ': ' + d.count + ' due';
+    return '<div class="' + cls.join(' ') + '" data-fc-day="' + i + '" title="' + escHtml(colTtl) + '">' +
+      '<div class="st-fc-n">' + d.count + '</div>' +
+      '<div class="st-fc-track"><div class="st-fc-bar" style="height:' + barH + 'px"></div></div>' +
+      '<div class="st-fc-d">' + escHtml(d.label) + '</div>' +
+    '</div>';
+  }).join('');
+
+  let activeDays = 0;
+  const rhyCells = rhythm.map((c, idx) => {
+    if(c.sec > 0) activeDays++;
+    const durTxt = c.sec > 0 ? formatStudyDur(c.sec) : '0m';
+    const cls = 'st-rhy-cell lv-' + c.level + (idx === rhythm.length - 1 ? ' today' : '');
+    const ttl = c.dk + ': ' + durTxt;
+    return '<div class="' + cls + '" data-dk="' + escHtml(c.dk) + '" data-lv="' + c.level + '" title="' + escHtml(ttl) + '"></div>';
+  }).join('');
+
+  return '<div class="st-m2-card" id="stM2Card">' +
+    '<div class="st-m2-blk" id="stLadderSec">' +
+      '<div class="st-m2-hd"><span class="st-m2-ttl">Stability Ladder</span><span class="st-m2-meta">Avg R <b>' + escHtml(avgRTxt) + '</b></span></div>' +
+      '<div class="st-lad-bar" role="img" aria-label="Stability ladder">' + barSegs + '</div>' +
+      '<div class="st-lad-leg">' + ladLeg + '</div>' +
+    '</div>' +
+    '<div class="st-m2-blk" id="stForecastSec">' +
+      '<div class="st-m2-hd"><span class="st-m2-ttl">7-Day Forecast</span><span class="st-m2-meta">Lightest: <b>' + escHtml(fc.lightest.label + ' (' + fc.lightest.count + ')') + '</b></span></div>' +
+      '<div class="st-fc-wrap">' +
+        '<div class="st-fc-ceil' + (ceilFrac > 0.72 ? ' lbl-below' : '') + '" style="bottom:' + ceilBottomPx + 'px" title="' + escHtml(ceilTitle) + '"><span class="st-fc-ceil-lbl">' + escHtml(ceilLbl) + '</span></div>' +
+        '<div class="st-fc-grid">' + fcCols + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="st-m2-blk" id="stRhythmSec">' +
+      '<div class="st-m2-hd"><span class="st-m2-ttl">30-Day Rhythm</span><span class="st-m2-meta"><b>' + activeDays + '</b>/30d active</span></div>' +
+      '<div class="st-rhy-grid">' + rhyCells + '</div>' +
+      '<div class="st-rhy-leg">' +
+        '<span class="st-rhy-k"><i class="st-rhy-sw"></i>0</span>' +
+        '<span class="st-rhy-k"><i class="st-rhy-sw lv-1"></i>&lt;10m</span>' +
+        '<span class="st-rhy-k"><i class="st-rhy-sw lv-2"></i>10-25m</span>' +
+        '<span class="st-rhy-k"><i class="st-rhy-sw lv-3"></i>25m+</span>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
 (function initStatsPanel(){
   const btn = $('statsTogBtn'), panel = $('statsPanel');
   if(!btn || !panel) return;
@@ -2819,6 +2904,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
         '<div class="st-box"><div class="k">Automatic Positions</div><div class="v">'+autoCnt+' mastered</div></div>' +
         '<div class="st-box"><div class="k">Blitz Best</div><div class="v">'+BLITZ_REC.bestScore+' (🔥 '+BLITZ_REC.bestStreak+')</div></div>' +
       '</div>' +
+      buildStatsM2CardHtml(coreLines, now) +
       '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span style="display:flex;gap:4px">' +
         (mistakes.length?'<button id="stSpotAllBtn" class="st-sel" style="color:var(--acc);border-color:var(--acc)">⚡ Spot Drill</button>':'') +
         '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +

@@ -1485,4 +1485,131 @@ function computeDailyReceipt(nowOpt, dpOpt){
   return { linesDone: doneCnt, firmPromos, deepPromos, newAutoCnt, avgSec, text };
 }
 
+function computeStabilityLadder(coreLines, now){
+  const lines = Array.isArray(coreLines) ? coreLines : ALL.filter(isQueueLine);
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  let bNew = 0, bLearn = 0, bYoung = 0, bFirm = 0, bDeep = 0;
+  let rSum = 0, reviewCnt = 0;
+  for(let i = 0; i < lines.length; i++){
+    const l = lines[i];
+    if(!l) continue;
+    const raw = (typeof ST !== 'undefined' && ST) ? ST[l.id] : null;
+    if(!raw || typeof raw !== 'object' || Array.isArray(raw)){
+      bNew++;
+      continue;
+    }
+    const r = raw;
+    if(isNew(l) || (!(r.reps > 0) && !(r.lapses > 0) && !r.seen)){
+      bNew++;
+    } else if(isLearning(r) || (r.state === 'new' && !(r.reps > 0) && !(r.ivl >= 1))){
+      bLearn++;
+    } else {
+      const rawS = (typeof r.S === 'number' && Number.isFinite(r.S) && r.S > 0) ? r.S : 0;
+      const rawIvl = (typeof r.ivl === 'number' && Number.isFinite(r.ivl) && r.ivl > 0) ? r.ivl : 0;
+      const stab = rawS > 0 ? rawS : rawIvl;
+      if(stab >= 30) bDeep++;
+      else if(stab >= 7) bFirm++;
+      else bYoung++;
+      const curS = Math.max(0.5, stab > 0 ? stab : 1);
+      const anchorTs = (typeof r.lastRev === 'number' && Number.isFinite(r.lastRev) && r.lastRev > 0) ? r.lastRev : 0;
+      const dueTs = (typeof r.due === 'number' && Number.isFinite(r.due) && r.due > 0) ? r.due : 0;
+      const refIvl = rawIvl >= 1 ? rawIvl : curS;
+      const elapsed = anchorTs
+        ? Math.max(0, (t - anchorTs) / DAY)
+        : (dueTs ? Math.max(0, (t - (dueTs - refIvl * DAY)) / DAY) : refIvl);
+      const R = fsrsR(elapsed, curS);
+      if(Number.isFinite(R)){
+        rSum += R;
+        reviewCnt++;
+      }
+    }
+  }
+  const total = bNew + bLearn + bYoung + bFirm + bDeep;
+  const avgR = reviewCnt > 0 ? Math.round((rSum / reviewCnt) * 100) : null;
+  return {
+    total,
+    buckets: { new: bNew, learn: bLearn, young: bYoung, firm: bFirm, deep: bDeep },
+    avgR,
+    reviewCnt
+  };
+}
 
+function computeDueForecast7d(coreLines, now){
+  const lines = Array.isArray(coreLines) ? coreLines : ALL.filter(isQueueLine);
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const base = new Date(studyDayStart(t));
+  const y = base.getFullYear(), m = base.getMonth(), d0 = base.getDate();
+  const dayStarts = [];
+  for(let i = 0; i <= 7; i++){
+    dayStarts.push(new Date(y, m, d0 + i, 4, 0, 0, 0).getTime());
+  }
+  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const days = [];
+  for(let i = 0; i < 7; i++){
+    days.push({
+      label: i === 0 ? 'Td' : DOW[new Date(dayStarts[i]).getDay()],
+      count: 0,
+      dayStart: dayStarts[i]
+    });
+  }
+  for(let j = 0; j < lines.length; j++){
+    const l = lines[j];
+    if(!l) continue;
+    const raw = (typeof ST !== 'undefined' && ST) ? ST[l.id] : null;
+    if(!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const r = raw;
+    if(isNew(l) || (!(r.reps > 0) && !(r.lapses > 0) && !r.seen)) continue;
+    const rawDue = (typeof r.due === 'boolean') ? 0 : Number(r.due);
+    if(rawDue === Infinity) continue;
+    const due = (Number.isFinite(rawDue) && rawDue > 0) ? rawDue : 0;
+    if(!due || due < dayStarts[1]){
+      days[0].count++;
+    } else if(due < dayStarts[7]){
+      for(let i = 1; i < 7; i++){
+        if(due >= dayStarts[i] && due < dayStarts[i + 1]){
+          days[i].count++;
+          break;
+        }
+      }
+    }
+  }
+  const rawCap = (typeof S !== 'undefined' && S && typeof S.maxRevDay !== 'boolean') ? Number(S.maxRevDay) : 0;
+  const hasCap = Number.isFinite(rawCap) && rawCap > 0;
+  const bSec = budgetSec(), lSec = effLineSec();
+  const rawBud = (Number.isFinite(bSec) && bSec > 0 && Number.isFinite(lSec) && lSec > 0)
+    ? Math.floor(bSec / lSec) : 20;
+  const ceiling = hasCap ? Math.max(1, Math.round(rawCap)) : Math.max(1, rawBud);
+  const ceilingMode = hasCap ? 'cap' : 'budget';
+  let maxCount = 0;
+  for(let i = 0; i < 7; i++){
+    if(days[i].count > maxCount) maxCount = days[i].count;
+  }
+  let lightest = { label: days[1].label, count: days[1].count, idx: 1 };
+  for(let i = 2; i < 7; i++){
+    if(days[i].count < lightest.count){
+      lightest = { label: days[i].label, count: days[i].count, idx: i };
+    }
+  }
+  return { days, ceiling, ceilingMode, maxCount, lightest };
+}
+
+function computeRhythm30d(now){
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const base = new Date(studyDayStart(t));
+  const y = base.getFullYear(), m = base.getMonth(), d0 = base.getDate();
+  const daysMap = (typeof STUDY_TIME !== 'undefined' && STUDY_TIME && STUDY_TIME.days && typeof STUDY_TIME.days === 'object') ? STUDY_TIME.days : {};
+  const out = [];
+  for(let i = 29; i >= 0; i--){
+    const dt = new Date(y, m, d0 - i, 4, 0, 0, 0);
+    const dk = localDayKey(dt);
+    const rawVal = daysMap ? daysMap[dk] : 0;
+    const num = (typeof rawVal === 'boolean') ? 0 : Number(rawVal);
+    const sec = (Number.isFinite(num) && num > 0) ? num : 0;
+    let level = 0;
+    if(sec >= 1500) level = 3;
+    else if(sec >= 600) level = 2;
+    else if(sec > 0) level = 1;
+    out.push({ dk, sec, level });
+  }
+  return out;
+}

@@ -152,6 +152,45 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     st = rect(page, "#statsTogBtn")
     sp = rect(page, "#statsPanel")
     check("#statsPanel opens below #statsTogBtn", sp and st and sp["top"] >= st["bottom"] - 2, f"panel.top={sp['top']} btn.bottom={st['bottom']}")
+    m2_empty = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const c = document.getElementById('stM2Card');
+            const txt = p ? p.textContent : '';
+            const bar = p ? p.querySelector('.st-lad-bar') : null;
+            const barH = bar ? bar.getBoundingClientRect().height : 0;
+            const fcCols = p ? p.querySelectorAll('.st-fc-col').length : 0;
+            const rhyCells = p ? p.querySelectorAll('.st-rhy-cell').length : 0;
+            const rhyToday = p ? p.querySelectorAll('.st-rhy-cell.today').length : 0;
+            return {
+                hasCard: !!c,
+                hasAvgDash: txt.includes('Avg R --'),
+                hasLightest: txt.includes('Lightest:'),
+                noBadNums: !txt.includes('NaN') && !txt.includes('undefined') && !txt.includes('Infinity'),
+                barH,
+                fcCols,
+                rhyCells,
+                rhyToday,
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p ? p.scrollWidth : 0,
+                pClientW: p ? p.clientWidth : 0
+            };
+        }"""
+    )
+    check(
+        "M2 empty #statsPanel renders gracefully with 0 overflow",
+        m2_empty["hasCard"]
+        and m2_empty["hasAvgDash"]
+        and m2_empty["hasLightest"]
+        and m2_empty["noBadNums"]
+        and 11 <= m2_empty["barH"] <= 13
+        and m2_empty["fcCols"] == 7
+        and m2_empty["rhyCells"] == 30
+        and m2_empty["rhyToday"] == 1
+        and m2_empty["docScrollW"] <= inner_w + 1
+        and m2_empty["pScrollW"] <= m2_empty["pClientW"] + 2,
+        str(m2_empty),
+    )
     page.click("#statsTogBtn")
 
     # 3. Hint disabled in Learn mode and after line ends in Drill
@@ -302,6 +341,134 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         "M1 #dailyBar .db-done renders calm closing receipt with unclipped #dbKeepBtn and 0 overflow",
         "3 done" in m1_res["rcptTxt"] and "1 Firm, 1 Deep" in m1_res["rcptTxt"] and "+1 auto" in m1_res["rcptTxt"] and "12s avg" in m1_res["rcptTxt"] and m1_res["barNoOverflow"] and m1_res["keepBtnOk"],
         str(m1_res),
+    )
+
+    # 3d. Milestone 2: Seeded #statsPanel Stability Ladder, 7-Day Forecast & 30-Day Rhythm
+    m2_seed = page.evaluate(
+        r"""() => {
+            const now = Date.now();
+            const savedSt = JSON.parse(JSON.stringify(ST));
+            const savedTime = JSON.parse(JSON.stringify(STUDY_TIME));
+            const savedMaxRev = S.maxRevDay;
+
+            const core = ALL.filter(isQueueLine);
+            const base = new Date(studyDayStart(now));
+            const y = base.getFullYear(), m = base.getMonth(), d0 = base.getDate();
+            const ds = [];
+            for (let i = 0; i <= 7; i++) ds.push(new Date(y, m, d0 + i, 4, 0, 0, 0).getTime());
+
+            ST = {};
+            // 12 due today (exceeds maxRevDay=10): 2 learning, 2 relearning, 4 young, 2 firm, 2 deep
+            for (let i = 0; i < 2; i++) {
+                ST[core[i].id] = { reps: 1, ivl: 10/1440, S: 1.2, D: 5, due: Math.min(now + 10*MIN, ds[1] - 60000), lastRev: now, lapses: 0, s: 1, state: 'learning', step: 0, seen: 1 };
+            }
+            for (let i = 2; i < 4; i++) {
+                ST[core[i].id] = { reps: 3, ivl: 10/1440, S: 4.0, D: 6, due: Math.min(now + 10*MIN, ds[1] - 60000), lastRev: now, lapses: 1, s: 0, state: 'relearning', step: 0, seen: 1 };
+            }
+            for (let i = 4; i < 8; i++) {
+                ST[core[i].id] = { reps: 2, ivl: 3, S: 3.0, D: 5, due: ds[0] - DAY, lastRev: now - 2*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+            }
+            for (let i = 8; i < 10; i++) {
+                ST[core[i].id] = { reps: 4, ivl: 14, S: 14.0, D: 5, due: ds[0] + 3600000, lastRev: now - 10*DAY, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 };
+            }
+            for (let i = 10; i < 12; i++) {
+                ST[core[i].id] = { reps: 7, ivl: 45, S: 45.0, D: 4.5, due: ds[1] - 60000, lastRev: now - 25*DAY, lapses: 0, s: 6, state: 'review', step: 0, seen: 1 };
+            }
+            // Spread due dates across +1..+6: +1(4), +2(2), +3(1 -> Lightest), +4(5), +5(3), +6(6)
+            const spread = [1,1,1,1, 2,2, 3, 4,4,4,4,4, 5,5,5, 6,6,6,6,6,6];
+            spread.forEach((off, idx) => {
+                const l = core[12 + idx];
+                const stab = idx % 3 === 0 ? 4.0 : (idx % 3 === 1 ? 15.0 : 38.0);
+                ST[l.id] = { reps: 4, ivl: stab, S: stab, D: 5, due: ds[off] + 3600000, lastRev: now - 2*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+            });
+
+            // Populate 22 study days across all 4 tiers (0, <10m, 10-25m, 25m+)
+            const days = {};
+            for (let off = 0; off < 26; off++) {
+                const dk = localDayKey(new Date(y, m, d0 - off, 4, 0, 0, 0));
+                if (off % 5 === 0) days[dk] = 1800;       // 25m+ (lv-3)
+                else if (off % 5 === 1) days[dk] = 900;   // 10-25m (lv-2)
+                else if (off % 5 === 2) days[dk] = 300;   // <10m (lv-1)
+                else if (off % 5 === 3) days[dk] = 1500;  // 25m+ (lv-3)
+                else days[dk] = 0;                        // 0 (lv-0)
+            }
+            STUDY_TIME = { totalSec: 25000, days };
+            S.maxRevDay = 10;
+
+            const panel = document.getElementById('statsPanel');
+            if (panel.style.display !== 'none') document.getElementById('statsTogBtn').click();
+            document.getElementById('statsTogBtn').click();
+
+            const txt = panel.textContent || '';
+            const card = document.getElementById('stM2Card');
+            const bar = panel.querySelector('.st-lad-bar');
+            const segs = [...panel.querySelectorAll('.st-lad-seg')];
+            const segWidthsOk = segs.length === 5 && segs.every(el => el.getBoundingClientRect().width > 0);
+            const barH = bar ? bar.getBoundingClientRect().height : 0;
+            const fcCols = panel.querySelectorAll('.st-fc-col');
+            const overCols = panel.querySelectorAll('.st-fc-col.is-over').length;
+            const ceilEl = panel.querySelector('.st-fc-ceil');
+            const ceilStyle = ceilEl ? getComputedStyle(ceilEl).borderTopStyle : '';
+            const ceilTxt = ceilEl ? ceilEl.textContent : '';
+            const rhyCells = [...panel.querySelectorAll('.st-rhy-cell')];
+            const rowTops = new Set(rhyCells.map(el => Math.round(el.getBoundingClientRect().top)));
+            const lv0 = panel.querySelectorAll('.st-rhy-cell.lv-0').length;
+            const lv1 = panel.querySelectorAll('.st-rhy-cell.lv-1').length;
+            const lv2 = panel.querySelectorAll('.st-rhy-cell.lv-2').length;
+            const lv3 = panel.querySelectorAll('.st-rhy-cell.lv-3').length;
+            const todayCnt = panel.querySelectorAll('.st-rhy-cell.today').length;
+            const cardRect = card ? card.getBoundingClientRect() : null;
+            const panelRect = panel.getBoundingClientRect();
+            const docScrollW = document.documentElement.scrollWidth;
+            const pScrollW = panel.scrollWidth;
+            const pClientW = panel.clientWidth;
+
+            // Close stats panel & restore clean state
+            document.getElementById('statsTogBtn').click();
+            ST = savedSt; STUDY_TIME = savedTime; S.maxRevDay = savedMaxRev;
+            save(); saveStudyTime(); savePrefs();
+            buildTabs(); buildSel(); render();
+
+            return {
+                hasAvgPct: /Avg R \d+%/.test(txt),
+                segWidthsOk,
+                barH,
+                fcColCnt: fcCols.length,
+                overCols,
+                ceilStyle,
+                ceilTxt,
+                hasLightest: /Lightest: [A-Z][a-z]{2} \(1\)/.test(txt),
+                rhyCnt: rhyCells.length,
+                rhyRows: rowTops.size,
+                hasAllLevels: lv0 > 0 && lv1 > 0 && lv2 > 0 && lv3 > 0,
+                todayCnt,
+                noBadNums: !txt.includes('NaN') && !txt.includes('undefined') && !txt.includes('Infinity'),
+                cardFitsPanel: !!(cardRect && cardRect.right <= panelRect.right + 1 && cardRect.left >= panelRect.left - 1),
+                docScrollW,
+                pScrollW,
+                pClientW
+            };
+        }"""
+    )
+    check(
+        "M2 seeded #statsPanel renders 12px stacked ladder + Avg R %, 7-col forecast + dashed cap + Lightest, 2x15 rhythm with 0 overflow",
+        m2_seed["hasAvgPct"]
+        and m2_seed["segWidthsOk"]
+        and 11 <= m2_seed["barH"] <= 13
+        and m2_seed["fcColCnt"] == 7
+        and m2_seed["overCols"] >= 1
+        and m2_seed["ceilStyle"] == "dashed"
+        and "cap 10" in m2_seed["ceilTxt"]
+        and m2_seed["hasLightest"]
+        and m2_seed["rhyCnt"] == 30
+        and m2_seed["rhyRows"] == 2
+        and m2_seed["hasAllLevels"]
+        and m2_seed["todayCnt"] == 1
+        and m2_seed["noBadNums"]
+        and m2_seed["cardFitsPanel"]
+        and m2_seed["docScrollW"] <= inner_w + 1
+        and m2_seed["pScrollW"] <= m2_seed["pClientW"] + 2,
+        str(m2_seed),
     )
 
     # 4. Real backup import & reload persistence (v: 6 snap)

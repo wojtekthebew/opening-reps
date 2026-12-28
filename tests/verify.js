@@ -3606,8 +3606,352 @@ test('Milestone 1 Iter 3 regressions: startLine auto-skip minPly, real same-ply 
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 Iter 3 regression check failed: ' + k));
 });
 
+test('Milestone 2: computeStabilityLadder, computeDueForecast7d, computeRhythm30d, DST/4AM boundaries & #statsPanel HTML + REPS_V4', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const core = ALL.filter(isQueueLine);
+    const sample = core.slice(0, 12);
+
+    // 1. computeStabilityLadder: empty & all-new states
+    ST = {};
+    const ladEmpty = computeStabilityLadder([], now);
+    const emptyOk = ladEmpty.total === 0 && ladEmpty.avgR === null && ladEmpty.reviewCnt === 0 &&
+      ladEmpty.buckets.new === 0 && ladEmpty.buckets.learn === 0 && ladEmpty.buckets.young === 0 &&
+      ladEmpty.buckets.firm === 0 && ladEmpty.buckets.deep === 0;
+
+    const ladAllNew = computeStabilityLadder(sample, now);
+    const allNewOk = ladAllNew.total === 12 && ladAllNew.buckets.new === 12 &&
+      ladAllNew.avgR === null && ladAllNew.reviewCnt === 0;
+
+    // 2. computeStabilityLadder: all 5 buckets, S vs ivl precedence, boundary thresholds, exact Avg R %
+    // 0,1: New (2)
+    // 2: learning, 3: relearning -> Learn/Rel (2)
+    // 4: Young S=2 (lastRev=now-1d), 5: Young boundary S=6.99 (lastRev=now-2d) -> Young (2)
+    // 6: Firm boundary S=7.0 (ivl=3, verifies S wins over ivl; lastRev=now-3d), 7: Firm boundary S=29.99 (lastRev=now-10d),
+    // 8: Firm legacy (S=0, ivl=14, no lastRev, due=now+4d -> elapsed=10d) -> Firm (3)
+    // 9: Deep boundary S=30.0 (lastRev=now-5d), 10: Deep legacy (S=0, ivl=45, lastRev=now-15d), 11: Deep S=60 (lastRev=now-10d) -> Deep (3)
+    ST[sample[2].id] = { reps: 1, ivl: 10/1440, S: 1.2, D: 5, due: now + 10*MIN, lastRev: now, lapses: 0, s: 1, state: 'learning', step: 0, seen: 1 };
+    ST[sample[3].id] = { reps: 3, ivl: 10/1440, S: 4.0, D: 6, due: now + 10*MIN, lastRev: now, lapses: 1, s: 0, state: 'relearning', step: 0, seen: 1 };
+    ST[sample[4].id] = { reps: 2, ivl: 2, S: 2.0, D: 5, due: now + DAY, lastRev: now - 1*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    ST[sample[5].id] = { reps: 3, ivl: 7, S: 6.99, D: 5, due: now + 5*DAY, lastRev: now - 2*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    ST[sample[6].id] = { reps: 3, ivl: 3, S: 7.0, D: 5, due: now + 4*DAY, lastRev: now - 3*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    ST[sample[7].id] = { reps: 5, ivl: 28, S: 29.99, D: 4.8, due: now + 18*DAY, lastRev: now - 10*DAY, lapses: 0, s: 5, state: 'review', step: 0, seen: 1 };
+    ST[sample[8].id] = { reps: 4, ivl: 14, S: 0, D: 5, due: now + 4*DAY, lastRev: 0, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 };
+    ST[sample[9].id] = { reps: 6, ivl: 30, S: 30.0, D: 4.5, due: now + 25*DAY, lastRev: now - 5*DAY, lapses: 0, s: 6, state: 'review', step: 0, seen: 1 };
+    ST[sample[10].id] = { reps: 7, ivl: 45, S: 0, D: 4.2, due: now + 30*DAY, lastRev: now - 15*DAY, lapses: 0, s: 7, state: 'review', step: 0, seen: 1 };
+    ST[sample[11].id] = { reps: 8, ivl: 60, S: 60.0, D: 4.0, due: now + 50*DAY, lastRev: now - 10*DAY, lapses: 0, s: 8, state: 'review', step: 0, seen: 1 };
+
+    const ladMix = computeStabilityLadder(sample, now);
+    const expRs = [
+      fsrsR(1, 2.0),
+      fsrsR(2, 6.99),
+      fsrsR(3, 7.0),
+      fsrsR(10, 29.99),
+      fsrsR(10, 14),
+      fsrsR(5, 30.0),
+      fsrsR(15, 45),
+      fsrsR(10, 60.0)
+    ];
+    const expAvgR = Math.round((expRs.reduce((a, b) => a + b, 0) / expRs.length) * 100);
+    const bucketsSum = ladMix.buckets.new + ladMix.buckets.learn + ladMix.buckets.young + ladMix.buckets.firm + ladMix.buckets.deep;
+    const ladMixOk = ladMix.total === 12 && bucketsSum === 12 &&
+      ladMix.buckets.new === 2 && ladMix.buckets.learn === 2 &&
+      ladMix.buckets.young === 2 && ladMix.buckets.firm === 3 && ladMix.buckets.deep === 3 &&
+      ladMix.reviewCnt === 8 && ladMix.avgR === expAvgR && Number.isFinite(ladMix.avgR);
+
+    // 3. computeDueForecast7d: overdue/today/missing/intra-day -> Td, +1..+6, >= +7 excluded, cap vs budget, Lightest tie-break
+    ST = {};
+    const fLines = core.slice(0, 16);
+    const base = new Date(studyDayStart(now));
+    const y = base.getFullYear(), m = base.getMonth(), d0 = base.getDate();
+    const ds = [];
+    for(let i = 0; i <= 7; i++) ds.push(new Date(y, m, d0 + i, 4, 0, 0, 0).getTime());
+
+    // fLines[0]: new (must not be counted)
+    // fLines[1]: overdue (ds[0] - 2*DAY) -> Td
+    // fLines[2]: missing due (0) -> Td
+    // fLines[3]: intra-day learning (now + 10m) -> Td
+    // fLines[4]: due just before tomorrow 4am (ds[1] - 1000) -> Td (total Td = 4)
+    // fLines[5], [6]: due on day +1 (ds[1], ds[2]-1) -> +1 (2)
+    // fLines[7]: due on day +2 (ds[2] + 3600000) -> +2 (1)
+    // fLines[8], [9], [10]: due on day +3 -> +3 (3)
+    // fLines[11]: due on day +4 -> +4 (1) -- ties with +2, earliest +2 must win Lightest!
+    // fLines[12], [13]: due on day +5 -> +5 (2)
+    // fLines[14]: due on day +6 (ds[7] - 1) -> +6 (1)
+    // fLines[15]: due at exact ds[7] (beyond 7d) -> excluded!
+    const mkRev = due => ({ reps: 3, ivl: 5, S: 5, D: 5, due, lastRev: now - 2*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 });
+    ST[fLines[1].id] = mkRev(ds[0] - 2*DAY);
+    ST[fLines[2].id] = mkRev(0);
+    ST[fLines[3].id] = { reps: 1, ivl: 10/1440, S: 1.2, D: 5, due: Math.min(now + 10*MIN, ds[1] - 60000), lastRev: now, lapses: 0, s: 1, state: 'learning', step: 0, seen: 1 };
+    ST[fLines[4].id] = mkRev(ds[1] - 1000);
+    ST[fLines[5].id] = mkRev(ds[1]);
+    ST[fLines[6].id] = mkRev(ds[2] - 1);
+    ST[fLines[7].id] = mkRev(ds[2] + 3600000);
+    ST[fLines[8].id] = mkRev(ds[3] + 1000);
+    ST[fLines[9].id] = mkRev(ds[3] + 2000);
+    ST[fLines[10].id] = mkRev(ds[3] + 3000);
+    ST[fLines[11].id] = mkRev(ds[4] + 1000);
+    ST[fLines[12].id] = mkRev(ds[5] + 1000);
+    ST[fLines[13].id] = mkRev(ds[5] + 2000);
+    ST[fLines[14].id] = mkRev(ds[7] - 1);
+    ST[fLines[15].id] = mkRev(ds[7]);
+
+    const origMaxRev = S.maxRevDay;
+    S.maxRevDay = 15;
+    const fcCap = computeDueForecast7d(fLines, now);
+    const countsCap = fcCap.days.map(d => d.count);
+    const fcCapOk = fcCap.days.length === 7 && fcCap.days[0].label === 'Td' &&
+      JSON.stringify(countsCap) === JSON.stringify([4, 2, 1, 3, 1, 2, 1]) &&
+      fcCap.ceiling === 15 && fcCap.ceilingMode === 'cap' && fcCap.maxCount === 4 &&
+      fcCap.lightest.idx === 2 && fcCap.lightest.count === 1 && fcCap.lightest.label === fcCap.days[2].label;
+
+    // Auto budget mode when S.maxRevDay === 0, plus Td=0 must NOT be picked as Lightest
+    ST[fLines[1].id] = mkRev(ds[7] + DAY);
+    ST[fLines[2].id] = mkRev(ds[7] + DAY);
+    ST[fLines[3].id] = mkRev(ds[7] + DAY);
+    ST[fLines[4].id] = mkRev(ds[7] + DAY);
+    S.maxRevDay = 0;
+    const fcAuto = computeDueForecast7d(fLines, now);
+    const expBudgetCeil = Math.max(1, Math.floor(budgetSec() / effLineSec()));
+    const fcAutoOk = fcAuto.days[0].count === 0 && fcAuto.ceiling === expBudgetCeil &&
+      fcAuto.ceilingMode === 'budget' && fcAuto.lightest.idx === 2 && fcAuto.lightest.count === 1;
+    S.maxRevDay = origMaxRev;
+
+    // Early-morning 02:30 AM study-day anchor check
+    const earlyAm = new Date(2026, 11, 28, 2, 30, 0).getTime(); // Dec 28 02:30 -> study day Dec 27
+    const fcEarly = computeDueForecast7d([], earlyAm);
+    const dEarly0 = new Date(fcEarly.days[0].dayStart);
+    const dEarly1 = new Date(fcEarly.days[1].dayStart);
+    const earlyAmOk = dEarly0.getFullYear() === 2026 && dEarly0.getMonth() === 11 && dEarly0.getDate() === 27 && dEarly0.getHours() === 4 &&
+      dEarly1.getFullYear() === 2026 && dEarly1.getMonth() === 11 && dEarly1.getDate() === 28 && dEarly1.getHours() === 4;
+
+    // 4. computeRhythm30d: exact 30-day window oldest->today, threshold boundaries, missing days
+    const origDays = STUDY_TIME.days;
+    STUDY_TIME.days = null;
+    const rhyNull = computeRhythm30d(now);
+    const rhyNullOk = rhyNull.length === 30 && rhyNull.every(c => c.sec === 0 && c.level === 0);
+
+    const testDays = {};
+    const dkAt = offset => localDayKey(new Date(y, m, d0 - offset, 4, 0, 0, 0));
+    testDays[dkAt(29)] = 0;      // oldest: lv 0
+    testDays[dkAt(28)] = -50;    // negative clamped -> 0, lv 0
+    testDays[dkAt(27)] = 1;      // lv 1 (<10m)
+    testDays[dkAt(26)] = 599;    // lv 1 (<10m)
+    testDays[dkAt(25)] = 600;    // lv 2 (10-25m)
+    testDays[dkAt(24)] = 1499;   // lv 2 (10-25m)
+    testDays[dkAt(23)] = 1500;   // lv 3 (25m+)
+    testDays[dkAt(0)] = 2100;    // today: lv 3
+    STUDY_TIME.days = testDays;
+    const rhy = computeRhythm30d(now);
+    const uniqueDks = new Set(rhy.map(c => c.dk)).size;
+    const rhyOk = rhy.length === 30 && uniqueDks === 30 &&
+      rhy[0].dk === dkAt(29) && rhy[0].sec === 0 && rhy[0].level === 0 &&
+      rhy[1].dk === dkAt(28) && rhy[1].sec === 0 && rhy[1].level === 0 &&
+      rhy[2].dk === dkAt(27) && rhy[2].sec === 1 && rhy[2].level === 1 &&
+      rhy[3].dk === dkAt(26) && rhy[3].sec === 599 && rhy[3].level === 1 &&
+      rhy[4].dk === dkAt(25) && rhy[4].sec === 600 && rhy[4].level === 2 &&
+      rhy[5].dk === dkAt(24) && rhy[5].sec === 1499 && rhy[5].level === 2 &&
+      rhy[6].dk === dkAt(23) && rhy[6].sec === 1500 && rhy[6].level === 3 &&
+      rhy[29].dk === localDayKey(new Date(now)) && rhy[29].sec === 2100 && rhy[29].level === 3;
+
+    const rhyEarly = computeRhythm30d(earlyAm);
+    const rhyEarlyOk = rhyEarly.length === 30 && rhyEarly[29].dk === '2026-12-27' && rhyEarly[0].dk === '2026-11-28';
+
+    // 5. #statsPanel HTML rendering (empty + seeded + empty coreLines) + REPS_V4 round-trip
+    ST = {}; STUDY_TIME.days = {};
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const htmlEmpty = $('statsPanel').innerHTML;
+    const statsEmptyOk = htmlEmpty.includes('id="stM2Card"') &&
+      htmlEmpty.includes('Stability Ladder') && htmlEmpty.includes('Avg R <b>--</b>') &&
+      htmlEmpty.includes('7-Day Forecast') && htmlEmpty.includes('Lightest:') &&
+      htmlEmpty.includes('30-Day Rhythm') &&
+      (htmlEmpty.match(/class="st-fc-col/g) || []).length === 7 &&
+      (htmlEmpty.match(/class="st-rhy-cell /g) || []).length === 30 &&
+      (htmlEmpty.match(/st-rhy-cell [^"]*today/g) || []).length === 1 &&
+      !htmlEmpty.includes('NaN') && !htmlEmpty.includes('undefined') && !htmlEmpty.includes('Infinity');
+
+    // Empty coreLines direct check
+    const htmlZeroCore = buildStatsM2CardHtml([], now);
+    const zeroCoreOk = !htmlZeroCore.includes('class="st-lad-seg') && htmlZeroCore.includes('Avg R <b>--</b>') && !htmlZeroCore.includes('NaN');
+
+    // Seeded #statsPanel check
+    ST[sample[2].id] = { reps: 1, ivl: 10/1440, S: 1.2, D: 5, due: Math.min(now + 10*MIN, ds[1] - 60000), lastRev: now, lapses: 0, s: 1, state: 'learning', step: 0, seen: 1 };
+    ST[sample[4].id] = { reps: 2, ivl: 3, S: 3.0, D: 5, due: ds[1] + 1000, lastRev: now - 1*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    ST[sample[6].id] = { reps: 4, ivl: 14, S: 14.0, D: 5, due: ds[2] + 1000, lastRev: now - 4*DAY, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 };
+    ST[sample[9].id] = { reps: 7, ivl: 40, S: 40.0, D: 4.5, due: ds[3] + 1000, lastRev: now - 8*DAY, lapses: 0, s: 6, state: 'review', step: 0, seen: 1 };
+    STUDY_TIME.days = testDays;
+    S.maxRevDay = 15;
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const htmlSeed = $('statsPanel').innerHTML;
+    const statsSeedOk = htmlSeed.includes('id="stM2Card"') &&
+      (htmlSeed.match(/class="st-lad-seg /g) || []).length === 5 &&
+      /Avg R <b>\\d+%<\\/b>/.test(htmlSeed) &&
+      htmlSeed.includes('cap 15') &&
+      htmlSeed.includes('lv-0') && htmlSeed.includes('lv-1') && htmlSeed.includes('lv-2') && htmlSeed.includes('lv-3') &&
+      !htmlSeed.includes('NaN') && !htmlSeed.includes('undefined');
+    $('statsPanel').style.display = 'none';
+    S.maxRevDay = origMaxRev;
+
+    // REPS_V4 round-trip preserved
+    const encoded = encodeSave();
+    const decoded = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
+    ST = {}; STUDY_TIME = { totalSec: 0, days: {} };
+    await applySavePayload(encoded);
+    const rhyAfter = computeRhythm30d(now);
+    const repsV4Ok = encoded.startsWith('REPS_V4:') && decoded.v === 4 &&
+      STUDY_TIME.days[dkAt(0)] === 2100 && STUDY_TIME.days[dkAt(23)] === 1500 &&
+      STUDY_TIME.days[dkAt(25)] === 600 && rhyAfter[29].level === 3 && rhyAfter[6].level === 3 &&
+      Object.keys(ST).length === 4;
+    // 6. M2 Iteration 2 regression checks: corrupt/partial ST, negative/non-finite S/ivl/lastRev/due, non-finite ceiling/avgSec/budgetMin, boolean rhythm coercion
+    const savedAvgSec = DAILY_STAT.avgSec;
+    const savedBudgetMin = S.budgetMin;
+
+    // 6a. stab vs curS consistency on negative/non-finite S, ivl, lastRev
+    ST = {};
+    ST[sample[0].id] = { reps: 3, seen: 1, state: 'review', S: -5, ivl: 14, lastRev: now - 2*DAY, due: now + 12*DAY };
+    const ladNegS = computeStabilityLadder([sample[0]], now);
+    const negSOk = ladNegS.buckets.firm === 1 && ladNegS.reviewCnt === 1 && ladNegS.avgR === Math.round(fsrsR(2, 14) * 100);
+
+    ST = {};
+    ST[sample[0].id] = { reps: 3, seen: 1, state: 'review', S: 0, ivl: -10, lastRev: now - 1*DAY, due: now };
+    const ladNegIvl = computeStabilityLadder([sample[0]], now);
+    const negIvlOk = ladNegIvl.buckets.young === 1 && ladNegIvl.reviewCnt === 1 && ladNegIvl.avgR === Math.round(fsrsR(1, 1) * 100);
+
+    ST = {};
+    ST[sample[0].id] = { reps: 3, seen: 1, state: 'review', S: Infinity, ivl: 0, lastRev: 0, due: 0 };
+    const ladInfS = computeStabilityLadder([sample[0]], now);
+    const infSOk = ladInfS.buckets.young === 1 && ladInfS.reviewCnt === 1 && ladInfS.avgR === Math.round(fsrsR(1, 1) * 100);
+
+    ST = {};
+    ST[sample[0].id] = { reps: 3, seen: 1, state: 'review', S: 10, ivl: 10, lastRev: 'corrupt', due: now + 5*DAY };
+    const ladBadRev = computeStabilityLadder([sample[0]], now);
+    const badRevOk = ladBadRev.buckets.firm === 1 && ladBadRev.reviewCnt === 1 && ladBadRev.avgR === Math.round(fsrsR(5, 10) * 100);
+
+    // 6b. Corrupt/partial ST entries & hybrid state:'new' with seen/lapses
+    ST = {};
+    ST[sample[0].id] = {};
+    ST[sample[1].id] = { state: 'new' };
+    ST[sample[2].id] = 42;
+    ST[sample[3].id] = [];
+    ST[sample[4].id] = { reps: 0, ivl: 0, lapses: 0, seen: 1, state: 'new' };
+    ST[sample[5].id] = { reps: 0, ivl: 0, lapses: 2, seen: 0, state: 'new' };
+    const ladCorrupt = computeStabilityLadder(sample.slice(0, 6), now);
+    const fcCorruptNew = computeDueForecast7d(sample.slice(0, 4), now);
+    const corruptStOk = ladCorrupt.total === 6 && ladCorrupt.buckets.new === 4 &&
+      ladCorrupt.buckets.learn === 2 && ladCorrupt.buckets.young === 0 &&
+      ladCorrupt.reviewCnt === 0 && ladCorrupt.avgR === null &&
+      fcCorruptNew.days.every(d => d.count === 0);
+
+    // 6c. Forecast due sanitization (Infinity excluded, NaN/'bad'/boolean -> Td)
+    ST = {};
+    ST[sample[0].id] = { reps: 2, seen: 1, state: 'review', due: Infinity };
+    ST[sample[1].id] = { reps: 2, seen: 1, state: 'review', due: NaN };
+    ST[sample[2].id] = { reps: 2, seen: 1, state: 'review', due: 'bad' };
+    ST[sample[3].id] = { reps: 2, seen: 1, state: 'review', due: true };
+    const fcBadDue = computeDueForecast7d(sample.slice(0, 4), now);
+    const badDueOk = fcBadDue.days[0].count === 3 && fcBadDue.days.slice(1).every(d => d.count === 0);
+
+    // 6d. Non-finite ceiling / avgSec / budgetMin / boolean maxRevDay + clean HTML
+    ST = {};
+    ST[sample[0].id] = { reps: 2, seen: 1, state: 'review', S: 5, ivl: 5, due: ds[0] + 1000, lastRev: now - DAY };
+    const badCeilChecks = [];
+    const checkNoBadHtml = h => !h.includes('NaN') && !h.includes('Infinity') && !h.includes('undefined');
+
+    S.maxRevDay = 0; DAILY_STAT.avgSec = 'bad'; S.budgetMin = 25;
+    let fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(Number.isFinite(fcTmp.ceiling) && fcTmp.ceiling === 20 && fcTmp.ceilingMode === 'budget' && checkNoBadHtml(buildStatsM2CardHtml([sample[0]], now)));
+
+    S.maxRevDay = Infinity; DAILY_STAT.avgSec = 50; S.budgetMin = 25;
+    fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(Number.isFinite(fcTmp.ceiling) && fcTmp.ceiling > 0 && fcTmp.ceilingMode === 'budget' && checkNoBadHtml(buildStatsM2CardHtml([sample[0]], now)));
+
+    S.maxRevDay = 0; DAILY_STAT.avgSec = 50; S.budgetMin = 'bad';
+    fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(Number.isFinite(fcTmp.ceiling) && fcTmp.ceiling === 20 && fcTmp.ceilingMode === 'budget' && checkNoBadHtml(buildStatsM2CardHtml([sample[0]], now)));
+
+    S.maxRevDay = 0; DAILY_STAT.avgSec = 50; S.budgetMin = Infinity;
+    fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(Number.isFinite(fcTmp.ceiling) && fcTmp.ceiling === 20 && fcTmp.ceilingMode === 'budget' && checkNoBadHtml(buildStatsM2CardHtml([sample[0]], now)));
+
+    S.maxRevDay = true; DAILY_STAT.avgSec = 50; S.budgetMin = 25;
+    fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(fcTmp.ceilingMode === 'budget' && Number.isFinite(fcTmp.ceiling) && fcTmp.ceiling > 0);
+
+    S.maxRevDay = 0.4;
+    fcTmp = computeDueForecast7d([sample[0]], now);
+    badCeilChecks.push(fcTmp.ceilingMode === 'cap' && fcTmp.ceiling === 1);
+
+    S.maxRevDay = origMaxRev; DAILY_STAT.avgSec = savedAvgSec; S.budgetMin = savedBudgetMin;
+    const badCeilOk = badCeilChecks.every(Boolean);
+
+    // 6e. computeRhythm30d rejects boolean true coercion
+    STUDY_TIME.days = { [dkAt(0)]: true, [dkAt(1)]: false, [dkAt(2)]: '600' };
+    const rhyBool = computeRhythm30d(now);
+    const rhyBoolOk = rhyBool[29].sec === 0 && rhyBool[29].level === 0 &&
+      rhyBool[28].sec === 0 && rhyBool[28].level === 0 &&
+      rhyBool[27].sec === 600 && rhyBool[27].level === 2;
+    STUDY_TIME.days = origDays;
+
+    return {
+      emptyOk, allNewOk, ladMixOk, fcCapOk, fcAutoOk, earlyAmOk, rhyNullOk, rhyOk, rhyEarlyOk,
+      statsEmptyOk, zeroCoreOk, statsSeedOk, repsV4Ok,
+      negSOk, negIvlOk, infSOk, badRevOk, corruptStOk, badDueOk, badCeilOk, rhyBoolOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 check failed: ' + k));
+
+  // DST-safe verification under TZ=America/New_York across spring-forward (Mar 2026) and fall-back (Nov 2026)
+  const dstM2Script = `
+    const fs = require('fs'), vm = require('vm');
+    const ctx = { console, Math, Date, JSON, Object, Array, Map, Set, Number, String, Boolean, RegExp, localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 }, window: {}, addEventListener() {}, removeEventListener() {}, setTimeout() { return 0; }, clearTimeout() {}, document: { getElementById: () => null, addEventListener() {} }, location: { protocol: 'https:', hostname: 'localhost' }, navigator: {}, DATA: [], ALL: [], S: { maxRevDay: 0, budgetMin: 25 } };
+    ctx.window = ctx; ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync('assets/www/chess.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('assets/www/storage.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('assets/www/srs.js', 'utf8'), ctx);
+    const out = vm.runInContext(\`(() => {
+      // Spring-forward: 2026-03-08 (23h day). Check forecast starting Mar 6 & rhythm ending Mar 12
+      const sfNow = new Date(2026, 2, 6, 10, 0, 0).getTime();
+      const sfFc = computeDueForecast7d([], sfNow);
+      const sfHours = sfFc.days.map(d => new Date(d.dayStart).getHours());
+      const sfDates = sfFc.days.map(d => localDayKey(new Date(d.dayStart)));
+      const sfRhyNow = new Date(2026, 2, 12, 10, 0, 0).getTime();
+      STUDY_TIME.days = { '2026-03-08': 900, '2026-03-07': 300 };
+      const sfRhy = computeRhythm30d(sfRhyNow);
+      const sfUniq = new Set(sfRhy.map(x => x.dk)).size;
+      const sfMar8 = sfRhy.find(x => x.dk === '2026-03-08');
+      const sfMar7 = sfRhy.find(x => x.dk === '2026-03-07');
+
+      // Fall-back: 2026-11-01 (25h day). Check forecast starting Oct 30 & rhythm ending Nov 5
+      const fbNow = new Date(2026, 9, 30, 10, 0, 0).getTime();
+      const fbFc = computeDueForecast7d([], fbNow);
+      const fbHours = fbFc.days.map(d => new Date(d.dayStart).getHours());
+      const fbDates = fbFc.days.map(d => localDayKey(new Date(d.dayStart)));
+      const fbRhyNow = new Date(2026, 10, 5, 10, 0, 0).getTime();
+      STUDY_TIME.days = { '2026-11-01': 1800, '2026-10-31': 600 };
+      const fbRhy = computeRhythm30d(fbRhyNow);
+      const fbUniq = new Set(fbRhy.map(x => x.dk)).size;
+      const fbNov1 = fbRhy.find(x => x.dk === '2026-11-01');
+      const fbOct31 = fbRhy.find(x => x.dk === '2026-10-31');
+
+      return {
+        sfAll4am: sfHours.every(h => h === 4),
+        sfDatesOk: JSON.stringify(sfDates) === JSON.stringify(['2026-03-06','2026-03-07','2026-03-08','2026-03-09','2026-03-10','2026-03-11','2026-03-12']),
+        sfRhyOk: sfRhy.length === 30 && sfUniq === 30 && sfMar8 && sfMar8.level === 2 && sfMar7 && sfMar7.level === 1,
+        fbAll4am: fbHours.every(h => h === 4),
+        fbDatesOk: JSON.stringify(fbDates) === JSON.stringify(['2026-10-30','2026-10-31','2026-11-01','2026-11-02','2026-11-03','2026-11-04','2026-11-05']),
+        fbRhyOk: fbRhy.length === 30 && fbUniq === 30 && fbNov1 && fbNov1.level === 3 && fbOct31 && fbOct31.level === 2
+      };
+    })()\`, ctx);
+    console.log(JSON.stringify(out));
+  `;
+  const dstM2 = JSON.parse(execFileSync('node', ['-e', dstM2Script], { cwd: ROOT, env: { ...process.env, TZ: 'America/New_York' }, encoding: 'utf8' }));
+  Object.entries(dstM2).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 DST check failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });
-
-
