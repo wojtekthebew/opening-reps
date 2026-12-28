@@ -389,25 +389,46 @@ function weakScore(l){
 function buildSpotQueue(scopeOpt){
   const now = Date.now(), seen = new Set(), items = [];
   if(scopeOpt === 'live' || scopeOpt === 'live+hes'){
+    const resolveLiveTarget = (entry) => {
+      const pk = entry.pk || (entry.line && entry.line.keys && entry.line.keys[entry.k]) || '';
+      const cands = [];
+      if(entry.line) cands.push(entry.line);
+      if(Array.isArray(entry.lines)) entry.lines.forEach(xl => { if(xl && xl !== entry.line) cands.push(xl); });
+      for(let i = 0; i < cands.length; i++){
+        const l = cands[i];
+        if(!l || !Array.isArray(l.moves)) continue;
+        if(Array.isArray(l.keys) && pk){
+          if(typeof entry.k === 'number' && entry.k >= 0 && entry.k < l.keys.length && l.keys[entry.k] === pk) return { line: l, ply: entry.k, pk };
+          const idx = l.keys.indexOf(pk);
+          if(idx >= 0 && idx < l.moves.length) return { line: l, ply: idx, pk };
+        }
+      }
+      if(entry.line && Array.isArray(entry.line.moves) && typeof entry.k === 'number' && entry.k >= 0 && entry.k < entry.line.moves.length){
+        return { line: entry.line, ply: entry.k, pk };
+      }
+      return null;
+    };
     if(GAME_SCAN && GAME_SCAN.lapses && GAME_SCAN.lapses.size){
       GAME_SCAN.lapses.forEach(e=>{
-        if(!e || e.resolved || !e.line || !e.line.moves || typeof e.k !== 'number' || e.k < 0 || e.k >= e.line.moves.length) return;
-        const pk = e.pk || (e.line.keys && e.line.keys[e.k]) || '';
-        const dk = pk || (e.line.id + ':' + e.k);
+        if(!e || e.resolved) return;
+        const tgt = resolveLiveTarget(e);
+        if(!tgt) return;
+        const dk = tgt.pk || (tgt.line.id + ':' + tgt.ply);
         if(seen.has(dk)) return;
         seen.add(dk);
-        items.push({ line: e.line, ply: e.k, key: pk, weight: 10 + (e.count || 1) * 2, live: true });
+        items.push({ line: tgt.line, ply: tgt.ply, key: tgt.pk, weight: 10 + (e.count || 1) * 2, live: true });
       });
     }
     const incHes = (scopeOpt === 'live+hes') || (scopeOpt === 'live' && S.gmFilter && S.gmFilter.spotIncludeHes);
     if(incHes && GAME_SCAN && GAME_SCAN.hesitations && GAME_SCAN.hesitations.size){
       GAME_SCAN.hesitations.forEach(h=>{
-        if(!h || h.resolved || !h.line || !h.line.moves || typeof h.k !== 'number' || h.k < 0 || h.k >= h.line.moves.length) return;
-        const pk = h.pk || (h.line.keys && h.line.keys[h.k]) || '';
-        const dk = pk || (h.line.id + ':' + h.k);
+        if(!h || h.resolved) return;
+        const tgt = resolveLiveTarget(h);
+        if(!tgt) return;
+        const dk = tgt.pk || (tgt.line.id + ':' + tgt.ply);
         if(seen.has(dk)) return;
         seen.add(dk);
-        items.push({ line: h.line, ply: h.k, key: pk, weight: 5 + (h.count || 1), live: true, hes: true });
+        items.push({ line: tgt.line, ply: tgt.ply, key: tgt.pk, weight: 5 + (h.count || 1), live: true, hes: true });
       });
     }
     items.sort((a,b)=>b.weight - a.weight);
@@ -717,7 +738,6 @@ function pickLine(nowOpt){
   if(rHit) return rHit;
   S.isFromRetry = false;
   let reviewDue=lines.filter(l=>!isNew(l) && isDue(l,now));
-  if(reviewDue.length>1) reviewDue=reviewDue.filter(l=>l.id!==S.lastId);
   const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap() : null;
   const dkNow = localDayKey(new Date(now));
   const newIdSet = new Set((snap && snap.newIds) || []);
@@ -736,6 +756,7 @@ function pickLine(nowOpt){
     const wsDueIds = new Set(ws.wsDueLearn.map(l=>l.id));
     reviewDue = reviewDue.filter(l => !isNewLearning(recOf(l)) || newIdSet.has(l.id) || wsDueIds.has(l.id));
   }
+  if(reviewDue.length>1) reviewDue=reviewDue.filter(l=>l.id!==S.lastId);
   const lastLineObj = S.lastId ? ALL.find(x=>x.id===S.lastId) : null;
   const isSisterLine = (a, b) => {
     if(!a || !b || a.id===b.id || a.gid!==b.gid || !a.keys || !b.keys) return false;
@@ -1135,6 +1156,8 @@ function play(m, byUser){
           e.S=Math.min(90, Math.round(curS*(1 + 1.3*(1 - rNow) + 0.35)*10)/10);
         }
         e.ok=prevOk+1; e.last=now;
+      } else {
+        e.last=now;
       }
       e.mv=mvK;
       savePosM();
@@ -1359,9 +1382,11 @@ function finish(){
           : (rbPre.state === 'relearning' ? Math.max(rbPre.S || 0, rbPre.postRelearnS || 0, rbPre.prevIvl || 0) : 0);
         S.todayBeforeS.set(S.line.id, preS);
       }
+      const curSkip = S.autoTo > 0 ? S.autoTo : 0;
       const priorClean = (REVLOG || []).filter(e =>
         e && e.id === S.line.id && !e.abandoned && !e.flag && e.ovr !== 'shaky' &&
-        (e.q === 'good' || e.q === 'easy') && (e.mp || 0) === 0 && (e.sec || 0) > 0
+        (e.q === 'good' || e.q === 'easy') && (e.mp || 0) === 0 && (e.sec || 0) > 0 &&
+        (curSkip > 0 ? e.sk === curSkip : !e.sk)
       );
       const priorCleanCnt = priorClean.length;
       const priorCleanBestSec = priorCleanCnt ? Math.min(...priorClean.map(e => e.sec)) : 0;
@@ -1373,6 +1398,7 @@ function finish(){
         ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
         st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5,
         sec:elapsedSec, maxSec:slowestMove?slowestMove.sec:0, mp,
+        ...(curSkip > 0 ? {sk: curSkip} : {}),
         ...(gr.maxFail >= 2 ? {gf: gr.maxFail} : {}),
         ...(revFlag ? {flag:revFlag} : {})
       });
@@ -1582,6 +1608,12 @@ function attemptMove(fromSq, toSq, chosenPromo){
   const exp=S.line.moves[S.ply];
   if(m.from===exp.from&&m.to===exp.to&&(m.promo||'Q')===(exp.promo||'Q')){ S.altBranch=null; S.lastWrong=null; setMsg('✅ '+S.line.sans[S.ply],'ok'); play(exp, true); }
   else {
+    if(S.mode==='drill' && (S.intro || S.extIntro)){
+      S.flash=toSq; S.selSq=-1; beep('bad');
+      setMsg('🆕 Play the shown move: '+S.line.sans[S.ply],'info'); render();
+      const tk0=S.token; setTimeout(()=>{ if(tk0!==S.token) return; S.flash=-1; render(); },450);
+      return;
+    }
     const alt = !S.spotDrill ? altLine(m) : null;
     if(alt){
       const tagTr = alt.transposed ? ' (transposed → "' : ' (branch → "';
@@ -1591,8 +1623,10 @@ function attemptMove(fromSq, toSq, chosenPromo){
         S.selSq=-1; render();
         return;
       }
+      const altRec = recOf(alt.line);
+      const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
       const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && isDue(alt.line, Date.now()));
+        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now()));
       if(canAutoSwitch){
         S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
         if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); }
@@ -1626,12 +1660,6 @@ function attemptMove(fromSq, toSq, chosenPromo){
       }
       return;
     }
-    if(S.mode==='drill' && (S.intro || S.extIntro)){
-      S.flash=toSq; S.selSq=-1; beep('bad');
-      setMsg('🆕 Play the shown move: '+S.line.sans[S.ply],'info'); render();
-      const tk0=S.token; setTimeout(()=>{ if(tk0!==S.token) return; S.flash=-1; render(); },450);
-      return;
-    }
     const badSan = moveToSAN(S.pos, m);
     const pkErr = (S.line && S.line.keys && S.line.keys[S.ply]) || posKey(S.pos);
     S.plyFailCnt = S.plyFailCnt || {};
@@ -1639,7 +1667,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
     const curFailCnt = prevFailCnt + 1;
     S.plyFailCnt[S.ply] = curFailCnt;
 
-    const canOfferMisclick = S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill &&
+    const canOfferMisclick = S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay &&
       !S.misclickUsed && prevFailCnt === 0 && S.hint === 0 &&
       !(S.plyHinted && S.plyHinted.has(S.ply)) && !(S.plyMissed && S.plyMissed.has(S.ply));
 
@@ -1678,7 +1706,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       S.lastWrong = wrongObj;
       if(!S.firstWrong) S.firstWrong = wrongObj;
     }
-    if((S.mode==='drill'||S.mode==='blitz')&&S.line){
+    if((S.mode==='drill'||S.mode==='blitz') && S.line && !S.ungradedReplay){
       if(S.mode==='drill' || ST[S.line.id]){
         snapshotRunUndo('pm', S.ply);
         const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0});

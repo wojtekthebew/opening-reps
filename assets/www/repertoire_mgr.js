@@ -1260,7 +1260,11 @@ function analyzeGames(rawOrGames, user, filterOpt){
         const ents = coreEntriesAt(side, pk);
         const matchEnt = ents.find(e => e.move.from === mv.from && e.move.to === mv.to && (e.move.promo || '') === (mv.promo || ''));
         const hLines = matchEnt ? matchEnt.lines.filter(x => tierOf(x.l) === 'core' && isActiveLine(x.l)).map(x => x.l) : [];
-        const hLine = hLines.find(l => l.gid === gameGid && !lineIsNew(l))
+        const hLine = hLines.find(l => l.gid === gameGid && !lineIsNew(l) && l.keys && l.keys[k] === pk)
+          || hLines.find(l => l.gid === gameGid && l.keys && l.keys[k] === pk)
+          || hLines.find(l => !lineIsNew(l) && l.keys && l.keys[k] === pk)
+          || hLines.find(l => l.keys && l.keys[k] === pk)
+          || hLines.find(l => l.gid === gameGid && !lineIsNew(l))
           || hLines.find(l => l.gid === gameGid)
           || hLines.find(l => !lineIsNew(l))
           || hLines[0] || null;
@@ -1471,7 +1475,20 @@ function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
     Object.values(pe.moves).forEach(mv => { if(mv && (mv.last || 0) > latestDrillErr) latestDrillErr = mv.last; });
   }
   const pm = (typeof POS_M !== 'undefined' && POS_M) ? POS_M[pk] : null;
-  const posProved = !!(pm && typeof pm === 'object' && (pm.last || 0) > gameLastTs && (pm.ok || 0) >= 1 && !(pm.bad && pm.bad >= pm.last) && latestDrillErr < pm.last);
+  let mvOk = true;
+  if(pm && typeof pm === 'object' && pm.mv && Array.isArray(lines) && lines.length > 0 && typeof moveKeyOf === 'function'){
+    const expMvs = [];
+    lines.forEach(l => {
+      if(!l || !Array.isArray(l.keys) || !Array.isArray(l.moves)) return;
+      const idx = l.keys.indexOf(pk);
+      if(idx >= 0 && idx < l.moves.length){
+        const mk = moveKeyOf(l.moves[idx]);
+        if(mk) expMvs.push(mk);
+      }
+    });
+    if(expMvs.length > 0 && !expMvs.includes(pm.mv)) mvOk = false;
+  }
+  const posProved = !!(pm && typeof pm === 'object' && mvOk && (pm.last || 0) > gameLastTs && (pm.ok || 0) >= 1 && !(pm.bad && pm.bad >= pm.last) && latestDrillErr < pm.last);
   if(posProved) return true;
   if(Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && ST){
     return lines.some(l => {

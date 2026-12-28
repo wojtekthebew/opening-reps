@@ -395,11 +395,17 @@ function render(){
         if(b.transposed || (S.firstWrong && S.firstWrong.ply >= b.nextPly-1)) S.firstWrong=null;
         S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
         if(isNew(b.line)){
-          S.intro=true; S.extIntro=false;
+          S.intro=true; S.extIntro=false; S.ungradedReplay=false;
+          S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
+          S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
+          S.mistakes=0; S.usedHint=false;
+        } else if(recOf(b.line).extFromPly > 0 && recOf(b.line).extFromPly < b.line.moves.length){
+          S.intro=false; S.extIntro=true; S.ungradedReplay=false;
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
         } else {
+          S.intro=false; S.extIntro=false; S.ungradedReplay=false;
           S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
           S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
           if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.plyTimeRecorded = new Set(); S.lineHighlights = []; S.lineNewAuto = 0; S.runNewAutoPks = new Set(); }
@@ -3000,9 +3006,26 @@ function buildStructureRowsHtml(coreLines, now){
     const cap = getDailyNewCap(), effCap = effectiveNewCap(), newUsed = getNewToday();
     const dueTot = queueDueReviews(now).length;
     const throttleNote = effCap < cap ? (effCap===0 ? (' (paused: '+dueTot+' due)') : (' (throttled: '+dueTot+' due)')) : '';
-    const activePosKeys = new Set();
-    activeLines.forEach(l=>(l.keys||[]).forEach(k=>activePosKeys.add(k)));
-    const autoCnt = Object.keys(POS_M).filter(pk=>activePosKeys.has(pk) && isAutoPos(pk, now)).length;
+    const activeUserMoves = new Map();
+    activeLines.forEach(l=>{
+      if(!l || !Array.isArray(l.keys) || !Array.isArray(l.moves)) return;
+      const want = l.side === 'w' ? 0 : 1;
+      for(let ply = want; ply < l.moves.length; ply += 2){
+        const pk = l.keys[ply], mv = l.moves[ply];
+        if(!pk || !mv) continue;
+        const mk = moveKeyOf(mv);
+        if(!mk) continue;
+        let mMap = activeUserMoves.get(pk);
+        if(!mMap){ mMap = new Map(); activeUserMoves.set(pk, mMap); }
+        if(!mMap.has(mk)) mMap.set(mk, mv);
+      }
+    });
+    let autoCnt = 0;
+    activeUserMoves.forEach((mMap, pk)=>{
+      for(const mv of mMap.values()){
+        if(isAutoPos(pk, now, mv)){ autoCnt++; break; }
+      }
+    });
     const rl30 = (REVLOG||[]).filter(e=>e && e.ts >= now - 30*DAY && !e.flag && !e.ovr && !e.abandoned && e.st==='review');
     const retTxt = rl30.length >= 10 ? (' · 30d Clean: ' + Math.round(100 * rl30.filter(e=>e.q==='good').length / rl30.length) + '%') : '';
     const mistakes = collectMistakes(scopeLines);

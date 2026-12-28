@@ -50,7 +50,7 @@ function migrateLineWmToPosErr(){
 }
 
 
-function fuzzIvl(days){ if(days<3) return days; const j=0.9+Math.random()*0.2; return Math.max(3, Math.round(days*j*10)/10); }
+function fuzzIvl(days, maxIvl){ if(days<3) return days; const j=0.9+Math.random()*0.2; const f=Math.max(3, Math.round(days*j*10)/10); return (maxIvl > 0) ? Math.min(maxIvl, f) : f; }
 
 const recOf=l=>ST[l.id]||{reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0};
 const isNew=l=>{const r=recOf(l); return r.reps===0 && !(r.lapses>0) && !r.seen;};
@@ -425,7 +425,7 @@ function gradeAnki(l, quality, opts){
           r.state = 'review'; r.step = 0;
           r.S = Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100));
           r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-          if(r.ivl >= 3) r.ivl = fuzzIvl(r.ivl);
+          if(r.ivl >= 3) r.ivl = fuzzIvl(r.ivl, cfg.maxIvl);
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; r.s = (r.s||0) + 1;
           delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
@@ -475,6 +475,7 @@ function gradeAnki(l, quality, opts){
     const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
     const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < extTol)));
     const isReviewWarm = !!(r.learnTs && (now - r.learnTs) < 5 * MIN);
+    const isExtEarly = !!(r.extPending && prevDue > now && (prevDue - now) > extTol);
     delete r.warmupPending;
     const awaitingPartialConfirm = !!(r.partialTs && !isSameStudyDay);
 
@@ -483,6 +484,11 @@ function gradeAnki(l, quality, opts){
         r.due = now + cfg.learnSteps[0] * MIN; warmup = true;
       } else if(r.extPending && opts.fromRetry){
         r.due = now + cfg.learnSteps[0] * MIN; retryCleared = true;
+      } else if(r.extPending && isExtEarly){
+        early = true;
+      } else if(r.extPending && isReviewWarm){
+        warmup = true;
+        if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
         delete r.extPending;
         r.S = Math.max(1, prevS);
@@ -503,7 +509,7 @@ function gradeAnki(l, quality, opts){
         const targetS = Math.max(baseTarget, delayedS);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
@@ -512,7 +518,7 @@ function gradeAnki(l, quality, opts){
         r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 3, false));
         r.D = fsrsNextD(prevD, 3);
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
         if(!wasDue && prevDue > calcDue){
           r.due = prevDue;
@@ -534,17 +540,17 @@ function gradeAnki(l, quality, opts){
         r.due = now + cfg.learnSteps[0] * MIN; warmup = true;
       } else if(r.extPending && opts.fromRetry){
         r.due = now + cfg.learnSteps[0] * MIN; retryCleared = true;
+      } else if(r.extPending && isExtEarly){
+        early = true;
+      } else if(r.extPending && isReviewWarm){
+        warmup = true;
+        if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
         delete r.extPending;
-        if(isReviewWarm){
-          warmup = true;
-          if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
-        } else {
-          r.S = Math.max(1, prevS);
-          r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
-          r.due = snapToStudyDay(now, r.ivl);
-          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
-        }
+        r.S = Math.max(1, prevS);
+        r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+        r.due = snapToStudyDay(now, r.ivl);
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
       } else if(isReviewWarm){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
@@ -558,7 +564,7 @@ function gradeAnki(l, quality, opts){
         r.D = fsrsNextD(baseD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
@@ -567,7 +573,7 @@ function gradeAnki(l, quality, opts){
         r.D = fsrsNextD(prevD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl);
+        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
         if(!wasDue && prevDue > calcDue){
           r.due = prevDue;
@@ -762,6 +768,7 @@ function overrideLastGrade(mode, opts){
     lf.res = { ...r, before: b, grade: 'shaky', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
     if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
       Object.assign(REVLOG[lf.revlogIdx], { q:'shaky', ovr:'shaky', S:r.S||0, D:r.D||5, ivl:r.ivl });
+      delete REVLOG[lf.revlogIdx].flag;
       saveRevlog();
     }
     showToast('Adjusted: ' + lf.line.n + ' → ' + waitMin + 'm check');

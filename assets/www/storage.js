@@ -825,20 +825,19 @@ function bumpNewToday(lineId){
   try{
     const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
     if(lineObj && typeof isQueueLine === 'function' && !isQueueLine(lineObj)) return;
+    const isQ = !!(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj));
+    const sn = (isQ && typeof ensureDailySnap === 'function') ? ensureDailySnap() : null;
     const d=localDayKey(), c=getNewToday()+1;
     localStorage.setItem(pKey('newDay'), JSON.stringify({date:d,count:c}));
-    if(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj)){
+    if(isQ){
       if(typeof S !== 'undefined' && S && S.sel === 'random' && typeof noteNewLineRotation === 'function' && lineId !== (S.newRot && S.newRot.lastLineId)){
         noteNewLineRotation(lineObj);
       }
-      if(typeof ensureDailySnap === 'function'){
-        const sn = ensureDailySnap();
-        if(sn){
-          if(!Array.isArray(sn.newIds)) sn.newIds = [];
-          if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
-            sn.newIds.push(lineId);
-            saveDailyStat();
-          }
+      if(sn){
+        if(!Array.isArray(sn.newIds)) sn.newIds = [];
+        if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
+          sn.newIds.push(lineId);
+          saveDailyStat();
         }
       }
     }

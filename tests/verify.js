@@ -5853,6 +5853,230 @@ public class MainActivityTestDriver {
   assert.strictEqual(missingDlCalls.length, 1, 'fallback must call AndroidBridge.saveFile');
 });
 
+test('v33 SRS audit fixes (#1-#11): intro switch, lastId snap, same-day OTB proof, ungradedReplay, extPending, bumpNewToday, live ply, shaky flag, fuzzIvl cap, REVLOG.sk, autoCnt', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+
+    // #1a: attemptMove during S.intro or S.extIntro must NOT set S.altBranch (even when Hide Line Name is OFF)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; S.hideName = false; S.mode = 'drill'; S.sel = 'random'; S.subtreeFilter = null; S.spotDrill = false;
+    const sc3d6 = ALL.find(l => l.id === 'sc_3d6');
+    const ph3nc6 = ALL.find(l => l.id === 'ph_3nc6');
+    let introAltBlocked = false, extIntroAltBlocked = false, switchClearedIntro = false, switchDetectedExt = false, autoSwitchSkipsExt = false;
+    if(sc3d6 && ph3nc6){
+      const divPly = 6;
+      const altMv = ph3nc6.moves[divPly]; // 4.Bb5 vs 4.d5
+      S.line = sc3d6; S.sel = sc3d6.id; S.forceFullOnce = true;
+      startLine(false);
+      while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+      const wasIntro = S.intro === true;
+      attemptMove(altMv.from, altMv.to, altMv.promo);
+      introAltBlocked = wasIntro && S.altBranch === null;
+
+      ST[sc3d6.id] = { state:'review', reps:4, ivl:12, S:12, D:5, ease:2.5, due: now - DAY, lastRev: now - 13*DAY, lapses:0, s:3, seen:1, extFromPly: 8, extPending: 1 };
+      S.line = sc3d6; S.sel = sc3d6.id; S.forceFullOnce = true;
+      startLine(false);
+      while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+      const wasExtIntro = S.extIntro === true;
+      attemptMove(altMv.from, altMv.to, altMv.promo);
+      extIntroAltBlocked = wasExtIntro && S.altBranch === null;
+
+      // #1b: #switchBranchBtn onto a reviewed line clears S.intro/S.extIntro/S.ungradedReplay
+      ST[ph3nc6.id] = { state:'review', reps:5, ivl:14, S:14, D:4.8, ease:2.5, due: now - DAY, lastRev: now - 15*DAY, lapses:0, s:4, seen:1 };
+      S.line = sc3d6; S.intro = true; S.extIntro = true; S.ungradedReplay = true; S.done = false; S.graded = false;
+      S.ply = divPly; S.pos = startPos();
+      for(let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+      S.altBranch = { line: ph3nc6, move: altMv, nextPly: divPly + 1, transposed: false };
+      render();
+      const swBtn = $('switchBranchBtn');
+      if(swBtn) swBtn.onclick();
+      switchClearedIntro = S.intro === false && S.extIntro === false && S.ungradedReplay === false && S.line.id === ph3nc6.id;
+      while(!S.done && S.ply < S.line.moves.length){ play(S.line.moves[S.ply], userTurn()); }
+      switchClearedIntro = switchClearedIntro && ST[ph3nc6.id].state === 'review' && ST[ph3nc6.id].S >= 14;
+
+      // #1b extFromPly detection on #switchBranchBtn
+      ST[ph3nc6.id] = { state:'review', reps:4, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:0, s:2, seen:1, extFromPly: 8, extPending: 1 };
+      S.line = sc3d6; S.intro = true; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+      S.ply = divPly; S.pos = startPos();
+      for(let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+      S.altBranch = { line: ph3nc6, move: altMv, nextPly: divPly + 1, transposed: false };
+      render();
+      const swBtnExt = $('switchBranchBtn');
+      if(swBtnExt) swBtnExt.onclick();
+      switchDetectedExt = S.intro === false && S.extIntro === true && S.ungradedReplay === false;
+
+      // #1a canAutoSwitch skips target line with active extFromPly
+      ST[sc3d6.id] = { state:'review', reps:4, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:0, s:2, seen:1 };
+      S.sel = 'random'; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false; S.altBranch = null;
+      S.line = sc3d6; S.ply = divPly; S.pos = startPos();
+      for(let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+      S.hideName = false;
+      attemptMove(altMv.from, altMv.to, altMv.promo);
+      autoSwitchSkipsExt = S.line.id === sc3d6.id && !!S.altBranch && S.altBranch.line.id === ph3nc6.id;
+    }
+
+    // #2: pickLine() filters S.lastId after snapSet & learningWorkingSet
+    ST = {}; DAILY_STAT.snap = null; S.maxRevDay = 15; S.tab = 0; S.sel = 'random'; S.subtreeFilter = null; S.retryQ = []; S.spotDrill = false;
+    for(let i = 0; i < 20; i++){
+      ST[core[i].id] = { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now - 3600000*(20-i), lastRev: now - 6*DAY, lapses:0, s:2, seen:1, m13:1,m15:1,m16:1,m17:1,m18:1,m23:1 };
+    }
+    const sn2 = ensureDailySnap();
+    const tmr = nextStudyDayStart(now) + DAY;
+    for(let i = 0; i < 14; i++) ST[sn2.ids[i]].due = tmr;
+    const lastDueId = sn2.ids[14];
+    S.lastId = lastDueId;
+    const picked2 = pickLine(now);
+    const pickLastSnapOk = !!picked2 && picked2.id === lastDueId;
+    S.maxRevDay = 0;
+
+    // #3: Same-day play() refreshes POS_M.last without farming ok/S, and isLiveSpotResolvedAfter verifies pm.mv
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 };
+    const base = studyDayStart(now) + 2*3600000;
+    const gameTs = base + 3*3600000;
+    const drillTs = base + 4*3600000;
+    const pk3 = l0.keys[0], mv3 = l0.moves[0];
+    POS_M[pk3] = { ok: 3, S: 10, last: base, bad: 0, mv: moveKeyOf(mv3) };
+    ST[l0.id] = { state:'review', reps:4, ivl:10, S:10, D:5, ease:2.5, due: nextStudyDayStart(base)+9*DAY, lastRev:base, lapses:0, s:3, seen:1 };
+    const realDateNow = Date.now;
+    let sameDayResolved = false, sameDayNoFarm = false, wrongMvBlocked = false;
+    try{
+      Date.now = () => drillTs;
+      S.mode = 'drill'; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = true;
+      S.line = l0; S.ply = 0; S.pos = startPos(); S.plyMissed = new Set(); S.plyHinted = new Set(); S.hint = 0; S.autoTo = 0;
+      S.spotCur = { line: l0, ply: 0, key: pk3, live: true }; S.spotEndPly = 2; S.done = false; S.graded = false;
+      play(mv3, true);
+      sameDayResolved = isLiveSpotResolvedAfter(pk3, gameTs, [l0]);
+      sameDayNoFarm = POS_M[pk3].ok === 3 && POS_M[pk3].S === 10 && POS_M[pk3].last === drillTs;
+      // Wrong .mv must NOT resolve a Core live lapse
+      POS_M[pk3].mv = 'a2-a3';
+      wrongMvBlocked = !isLiveSpotResolvedAfter(pk3, gameTs, [l0]);
+    } finally {
+      Date.now = realDateNow;
+    }
+
+    // #4: ungradedReplay wrong move must NOT mutate POS_M, POS_ERR, ST.pm, or offer misclick undo
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; S.misclickSnap = null;
+    POS_M[pk3] = { ok: 5, S: 25, last: now - DAY, bad: 0, mv: moveKeyOf(mv3) };
+    S.mode = 'drill'; S.intro = false; S.extIntro = false; S.spotDrill = false; S.ungradedReplay = true; S.sandbox = false; S.done = false; S.graded = false;
+    S.line = l0; S.ply = 0; S.autoTo = 0; S.pos = startPos(); S.plyMissed = new Set(); S.plyHinted = new Set(); S.plyFailCnt = {}; S.plyHintLevel = {}; S.hint = 0; S.misclickUsed = false; S.mistakes = 0;
+    const wrongM4 = parseSAN(S.pos, 'a3');
+    attemptMove(wrongM4.from, wrongM4.to, wrongM4.promo);
+    const ungradedIsolated = POS_M[pk3].ok === 5 && POS_M[pk3].S === 25 && !POS_ERR[pk3] && !(ST[l0.id] && ST[l0.id].pm) && S.misclickSnap === null;
+    S.ungradedReplay = false;
+
+    // #5: extPending early & warm guards symmetric on good and hard
+    ST[l0.id] = { state:'review', reps:5, ivl:20, S:20, D:5, due: now + 9*MIN, lastRev: now - 10*DAY, lapses:0, s:3, seen:1, extPending:1, learnTs: now - 10*MIN };
+    const eGoodEarly = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'review', reps:5, ivl:20, S:20, D:5, due: now + 9*MIN, lastRev: now - 10*DAY, lapses:0, s:3, seen:1, extPending:1, learnTs: now - 10*MIN };
+    const eHardEarly = gradeAnki(l0, 'hard', { now });
+    ST[l0.id] = { state:'review', reps:5, ivl:20, S:20, D:5, due: now - 1000, lastRev: now - 10*DAY, lapses:0, s:3, seen:1, extPending:1, learnTs: now - 60*1000 };
+    const eGoodWarm = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'review', reps:5, ivl:20, S:20, D:5, due: now - 1000, lastRev: now - 10*DAY, lapses:0, s:3, seen:1, extPending:1, learnTs: now - 60*1000 };
+    const eHardWarm = gradeAnki(l0, 'hard', { now });
+    ST[l0.id] = { state:'review', reps:5, ivl:20, S:20, D:5, due: now - 1000, lastRev: now - 10*DAY, lapses:0, s:3, seen:1, extPending:1, learnTs: now - 10*MIN };
+    const eHardClear = gradeAnki(l0, 'hard', { now });
+    const extSymmetricOk = !!eGoodEarly.extPending && eGoodEarly.early === true &&
+      !!eHardEarly.extPending && eHardEarly.early === true &&
+      !!eGoodWarm.extPending && eGoodWarm.warmup === true &&
+      !!eHardWarm.extPending && eHardWarm.warmup === true &&
+      !eHardClear.extPending && eHardClear.due > now + DAY;
+
+    // #6: bumpNewToday initializes ensureDailySnap before incrementing newDay (no phantom newAllow)
+    ST = {}; DAILY_STAT.snap = null; localStorage.removeItem(pKey('newDay'));
+    for(let i = 1; i < core.length; i++){
+      ST[core[i].id] = { state:'review', reps:3, ivl:5, S:5, D:5, due: tmr, lastRev: now - DAY, lapses:0, s:2, seen:1 };
+    }
+    const onlyNew = core[0];
+    bumpNewToday(onlyNew.id);
+    ST[onlyNew.id] = { state:'learning', reps:1, ivl:10/1440, S:0, D:5.28, due: now + 10*MIN, lapses:0, s:0, seen:1 };
+    const dp6 = dailyProgress(now);
+    const noPhantomNewAllow = DAILY_STAT.snap && DAILY_STAT.snap.newAllow === 1 && dp6.target === 1 && dp6.left === 1;
+
+    // #7: buildSpotQueue('live') resolves real line ply on different-length transposition
+    const l7 = core.find(x => x.keys && x.keys.length >= 10);
+    const realPly7 = l7.side === 'w' ? 4 : 5;
+    GAME_SCAN = {
+      lapses: new Map([[l7.side + '|' + l7.keys[realPly7], { key: l7.side + '|' + l7.keys[realPly7], pk: l7.keys[realPly7], k: realPly7 + 2, count: 2, line: l7, lines: [l7], resolved: false }]]),
+      hesitations: new Map()
+    };
+    const sq7 = buildSpotQueue('live');
+    const livePlyResolvedOk = sq7.items.length === 1 && sq7.items[0].ply === realPly7 && l7.keys[sq7.items[0].ply] === sq7.items[0].key;
+    GAME_SCAN = null;
+
+    // #8: overrideLastGrade('shaky') deletes stale REVLOG flag so Conquest counts it
+    ST = {}; REVLOG = [];
+    ST[l0.id] = { state:'review', reps:4, ivl:10, S:10, D:5, ease:2.5, due: nextStudyDayStart(now) + 9*DAY, lastRev: now - 3600000, lapses:0, s:3, seen:1 };
+    const res8 = gradeAnki(l0, 'good', { now });
+    const idx8 = pushRevlog({ ts:now, id:l0.id, gid:l0.gid, q:'good', zone:'mid', st:res8.before.state, ivl:res8.ivl, S:res8.S, D:res8.D, sec:12, maxSec:3, mp:0, flag: res8.sameDayRepeat ? 'sd' : 'w' });
+    S.lastFinish = { mode:'drill', line:l0, before:res8.before, res:res8, q:'good', revlogIdx:idx8 };
+    overrideLastGrade('shaky', { now });
+    const cq8 = computeConquestStats(now);
+    const shakyClearedFlag = REVLOG[idx8].flag === undefined && REVLOG[idx8].ovr === 'shaky' && cq8.zones.mid === 1;
+
+    // #9: fuzzIvl clamps to cfg.maxIvl across repeated high-S reviews
+    let fuzzClampedOk = true;
+    for(let i = 0; i < 40; i++){
+      if(fuzzIvl(180, 180) > 180) fuzzClampedOk = false;
+      ST[l0.id] = { state:'review', reps:10, ivl:180, S:360, D:5, ease:2.5, due: now - DAY, lastRev: now - 180*DAY, lapses:0, s:9, seen:1 };
+      const r9 = gradeAnki(l0, 'good', { now });
+      if(r9.ivl > 180) fuzzClampedOk = false;
+    }
+
+    // #10: Priority 5 fastest-clean scopes by S.autoTo / REVLOG.sk
+    ST = {}; REVLOG = []; POS_M = {}; POS_ERR = { _migrated: 1 }; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.mode = 'drill';
+    const l10 = core.find(x => x.moves && x.moves.length >= 6);
+    ST[l10.id] = { state:'review', reps:5, ivl:70, S:70, D:5, ease:2.5, due: now - DAY, lastRev: now - 71*DAY, lapses:0, s:4, seen:1 };
+    pushRevlog({ ts: now - 5*DAY, id: l10.id, gid: l10.gid, q:'good', zone:'clean', st:'review', ivl:65, S:65, D:5, sec:20, maxSec:4, mp:0 });
+    pushRevlog({ ts: now - 2*DAY, id: l10.id, gid: l10.gid, q:'good', zone:'clean', st:'review', ivl:70, S:70, D:5, sec:18, maxSec:4, mp:0 });
+    S.line = l10; S.autoTo = 4; S.ply = l10.moves.length; S.done = false; S.graded = false;
+    S.plyMissed = new Set(); S.plyHinted = new Set(); S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.lineHighlights = []; S.lineNewAuto = 0; S.usedHint = false;
+    S.lineT0 = now - 4000; S.linePausedMs = 0; S.lineHiddenAt = 0; S.runPreAllAuto = true; S.runPreLive = [];
+    finish();
+    const skLogged = REVLOG[REVLOG.length - 1].sk === 4;
+    const noCrossSkipCue = S.lastFinish.priorCleanCnt === 0 && pickBreakthroughCue(S.lastFinish) === null;
+    // Now add 2 prior clean runs at sk=4 (12s, 10s) and beat them in 5s
+    pushRevlog({ ts: now - 4*DAY, id: l10.id, gid: l10.gid, q:'good', zone:'clean', st:'review', ivl:68, S:68, D:5, sec:12, maxSec:3, mp:0, sk:4 });
+    pushRevlog({ ts: now - 3*DAY, id: l10.id, gid: l10.gid, q:'good', zone:'clean', st:'review', ivl:69, S:69, D:5, sec:10, maxSec:3, mp:0, sk:4 });
+    ST[l10.id] = { state:'review', reps:6, ivl:72, S:72, D:5, ease:2.5, due: now - DAY, lastRev: now - 73*DAY, lapses:0, s:5, seen:1 };
+    S.line = l10; S.autoTo = 4; S.ply = l10.moves.length; S.done = false; S.graded = false;
+    S.lineT0 = now - 3000; S.runPreAllAuto = true; S.runPreLive = [];
+    finish();
+    const sameSkipCue = S.lastFinish.priorCleanCnt === 3 && S.lastFinish.priorCleanBestSec === 4 && !!pickBreakthroughCue(S.lastFinish) && pickBreakthroughCue(S.lastFinish).tier === 5;
+
+    // #11: #statsPanel summary autoCnt verifies user-turn move keys (excludes stale .mv)
+    POS_M = {}; POS_ERR = { _migrated: 1 };
+    const l11 = core.find(x => x.keys && x.keys.length >= 12) || l0;
+    const w11 = l11.side === 'w' ? 0 : 1;
+    const u11Idx = l11.keys.length - 1 - (((l11.keys.length - 1) % 2) !== w11 ? 1 : 0);
+    const u11Pk = l11.keys[u11Idx];
+    const u11Mv = l11.moves[u11Idx];
+    const opp11Pk = l11.keys[u11Idx - 1];
+    POS_M[u11Pk] = { ok: 4, S: 15, last: now - DAY, bad: 0, mv: 'h2-h3' }; // mismatched mv
+    POS_M[opp11Pk] = { ok: 4, S: 15, last: now - DAY, bad: 0 }; // opponent ply
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const stHtmlStale = $('statsPanel').innerHTML;
+    const autoZeroOnStale = stHtmlStale.includes('Automatic Positions</div><div class="v">0 mastered</div>');
+    POS_M[u11Pk] = { ok: 4, S: 15, last: now - DAY, bad: 0, mv: moveKeyOf(u11Mv) };
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const stHtmlGood = $('statsPanel').innerHTML;
+    const autoOneOnMatch = stHtmlGood.includes('Automatic Positions</div><div class="v">1 mastered</div>');
+    $('statsPanel').style.display = 'none';
+
+    return {
+      introAltBlocked, extIntroAltBlocked, switchClearedIntro, switchDetectedExt, autoSwitchSkipsExt,
+      pickLastSnapOk, sameDayResolved, sameDayNoFarm, wrongMvBlocked,
+      ungradedIsolated, extSymmetricOk, noPhantomNewAllow, livePlyResolvedOk,
+      shakyClearedFlag, fuzzClampedOk, skLogged, noCrossSkipCue, sameSkipCue,
+      autoZeroOnStale, autoOneOnMatch
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v33 SRS audit assertion failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });
