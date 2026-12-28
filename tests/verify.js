@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
@@ -4906,6 +4907,950 @@ test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross
     };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 hardening check failed: ' + k));
+});
+
+console.log('\n=== 6. Milestone 5: Persistence, Origin Migration & Android Bridge Hardening ===');
+
+test('M5 Fix #1: DIRTY_STORE retains failed kinds, retries with bounded backoff, and resets on markStoreDirty', () => {
+  const env = createAppEnv();
+  env.flushAllTimers();
+  const res = env.eval(`(() => {
+    const origSet = localStorage.setItem;
+    const posMKey = pKey('posM');
+    const posErrKey = pKey('posErr');
+    let failPosM = true;
+    localStorage.setItem = function(k, v){
+      if(failPosM && k === posMKey) throw new Error('QuotaExceededError');
+      return origSet.call(this, k, v);
+    };
+
+    POS_M['m5_pk_1'] = { ok: 3, S: 5, last: Date.now(), bad: 0, mv: '12-28' };
+    POS_ERR['m5_pk_err'] = { c: 1, t: Date.now(), ok: 0, moves: { e4: { c: 1, t: Date.now(), first: Date.now() } } };
+    DIRTY_STORE.add('unknown_ghost_kind');
+    savePosM();
+    savePosErr();
+
+    // First flush: posErr succeeds & is cleared, unknown kind is cleaned, posM throws & stays dirty
+    flushDirtyStorageNow();
+    const afterFirstOk =
+      !DIRTY_STORE.has('posErr') &&
+      !DIRTY_STORE.has('unknown_ghost_kind') &&
+      DIRTY_STORE.has('posM') &&
+      !!localStorage.getItem(posErrKey) &&
+      JSON.parse(localStorage.getItem(posErrKey)).m5_pk_err.c === 1 &&
+      dirtyRetryCount === 1 &&
+      dirtyFlushIsRetry === true &&
+      dirtyFlushTimer !== 0;
+
+    // Second flush after transient failure clears: posM persists and resets retry state
+    failPosM = false;
+    flushDirtyStorageNow();
+    const afterSecondOk =
+      !DIRTY_STORE.has('posM') &&
+      dirtyRetryCount === 0 &&
+      dirtyFlushIsRetry === false &&
+      dirtyFlushTimer === 0 &&
+      JSON.parse(localStorage.getItem(posMKey)).m5_pk_1.ok === 3;
+
+    // Bounded retry cap: persistent failure stops scheduling after DIRTY_RETRY_DELAYS.length retries
+    failPosM = true;
+    POS_M['m5_pk_2'] = { ok: 2, S: 2, last: Date.now(), bad: 0, mv: '12-28' };
+    savePosM();
+    return { afterFirstOk, afterSecondOk, maxDelays: DIRTY_RETRY_DELAYS.length };
+  })()`);
+  assert.strictEqual(res.afterFirstOk, true, 'first flush should clear succeeded kinds and keep failed posM dirty with retry scheduled');
+  assert.strictEqual(res.afterSecondOk, true, 'second flush should persist posM and reset retry state');
+
+  // Step through initial 150ms flush + all 5 retry delays + extra margin
+  for (const dt of [150, 500, 1500, 3000, 6000, 12000, 20000]) {
+    env.advance(dt);
+    env.flushTimers();
+  }
+  const capRes = env.eval(`(() => ({
+    cappedOk: DIRTY_STORE.has('posM') && dirtyRetryCount === DIRTY_RETRY_DELAYS.length && dirtyFlushTimer === 0
+  }))()`);
+  assert.strictEqual(capRes.cappedOk, true, 'persistent setItem failure must cap retries without infinite tight loop');
+
+  // Verify recovery via markStoreDirty after cap reached in a clean env
+  const env2 = createAppEnv();
+  env2.flushAllTimers();
+  env2.eval(`(() => {
+    window.__origSetItem = localStorage.setItem;
+    window.__blockPosM = true;
+    localStorage.setItem = function(k, v){
+      if(window.__blockPosM && k === pKey('posM')) throw new Error('disk full');
+      return window.__origSetItem.call(this, k, v);
+    };
+    POS_M['m5_cap_pk'] = { ok: 1, S: 1, last: Date.now(), bad: 0, mv: '12-28' };
+    savePosM();
+  })()`);
+  for (const dt of [150, 500, 1500, 3000, 6000, 12000, 15000]) {
+    env2.advance(dt);
+    env2.flushTimers();
+  }
+  const recRes = env2.eval(`(() => {
+    const beforeReset = DIRTY_STORE.has('posM') && dirtyRetryCount === DIRTY_RETRY_DELAYS.length && dirtyFlushTimer === 0;
+    window.__blockPosM = false;
+    markStoreDirty('posM');
+    const afterMark = dirtyRetryCount === 0 && dirtyFlushTimer !== 0 && dirtyFlushIsRetry === false;
+    return { beforeReset, afterMark };
+  })()`);
+  env2.advance(150);
+  env2.flushTimers();
+  const persistedAfterReset = env2.eval(`!DIRTY_STORE.has('posM') && JSON.parse(localStorage.getItem(pKey('posM'))).m5_cap_pk.ok === 1`);
+  assert.strictEqual(recRes.beforeReset, true, 'should reach retry cap');
+  assert.strictEqual(recRes.afterMark, true, 'markStoreDirty should reset retry counter and schedule 150ms flush');
+  assert.strictEqual(persistedAfterReset, true, 'posM should persist after retry reset');
+
+  // Prototype keys ('toString'/'constructor'), reentrant markStoreDirty (no timer leak / no dropped kind), and empty retry reset
+  const env3 = createAppEnv();
+  env3.flushAllTimers();
+  const reentRes = env3.eval(`(() => {
+    const keysBefore = new Set(Object.keys(localStorage));
+    DIRTY_STORE.add('toString');
+    DIRTY_STORE.add('constructor');
+    flushDirtyStorageNow();
+    const extraKeys = Object.keys(localStorage).filter(k => !keysBefore.has(k));
+    const protoKeysIgnored = extraKeys.length === 0 && !DIRTY_STORE.has('toString') && !DIRTY_STORE.has('constructor');
+
+    // Empty flush resets dirtyRetryCount
+    dirtyRetryCount = 3;
+    DIRTY_STORE.clear();
+    flushDirtyStorageNow();
+    const emptyResetsRetry = dirtyRetryCount === 0;
+
+    // Reentrant markStoreDirty during flushDirtyStorageNow: no dropped dirty kind and no timer leak
+    const origSet = localStorage.setItem;
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const activeTimers = new Set();
+    globalThis.setTimeout = function(fn, ms){
+      const id = origSetTimeout(fn, ms);
+      activeTimers.add(id);
+      return id;
+    };
+    globalThis.clearTimeout = function(id){
+      activeTimers.delete(id);
+      return origClearTimeout(id);
+    };
+    let reentered = false;
+    let blockPosM = true;
+    localStorage.setItem = function(k, v){
+      if(blockPosM && k === pKey('posM')) throw new Error('QuotaExceededError');
+      const r = origSet.call(this, k, v);
+      if(!reentered && k === pKey('st')){
+        reentered = true;
+        ST['reent_line'] = { state: 'review', reps: 2, modTs: Date.now() };
+        markStoreDirty('st');
+      }
+      return r;
+    };
+    ST['initial_line'] = { state: 'review', reps: 1, modTs: Date.now() };
+    POS_M['reent_pk'] = { ok: 2, S: 4, last: Date.now(), bad: 0, mv: '12-28' };
+    DIRTY_STORE.add('st');
+    DIRTY_STORE.add('posM');
+    flushDirtyStorageNow();
+    const reentrantPreservedAndSingleTimer =
+      reentered &&
+      DIRTY_STORE.has('st') &&
+      DIRTY_STORE.has('posM') &&
+      activeTimers.size === 1 &&
+      dirtyFlushIsRetry === true;
+
+    blockPosM = false;
+    flushDirtyStorageNow();
+    const reentrantRecovered =
+      !DIRTY_STORE.has('st') &&
+      !DIRTY_STORE.has('posM') &&
+      JSON.parse(localStorage.getItem(pKey('st'))).reent_line.reps === 2 &&
+      JSON.parse(localStorage.getItem(pKey('posM'))).reent_pk.ok === 2 &&
+      dirtyRetryCount === 0;
+
+    localStorage.setItem = origSet;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    return { protoKeysIgnored, emptyResetsRetry, reentrantPreservedAndSingleTimer, reentrantRecovered };
+  })()`);
+  Object.entries(reentRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Fix #1 hardening check failed: ' + k));
+});
+
+test('M5 Fix #5: saveProfiles() queues profiles in DIRTY_STORE on setItem failure without AndroidBridge and retries on next flush', () => {
+  const env = createAppEnv();
+  env.flushAllTimers();
+  const res = env.eval(`(() => {
+    const noBridge = !window.AndroidBridge;
+    const origSet = localStorage.setItem;
+    let failProfiles = true;
+    localStorage.setItem = function(k, v){
+      if(failProfiles && k === PROFILES_KEY) throw new Error('QuotaExceededError');
+      return origSet.call(this, k, v);
+    };
+    PROFILES.list.push({ id: 'm5_prof', name: 'M5 Profile', preset: 'nara' });
+    saveProfiles();
+    const queuedOnFail =
+      DIRTY_STORE.has('profiles') &&
+      dirtyFlushTimer !== 0 &&
+      !JSON.parse(localStorage.getItem(PROFILES_KEY)).list.some(p => p.id === 'm5_prof');
+
+    failProfiles = false;
+    flushDirtyStorageNow();
+    const persistedOnFlush =
+      !DIRTY_STORE.has('profiles') &&
+      JSON.parse(localStorage.getItem(PROFILES_KEY)).list.some(p => p.id === 'm5_prof');
+
+    // Verify synchronous saveProfiles does not flush unrelated dirty kinds (cross-profile safety)
+    ST['m5_unflushed'] = { reps: 1, state: 'learning', modTs: Date.now() };
+    DIRTY_STORE.add('st');
+    const beforeStRaw = localStorage.getItem(pKey('st'));
+    PROFILES.active = 'm5_prof';
+    saveProfiles();
+    const didNotFlushSt =
+      DIRTY_STORE.has('st') &&
+      localStorage.getItem(pKey('st')) === beforeStRaw &&
+      JSON.parse(localStorage.getItem(PROFILES_KEY)).active === 'm5_prof';
+
+    // Verify saveProfiles() clearing the sole dirty kind resets dirtyRetryCount & timer
+    failProfiles = true;
+    saveProfiles();
+    flushDirtyStorageNow();
+    const inBackoff = DIRTY_STORE.has('profiles') && dirtyRetryCount === 1 && dirtyFlushIsRetry === true && dirtyFlushTimer !== 0;
+    failProfiles = false;
+    DIRTY_STORE.delete('st');
+    saveProfiles();
+    const saveProfilesResetBackoff =
+      inBackoff &&
+      !DIRTY_STORE.size &&
+      dirtyRetryCount === 0 &&
+      dirtyFlushIsRetry === false &&
+      dirtyFlushTimer === 0;
+
+    // Cross-profile safety: loadStorage() drops stale profile-scoped kinds (e.g. 'st') so switching profiles cannot wipe target profile, while preserving 'profiles'
+    const yattaStPayload = JSON.stringify({ l_yatta: { state: 'review', reps: 9, modTs: 2000, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1 } });
+    localStorage.setItem('reps.p.yatta.st', yattaStPayload);
+    PROFILE_ID = 'nara';
+    ST = {};
+    DIRTY_STORE.clear();
+    markStoreDirty('st');
+    PROFILE_ID = 'yatta';
+    loadStorage();
+    const clearedStOnLoad = !DIRTY_STORE.has('st') && dirtyFlushTimer === 0 && dirtyRetryCount === 0 && ST.l_yatta && ST.l_yatta.reps === 9;
+    flushDirtyStorageNow();
+    const yattaIntactAfterFlush = localStorage.getItem('reps.p.yatta.st') === yattaStPayload;
+
+    // Transient getItem failure during switchProfile/loadStorage must NOT wipe target profile via stale retry timer
+    const origGet = localStorage.getItem;
+    PROFILE_ID = 'nara';
+    ST = {};
+    DIRTY_STORE.clear();
+    markStoreDirty('st');
+    PROFILE_ID = 'yatta';
+    localStorage.getItem = function(k){
+      if(k === 'reps.p.yatta.st') throw new Error('TransientStorageError');
+      return origGet.call(this, k);
+    };
+    loadStorage();
+    localStorage.getItem = origGet;
+    const noStaleRetryAfterGlitch = !DIRTY_STORE.has('st') && dirtyFlushTimer === 0 && Object.keys(ST).length === 0;
+    flushDirtyStorageNow();
+    const yattaIntactAfterGlitch = localStorage.getItem('reps.p.yatta.st') === yattaStPayload;
+
+    // When both 'profiles' and 'st' are dirty, loadStorage() drops 'st' but preserves 'profiles'
+    DIRTY_STORE.add('st');
+    DIRTY_STORE.add('profiles');
+    loadStorage();
+    const keptProfilesDroppedSt = DIRTY_STORE.has('profiles') && !DIRTY_STORE.has('st');
+
+    localStorage.setItem = origSet;
+    return { noBridge, queuedOnFail, persistedOnFlush, didNotFlushSt, saveProfilesResetBackoff, clearedStOnLoad, yattaIntactAfterFlush, noStaleRetryAfterGlitch, yattaIntactAfterGlitch, keptProfilesDroppedSt };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Fix #5 check failed: ' + k));
+});
+
+test('M5 Fix #6: loadPrefsForProfile() preserves intentionally empty gmFilter.speeds: [] and defaults only when missing or non-array', () => {
+  const env = createAppEnv({
+    storage: {
+      'reps.p.nara.prefs': JSON.stringify({
+        v20: 1,
+        v32: 1,
+        gmFilter: { speeds: [], ratedOnly: true, pauseSkipOnHes: false, spotIncludeHes: false }
+      })
+    }
+  });
+  const bootSpeeds = Array.from(env.eval('S.gmFilter.speeds.slice()'));
+  const bootRated = env.eval('S.gmFilter.ratedOnly');
+  assert.deepStrictEqual(bootSpeeds, [], 'boot loadPrefsForProfile must preserve saved gmFilter.speeds: []');
+  assert.strictEqual(bootRated, true, 'ratedOnly should load alongside empty speeds');
+
+  const cases = JSON.parse(env.eval(`JSON.stringify((() => {
+    const run = gmFilter => {
+      localStorage.setItem(pKey('prefs'), JSON.stringify({ v20: 1, v32: 1, gmFilter }));
+      loadPrefsForProfile();
+      return S.gmFilter.speeds.slice();
+    };
+    return {
+      emptyArr: run({ speeds: [] }),
+      dedupAndFilter: run({ speeds: ['rapid', 'bullet', 'rapid', 'ultrabullet'] }),
+      allInvalidArr: run({ speeds: ['ultrabullet'] }),
+      missingField: run({ ratedOnly: false }),
+      nonArrayStr: run({ speeds: 'blitz' }),
+      nonArrayNull: run({ speeds: null })
+    };
+  })())`));
+  assert.deepStrictEqual(cases.emptyArr, []);
+  assert.deepStrictEqual(cases.dedupAndFilter, ['rapid', 'bullet']);
+  assert.deepStrictEqual(cases.allInvalidArr, []);
+  assert.deepStrictEqual(cases.missingField, ['blitz', 'rapid', 'classical']);
+  assert.deepStrictEqual(cases.nonArrayStr, ['blitz', 'rapid', 'classical']);
+  assert.deepStrictEqual(cases.nonArrayNull, ['blitz', 'rapid', 'classical']);
+});
+
+test('M5 Fixes #7 & #9: mergeMaps validates record shape, preserves local pm, and applies schema-aware extPending/extFromPly policy', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const t1 = 1700000000000;
+    const t2 = t1 + 10000;
+    const base = {
+      keep_good: { state: 'review', reps: 3, ivl: 5, modTs: t1, pm: { 2: 2 }, extPending: 1, extFromPly: 6 },
+      omit_pm: { state: 'review', reps: 2, ivl: 3, modTs: t1, pm: { 4: 1, 6: 3 } },
+      explicit_pm: { state: 'review', reps: 2, ivl: 3, modTs: t1, pm: { 4: 1 } },
+      explicit_empty_pm: { state: 'review', reps: 2, ivl: 3, modTs: t1, pm: { 4: 1 } },
+      complete_clear_ext: { state: 'review', reps: 3, ivl: 5, modTs: t1, extPending: 1, extFromPly: 8, pm: { 2: 1 } },
+      partial_no_state: { state: 'review', reps: 3, ivl: 5, modTs: t1, extPending: 1, extFromPly: 8 },
+      legacy_no_modts: { state: 'review', reps: 3, ivl: 5, lastRev: t1, extPending: 1, extFromPly: 10 },
+      partial_explicit_clear: { state: 'review', reps: 3, ivl: 5, modTs: t1, extPending: 1, extFromPly: 8 },
+      older_inc: { state: 'review', reps: 5, ivl: 10, modTs: t2, pm: { 2: 1 } }
+    };
+    const inc = {
+      keep_good: 'corrupt-string',
+      bad_null: null,
+      bad_num: 123,
+      bad_arr: [1, 2],
+      bad_empty: {},
+      bad_unknown: { foo: 'bar', pm: { 0: 1 } },
+      bad_nan: { reps: NaN, modTs: Infinity },
+      bad_state: { state: 'invalid_state' },
+      valid_new: { state: 'learning', reps: 1, modTs: t2, pm: { 0: 1 } },
+      omit_pm: { state: 'review', reps: 4, ivl: 8, modTs: t2 },
+      explicit_pm: { state: 'review', reps: 4, ivl: 8, modTs: t2, pm: { 8: 2 } },
+      explicit_empty_pm: { state: 'review', reps: 4, ivl: 8, modTs: t2, pm: {} },
+      complete_clear_ext: { state: 'review', reps: 4, ivl: 9, modTs: t2 },
+      partial_no_state: { reps: 4, ivl: 9, modTs: t2 },
+      legacy_no_modts: { state: 'review', reps: 4, ivl: 9, lastRev: t2 },
+      partial_explicit_clear: { reps: 4, ivl: 9, modTs: t2, extPending: 0, extFromPly: 0 },
+      older_inc: { state: 'review', reps: 1, ivl: 1, modTs: t1 }
+    };
+    // Also test prototype-pollution keys safely via JSON.parse
+    const protoInc = JSON.parse('{"__proto__":{"state":"review","reps":9,"modTs":9999999999999},"constructor":{"state":"review","reps":9}}');
+
+    const merged = mergeMaps(base, inc);
+    const mergedProto = mergeMaps(base, protoInc);
+
+    // Mutate cloned pm to prove base.omit_pm.pm is isolated
+    merged.omit_pm.pm[99] = 7;
+
+    return {
+      corruptIgnoredOnExisting: merged.keep_good.reps === 3 && merged.keep_good.pm[2] === 2,
+      corruptNotInserted:
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_null') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_num') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_arr') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_empty') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_unknown') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_nan') &&
+        !Object.prototype.hasOwnProperty.call(merged, 'bad_state'),
+      validNewInserted: merged.valid_new && merged.valid_new.reps === 1 && merged.valid_new.pm[0] === 1,
+      omitPmPreservedAndCloned:
+        merged.omit_pm.reps === 4 &&
+        merged.omit_pm.pm[4] === 1 &&
+        merged.omit_pm.pm[6] === 3 &&
+        base.omit_pm.pm[99] === undefined,
+      explicitPmUsed: merged.explicit_pm.pm[8] === 2 && merged.explicit_pm.pm[4] === undefined,
+      explicitEmptyPmRespected: merged.explicit_empty_pm.pm && Object.keys(merged.explicit_empty_pm.pm).length === 0,
+      completeRecordDoesNotResurrectExt:
+        merged.complete_clear_ext.reps === 4 &&
+        merged.complete_clear_ext.extPending === undefined &&
+        merged.complete_clear_ext.extFromPly === undefined &&
+        merged.complete_clear_ext.pm && merged.complete_clear_ext.pm[2] === 1,
+      partialNoStatePreservesExt:
+        merged.partial_no_state.reps === 4 &&
+        merged.partial_no_state.extPending === 1 &&
+        merged.partial_no_state.extFromPly === 8,
+      legacyNoModTsPreservesExt:
+        merged.legacy_no_modts.reps === 4 &&
+        merged.legacy_no_modts.extPending === 1 &&
+        merged.legacy_no_modts.extFromPly === 10,
+      partialExplicitClearRespected:
+        merged.partial_explicit_clear.extPending === 0 &&
+        merged.partial_explicit_clear.extFromPly === 0,
+      olderIncIgnored: merged.older_inc.reps === 5 && merged.older_inc.ivl === 10,
+      protoSafe:
+        !Object.prototype.hasOwnProperty.call(mergedProto, '__proto__') &&
+        !Object.prototype.hasOwnProperty.call(mergedProto, 'constructor') &&
+        ({}).reps === undefined,
+      nullAndArrayInputsSafe:
+        Object.keys(mergeMaps(null, null)).length === 0 &&
+        Object.keys(mergeMaps([], [])).length === 0 &&
+        Object.keys(migrateMap([1, 2])).length === 0
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Fixes #7/#9 check failed: ' + k));
+
+  const hardenRes = env.eval(`(() => {
+    const t1 = 1700000000000;
+    const t2 = t1 + 10000;
+    // Prototype pollution inside record body, incoming v.pm, and preserved cur.pm
+    const plainProto = Object.getPrototypeOf({});
+    const recProtoInc = JSON.parse('{"l1":{"__proto__":{"recPolluted":1},"state":"review","reps":3,"modTs":' + t2 + ',"pm":{"__proto__":{"pmPolluted":1},"2":1}}}');
+    const m1 = mergeMaps({}, recProtoInc);
+    const curProtoBase = JSON.parse('{"l2":{"state":"review","reps":2,"modTs":' + t1 + ',"pm":{"__proto__":{"curPmPolluted":1},"4":2}}}');
+    const m2 = mergeMaps(curProtoBase, { l2: { state: 'review', reps: 4, modTs: t2 } });
+    const protoMutationSafe =
+      Object.getPrototypeOf(m1.l1) === plainProto &&
+      m1.l1.recPolluted === undefined &&
+      Object.getPrototypeOf(m1.l1.pm) === plainProto &&
+      m1.l1.pm.pmPolluted === undefined &&
+      m1.l1.pm[2] === 1 &&
+      Object.getPrototypeOf(m2.l2.pm) === plainProto &&
+      m2.l2.pm.curPmPolluted === undefined &&
+      m2.l2.pm[4] === 2;
+
+    // Malformed pm (null, 'bad', []) sanitized in cloneStRec / mergeMaps
+    const mBadPm = mergeMaps(
+      {
+        a: { state: 'review', reps: 1, modTs: t1, pm: { 2: 1 } },
+        b: { state: 'review', reps: 1, modTs: t1, pm: { 2: 1 } },
+        c: { state: 'review', reps: 1, modTs: t1, pm: { 2: 1 } }
+      },
+      {
+        a: { state: 'review', reps: 2, modTs: t2, pm: null },
+        b: { state: 'review', reps: 2, modTs: t2, pm: 'bad' },
+        c: { state: 'review', reps: 2, modTs: t2, pm: [1, 2] }
+      }
+    );
+    const badPmSanitized =
+      mBadPm.a.pm === undefined &&
+      mBadPm.b.pm === undefined &&
+      mBadPm.c.pm === undefined;
+
+    // isValidStRec rejects bogus/non-string state even when numeric fields exist
+    const bogusStateRejected =
+      !isValidStRec({ state: 'bogus', reps: 2 }) &&
+      !isValidStRec({ state: null, reps: 2 }) &&
+      !isValidStRec({ state: 123, ivl: 5 }) &&
+      isValidStRec({ reps: 2 });
+
+    // isNewerRec returns true when valid replaces invalid cur
+    const newerReplacesInvalid =
+      isNewerRec({ state: 'new', reps: 0, lapses: 0, due: 0 }, { foo: 1 }) === true &&
+      isNewerRec({ state: 'new', reps: 0, lapses: 0, due: 0 }, { state: 'bogus', reps: 9 }) === true;
+
+    // recTs ignores boolean/string modTs and falls back to numeric lastRev
+    const recTsStrictNum =
+      recTs({ state: 'review', modTs: true, lastRev: 50000 }) === 50000 &&
+      recTs({ state: 'review', modTs: '999999', lastRev: 50000 }) === 50000;
+
+    return { protoMutationSafe, badPmSanitized, bogusStateRejected, newerReplacesInvalid, recTsStrictNum };
+  })()`);
+  Object.entries(hardenRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Fixes #7/#9 hardening check failed: ' + k));
+});
+
+test('M5 Fix #3: applyMisclickUndo() initializes missing r.pm when restoring defined prevPm and cleans up empty r.pm', () => {
+  const env = createAppEnv();
+  env.flushAllTimers();
+  const res = env.eval(`(() => {
+    const line = ALL[0];
+    const mkSnap = (opts) => {
+      S.mode = 'drill';
+      S.done = false;
+      S.sandbox = false;
+      S.line = line;
+      S.ply = opts.ply;
+      S.misclickUsed = false;
+      S.mistakes = 1;
+      S.plyMissed = new Set([opts.ply]);
+      S.plyFailCnt = { [opts.ply]: 1 };
+      S.plyTimeRecorded = new Set();
+      S.moveTimes = [];
+      S.misclickSnap = {
+        lineId: line.id,
+        ply: opts.ply,
+        pk: '',
+        expiresAt: Date.now() + 4500,
+        prevMistakes: 0,
+        hadPlyMissed: false,
+        prevFailCnt: 0,
+        prevHint: 0,
+        prevFirstWrong: -1,
+        prevLastWrong: -1,
+        hadPlyTime: false,
+        prevThinkLen: 0,
+        prevStExisted: opts.prevStExisted,
+        prevPm: opts.prevPm,
+        prevPosErr: undefined,
+        prevPosM: undefined
+      };
+    };
+
+    // Case A: ST[id] exists, r.pm is absent, prevPm is 2 -> initializes r.pm and restores r.pm[ply]=2
+    DIRTY_STORE.clear();
+    ST[line.id] = { state: 'review', reps: 3, ivl: 4, lapses: 0, seen: 1 };
+    mkSnap({ ply: 4, prevStExisted: true, prevPm: 2 });
+    applyMisclickUndo();
+    const caseA = !!(ST[line.id] && ST[line.id].pm && ST[line.id].pm[4] === 2 && DIRTY_STORE.has('st'));
+
+    // Case B: ST[id] exists, r.pm is absent, prevPm is 0 (falsy defined) -> initializes r.pm and restores 0
+    DIRTY_STORE.clear();
+    ST[line.id] = { state: 'review', reps: 3, ivl: 4, lapses: 0, seen: 1 };
+    mkSnap({ ply: 6, prevStExisted: true, prevPm: 0 });
+    applyMisclickUndo();
+    const caseB = !!(ST[line.id] && ST[line.id].pm && ST[line.id].pm[6] === 0 && DIRTY_STORE.has('st'));
+
+    // Case C: ST[id] exists with r.pm = { 4: 1 }, prevPm === undefined, prevStExisted === true -> deletes empty r.pm, keeps ST[id]
+    DIRTY_STORE.clear();
+    ST[line.id] = { state: 'review', reps: 3, ivl: 4, lapses: 0, seen: 1, pm: { 4: 1 } };
+    mkSnap({ ply: 4, prevStExisted: true, prevPm: undefined });
+    applyMisclickUndo();
+    const caseC = !!(ST[line.id] && ST[line.id].pm === undefined && DIRTY_STORE.has('st'));
+
+    // Case D: newly created blank ST stub (prevStExisted === false), prevPm === undefined -> deletes r.pm AND ST[id]
+    DIRTY_STORE.clear();
+    ST[line.id] = { reps: 0, ivl: 0, ease: 2.5, due: 0, lapses: 0, s: 0, pm: { 2: 1 } };
+    mkSnap({ ply: 2, prevStExisted: false, prevPm: undefined });
+    applyMisclickUndo();
+    const caseD = !!(ST[line.id] === undefined && DIRTY_STORE.has('st'));
+
+    // Case E: ST[id] exists, r.pm absent, prevPm === undefined -> does not create empty r.pm or dirty ST
+    DIRTY_STORE.clear();
+    ST[line.id] = { state: 'review', reps: 2, ivl: 2, lapses: 0, seen: 1 };
+    mkSnap({ ply: 2, prevStExisted: true, prevPm: undefined });
+    applyMisclickUndo();
+    const caseE = !!(ST[line.id] && ST[line.id].pm === undefined && !DIRTY_STORE.has('st'));
+
+    // Case F: corrupt string r.pm = 'bad' with prevPm === undefined on blank stub -> cleans corrupt r.pm & deletes stub
+    DIRTY_STORE.clear();
+    ST[line.id] = { reps: 0, lapses: 0, pm: 'bad' };
+    mkSnap({ ply: 2, prevStExisted: false, prevPm: undefined });
+    applyMisclickUndo();
+    const caseF = !!(ST[line.id] === undefined && DIRTY_STORE.has('st'));
+
+    // Case G: corrupt array r.pm = [1] with prevPm === undefined on existing record -> deletes corrupt r.pm & keeps ST[id]
+    DIRTY_STORE.clear();
+    ST[line.id] = { state: 'review', reps: 2, ivl: 2, lapses: 0, seen: 1, pm: [1] };
+    mkSnap({ ply: 2, prevStExisted: true, prevPm: undefined });
+    applyMisclickUndo();
+    const caseG = !!(ST[line.id] && ST[line.id].pm === undefined && DIRTY_STORE.has('st'));
+
+    // Case H: blank ST stub (!prevStExisted) where r.pm was already removed -> still deletes leaked blank ST stub
+    DIRTY_STORE.clear();
+    ST[line.id] = { reps: 0, ivl: 0, ease: 2.5, due: 0, lapses: 0, s: 0 };
+    mkSnap({ ply: 2, prevStExisted: false, prevPm: undefined });
+    applyMisclickUndo();
+    const caseH = !!(ST[line.id] === undefined && DIRTY_STORE.has('st'));
+
+    return { caseA, caseB, caseC, caseD, caseE, caseF, caseG, caseH };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Fix #3 check failed: ' + k));
+});
+
+test('M5 Fix #4: loadStorage() runs migrateSt15..23 in file: origin session without initDiskSync', () => {
+  const t0 = new Date('2026-04-10T12:00:00Z').getTime();
+  const legacySeed = {
+    leg_a: { reps: 1, s: 2, ivl: 0.002, ease: 2.1, due: t0 + 5000, lapses: 6 },
+    leg_b: { reps: 0, seen: 1, ivl: 0, ease: 1.5, due: t0, lapses: 1, D: 8.2 },
+    leg_c: { reps: 2, ivl: 3, ease: 1.3, due: t0 + 3 * 86400000, lapses: 1, state: 'review', D: 8.5 }
+  };
+  const env = createAppEnv({
+    now: t0,
+    protocol: 'file:',
+    hostname: '',
+    storage: {
+      'reps.p.nara.st': JSON.stringify(legacySeed)
+    }
+  });
+  const res = env.eval(`(() => {
+    const fileOriginNoDisk = location.protocol === 'file:' && DISK_MODE === false;
+    // Re-seed unmigrated records directly and invoke ONLY loadStorage() (no ui.js boot migrate calls)
+    localStorage.setItem(pKey('st'), ${JSON.stringify(JSON.stringify(legacySeed))});
+    DIRTY_STORE.clear();
+    loadStorage();
+
+    const hasAllFlags = r => !!(r && r.m13 === 1 && r.m15 === 1 && r.m16 === 1 && r.m17 === 1 && r.m18 === 1 && r.m23 === 1);
+    const a = ST.leg_a, b = ST.leg_b, c = ST.leg_c;
+    const allFlagsSet = hasAllFlags(a) && hasAllFlags(b) && hasAllFlags(c);
+
+    // Check actual transformations from each migration stage
+    const transA = a.seen === 1 && a.reps === 2 && a.ivl === 1 && a.lapses === 4 && a.state === 'review' && a.S >= 1 && a.D >= 1.5 && a.lastRev > 0;
+    const transB = b.state === 'learning' && b.reps === 1 && b.D === 6.0 && Math.abs(b.ease - mirrorEaseFromD(6.0)) < 0.001;
+    const transC = c.state === 'review' && c.D === 6.5 && Math.abs(c.ease - mirrorEaseFromD(6.5)) < 0.001;
+
+    // Persist migrated ST and verify second loadStorage() is an idempotent no-op
+    flushDirtyStorageNow();
+    DIRTY_STORE.clear();
+    const snapBefore = JSON.stringify(ST);
+    loadStorage();
+    const idempotent = JSON.stringify(ST) === snapBefore && !DIRTY_STORE.has('st');
+
+    return { fileOriginNoDisk, allFlagsSet, transA, transB, transC, idempotent };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Fix #4 check failed: ' + k));
+});
+
+test('M5 Fixes #2, #8 & onPageFinished bridge: MainActivity.java JVM persistence/.bak recovery/migration gating & downloadFile shim preservation', async () => {
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const javaSrc = fs.readFileSync(javaPath, 'utf8');
+
+  // Static structural invariants on MainActivity.java
+  assert(javaSrc.includes('private boolean writeFileAtomically(File target, String payload)'),
+    'writeFileAtomically must return boolean');
+  assert(javaSrc.includes('static final String DOWNLOAD_FALLBACK_SHIM_JS'),
+    'MainActivity must define DOWNLOAD_FALLBACK_SHIM_JS');
+  assert(javaSrc.includes('view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null)'),
+    'onPageFinished must evaluate DOWNLOAD_FALLBACK_SHIM_JS');
+  assert(javaSrc.includes('persistOriginMigrationFiles(legacyDumpFile(), migrationFlagFile(), safe, DEFAULT_FILE_OPS)'),
+    'completeOriginMigration must persist via persistOriginMigrationFiles');
+  const compIdx = javaSrc.indexOf('public void completeOriginMigration(');
+  const compEnd = javaSrc.indexOf('public String readLegacyOriginDump(', compIdx);
+  const compBody = javaSrc.slice(compIdx, compEnd);
+  assert(compBody.includes('if (!ok)'), 'completeOriginMigration must gate on !ok');
+  assert(compBody.indexOf('if (!ok)') < compBody.indexOf('cachedLegacyDump = safe;'),
+    'cachedLegacyDump must only be updated after persistence succeeds');
+  assert(compBody.indexOf('if (!ok)') < compBody.indexOf('originMigrationInProgress = false;'),
+    'originMigrationInProgress must only be cleared after persistence succeeds');
+  assert(compBody.indexOf('if (!ok)') < compBody.indexOf('webView.loadUrl(APP_ENTRY);'),
+    'webView.loadUrl(APP_ENTRY) must only run after persistence succeeds');
+  assert(javaSrc.includes('CodingErrorAction.REPORT'),
+    'readSingleFileUtf8 must decode UTF-8 strictly with CodingErrorAction.REPORT');
+  assert(javaSrc.includes('boolean needsOriginMigration = readFileUtf8(migrationFlagFile()).isEmpty() && cachedAtomicSnapshot.isEmpty();'),
+    'onCreate must check migration flag usability via readFileUtf8().isEmpty() rather than .exists()');
+  assert(javaSrc.includes('if (jsonPayload == null || jsonPayload.isEmpty() || !isValidJsonObject(jsonPayload)) return;'),
+    'writeAtomicSnapshot must reject invalid JSON before updating cachedAtomicSnapshot');
+
+  // Real JVM behavioral tests against compiled MainActivity.class
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v32_java_test_'));
+  let compiledShimJs = '';
+  try {
+    const driverPath = path.join(tmpDir, 'MainActivityTestDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivityTestDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+
+    public static void main(String[] args) throws Exception {
+        File dir = new File(args[0], "work");
+        check(dir.mkdirs(), "mkdirs work dir");
+
+        // 1. JSON validator checks
+        check(MainActivity.isValidJsonObject("{}"), "empty object valid");
+        check(MainActivity.isValidJsonObject("{\\"v\\":29,\\"kv\\":{\\"a\\":\\"b\\\\n\\\\u0041\\",\\"n\\":-12.5e+2,\\"ok\\":true,\\"arr\\":[1,false,null]}}"), "complex object valid");
+        check(!MainActivity.isValidJsonObject(""), "empty invalid");
+        check(!MainActivity.isValidJsonObject("   "), "whitespace invalid");
+        check(!MainActivity.isValidJsonObject("{\\"v\\":29,\\"kv\\":{"), "truncated invalid");
+        check(!MainActivity.isValidJsonObject("{\\"a\\":1}junk"), "trailing garbage invalid");
+        check(!MainActivity.isValidJsonObject("[]"), "array root invalid");
+        check(!MainActivity.isValidJsonObject("null"), "null root invalid");
+        check(!MainActivity.isValidJsonObject("{\\"a\\":\\"line\\nbreak\\"}"), "unescaped control char invalid");
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 70; i++) deep.append("{\\"a\\":");
+        deep.append("1");
+        for (int i = 0; i < 70; i++) deep.append("}");
+        check(!MainActivity.isValidJsonObject(deep.toString()), "excessive depth rejected");
+
+        // 2. Normal atomic write (DEFAULT_FILE_OPS)
+        File snap = new File(dir, "reps_atomic_v29.json");
+        String v1 = "{\\"v\\":29,\\"ts\\":100,\\"kv\\":{\\"k1\\":\\"val1\\"}}";
+        check(MainActivity.writeFileAtomicallyLocked(snap, v1, MainActivity.DEFAULT_FILE_OPS), "normal atomic write returns true");
+        check(v1.equals(MainActivity.readFileUtf8Locked(snap)), "readFileUtf8Locked reads written JSON");
+        check(!new File(dir, "reps_atomic_v29.json.tmp").exists(), "tmp deleted after atomic rename");
+
+        // 3. Rename failure -> preserves synced .bak BEFORE overwriting target, then cleans up .bak/.tmp
+        String v2 = "{\\"v\\":29,\\"ts\\":200,\\"kv\\":{\\"k1\\":\\"val2\\"}}";
+        final boolean[] bakReadyBeforeOverwrite = new boolean[]{ false };
+        MainActivity.AtomicFileOps fallbackOkOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(snap)) {
+                    File bak = MainActivity.backupFileFor(snap);
+                    bakReadyBeforeOverwrite[0] = bak.exists() && bak.length() == v1.getBytes(StandardCharsets.UTF_8).length;
+                }
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(MainActivity.writeFileAtomicallyLocked(snap, v2, fallbackOkOps), "fallback write returns true");
+        check(bakReadyBeforeOverwrite[0], "synced .bak must exist with full prior JSON before target overwrite");
+        check(v2.equals(MainActivity.readFileUtf8Locked(snap)), "target updated on fallback success");
+        check(!MainActivity.backupFileFor(snap).exists(), ".bak cleaned after fallback success");
+        check(!new File(dir, "reps_atomic_v29.json.tmp").exists(), ".tmp cleaned after fallback success");
+
+        // 4. Interrupted fallback copy leaving partial corrupt JSON -> returns false, .bak survives, readFileUtf8Locked recovers v2
+        String v3 = "{\\"v\\":29,\\"ts\\":300,\\"kv\\":{\\"k1\\":\\"val3\\"}}";
+        MainActivity.AtomicFileOps corruptTargetOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(snap)) {
+                    try (FileOutputStream out = new FileOutputStream(dst)) {
+                        out.write("{\\"v\\":29,\\"kv\\":{".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+                    throw new IOException("simulated mid-write crash");
+                }
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.writeFileAtomicallyLocked(snap, v3, corruptTargetOps), "interrupted fallback returns false");
+        check(MainActivity.backupFileFor(snap).exists(), ".bak must survive failed fallback");
+        check(v2.equals(MainActivity.readFileUtf8Locked(snap)), "readFileUtf8Locked recovers exact v2 from .bak after corrupt primary");
+
+        // 5. Subsequent failed fallback while primary is ALREADY corrupt must NOT clobber the good .bak
+        MainActivity.AtomicFileOps truncateTargetOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(snap)) {
+                    try (FileOutputStream out = new FileOutputStream(dst)) {
+                        out.flush();
+                    }
+                    throw new IOException("simulated zero-byte truncation");
+                }
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.writeFileAtomicallyLocked(snap, v3, truncateTargetOps), "second failed fallback returns false");
+        check(v2.equals(MainActivity.readFileUtf8Locked(snap)), "good .bak preserved across repeated corrupt-target failures");
+
+        // Restore good snap for next test
+        check(MainActivity.writeFileAtomicallyLocked(snap, v3, MainActivity.DEFAULT_FILE_OPS), "restore v3 atomically");
+        check(!MainActivity.backupFileFor(snap).exists(), "stale .bak cleaned on atomic success");
+
+        // 6. Failed .bak creation aborts BEFORE touching target
+        final boolean[] touchedTarget = new boolean[]{ false };
+        MainActivity.AtomicFileOps failBakOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(snap)) {
+                    touchedTarget[0] = true;
+                }
+                if (dst.getName().contains(".bak")) {
+                    throw new IOException("simulated bak write error");
+                }
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.writeFileAtomicallyLocked(snap, v1, failBakOps), "failed bak creation returns false");
+        check(!touchedTarget[0], "target must never be touched if .bak creation fails");
+        check(v3.equals(MainActivity.readFileUtf8Locked(snap)), "original target v3 untouched after bak failure");
+
+        // 7. Fix #2: persistOriginMigrationFiles gating
+        File dumpFile = new File(dir, "legacy_file_origin_v28.json");
+        File flagFile = new File(dir, "origin_migrated_v29.flag");
+        MainActivity.AtomicFileOps failDumpOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(dumpFile)) throw new IOException("dump write failed");
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.persistOriginMigrationFiles(dumpFile, flagFile, "{\\"a\\":\\"1\\"}", failDumpOps), "failed dump returns false");
+        check(!flagFile.exists(), "origin_migrated_v29.flag must NOT exist when dump write fails");
+
+        // Dump succeeds, flag fails -> returns false, dump preserved, flag absent
+        MainActivity.AtomicFileOps failFlagOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                if (dst.equals(flagFile)) return false;
+                return MainActivity.DEFAULT_FILE_OPS.rename(src, dst);
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(flagFile)) throw new IOException("flag write failed");
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.persistOriginMigrationFiles(dumpFile, flagFile, "{\\"a\\":\\"1\\"}", failFlagOps), "failed flag returns false");
+        check("{\\"a\\":\\"1\\"}".equals(MainActivity.readFileUtf8Locked(dumpFile)), "dump preserved when flag write fails");
+        check(!flagFile.exists(), "flag absent when flag write fails");
+
+        // Happy path -> both written and returns true
+        check(MainActivity.persistOriginMigrationFiles(dumpFile, flagFile, "{\\"a\\":\\"2\\"}", MainActivity.DEFAULT_FILE_OPS), "happy path migration returns true");
+        check("{\\"a\\":\\"2\\"}".equals(MainActivity.readFileUtf8Locked(dumpFile)), "dump written on happy path");
+        check("1".equals(MainActivity.readFileUtf8Locked(flagFile)), "flag written on happy path");
+
+        // 8. Strict UTF-8 decoding triggers .bak recovery on invalid UTF-8 bytes in both .json and .flag
+        File utf8Json = new File(dir, "utf8_snap.json");
+        File utf8JsonBak = MainActivity.backupFileFor(utf8Json);
+        String goodJson = "{\\"v\\":29,\\"kv\\":{\\"k\\":\\"good_orig\\"}}";
+        check(MainActivity.writeFileAtomicallyLocked(utf8JsonBak, goodJson, MainActivity.DEFAULT_FILE_OPS), "write good json bak");
+        try (FileOutputStream out = new FileOutputStream(utf8Json)) {
+            out.write("{\\"k\\":\\"".getBytes(StandardCharsets.UTF_8));
+            out.write(new byte[]{ (byte) 0xFF, (byte) 0xFE });
+            out.write("\\"}".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+        check(goodJson.equals(MainActivity.readFileUtf8Locked(utf8Json)), "invalid UTF-8 inside .json must recover .bak");
+
+        File utf8Flag = new File(dir, "utf8_flag.flag");
+        File utf8FlagBak = MainActivity.backupFileFor(utf8Flag);
+        check(MainActivity.writeFileAtomicallyLocked(utf8FlagBak, "1", MainActivity.DEFAULT_FILE_OPS), "write good flag bak");
+        try (FileOutputStream out = new FileOutputStream(utf8Flag)) {
+            out.write(new byte[]{ (byte) 0xFF, (byte) 0xFE });
+            out.flush();
+        }
+        check("1".equals(MainActivity.readFileUtf8Locked(utf8Flag)), "invalid UTF-8 in .flag must recover .bak");
+
+        // 9. Malformed non-JSON dumps rejected upfront without writing dump or flag
+        String[] badDumps = new String[]{ "", "   ", "corrupt{", "[]", "null", "undefined" };
+        for (int i = 0; i < badDumps.length; i++) {
+            File badDump = new File(dir, "bad_dump_" + i + ".json");
+            File badFlag = new File(dir, "bad_flag_" + i + ".flag");
+            check(!MainActivity.persistOriginMigrationFiles(badDump, badFlag, badDumps[i], MainActivity.DEFAULT_FILE_OPS),
+                "malformed dump must be rejected: " + i);
+            check(!badDump.exists(), "malformed dump file must not be created: " + i);
+            check(!badFlag.exists(), "flag file must not be created for malformed dump: " + i);
+        }
+
+        // 10. Fresh-file failed fallback copy that creates 0-byte flagFile cleans it up
+        File freshFlag = new File(dir, "fresh_origin_migrated_v29.flag");
+        MainActivity.AtomicFileOps zeroByteFailOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                try (FileOutputStream out = new FileOutputStream(dst)) {
+                    out.flush();
+                }
+                throw new IOException("simulated ENOSPC after opening target");
+            }
+        };
+        check(!MainActivity.writeFileAtomicallyLocked(freshFlag, "1", zeroByteFailOps), "fresh-file failed fallback returns false");
+        check(!freshFlag.exists(), "0-byte fresh flagFile must be deleted on fallback failure");
+        check("".equals(MainActivity.readFileUtf8Locked(freshFlag)), "readFileUtf8Locked on cleaned fresh flag is empty");
+
+        // 11. Silent short/corrupt fallback copy (no exception thrown) fails verification and preserves .bak
+        File verifySnap = new File(dir, "verify_snap.json");
+        String goodVerify = "{\\"v\\":29,\\"kv\\":{\\"ok\\":\\"1\\"}}";
+        check(MainActivity.writeFileAtomicallyLocked(verifySnap, goodVerify, MainActivity.DEFAULT_FILE_OPS), "seed verifySnap");
+        MainActivity.AtomicFileOps silentCorruptOps = new MainActivity.AtomicFileOps() {
+            @Override
+            public boolean rename(File src, File dst) {
+                return false;
+            }
+            @Override
+            public void copyAndSync(File src, File dst) throws IOException {
+                if (dst.equals(verifySnap)) {
+                    try (FileOutputStream out = new FileOutputStream(dst)) {
+                        out.write("{\\"truncated\\":".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                    }
+                    return;
+                }
+                MainActivity.DEFAULT_FILE_OPS.copyAndSync(src, dst);
+            }
+        };
+        check(!MainActivity.writeFileAtomicallyLocked(verifySnap, "{\\"v\\":29,\\"kv\\":{\\"ok\\":\\"2\\"}}", silentCorruptOps),
+            "silent corrupt fallback copy must fail post-copy usability check");
+        check(MainActivity.backupFileFor(verifySnap).exists(), ".bak must survive silent corrupt fallback copy");
+        check(goodVerify.equals(MainActivity.readFileUtf8Locked(verifySnap)), "readFileUtf8Locked recovers prior good snapshot");
+
+        System.out.println("SHIM_START");
+        System.out.println(MainActivity.DOWNLOAD_FALLBACK_SHIM_JS);
+        System.out.println("SHIM_END");
+    }
+}
+`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const androidJar = '/opt/android-sdk/platforms/android-34/android.jar';
+    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
+    const javaOut = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.MainActivityTestDriver', tmpDir], { encoding: 'utf8' });
+    const m = javaOut.match(/SHIM_START\n([\s\S]*?)\nSHIM_END/);
+    assert(m && m[1].trim().length > 0, 'failed to capture compiled DOWNLOAD_FALLBACK_SHIM_JS');
+    compiledShimJs = m[1].trim();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Evaluate the EXACT compiled DOWNLOAD_FALLBACK_SHIM_JS against storage.js's saveFileWithCallback bridge
+  const cbCalls = [];
+  const legacyCalls = [];
+  const envCb = createAppEnv({
+    androidBridge: {
+      saveFileWithCallback(fn, content, mime, cbId) { cbCalls.push({ fn, content, mime, cbId }); },
+      saveFile(fn, content, mime) { legacyCalls.push({ fn, content, mime }); },
+      writeAtomicSnapshot() {}
+    }
+  });
+  // Simulate WebView onPageFinished executing DOWNLOAD_FALLBACK_SHIM_JS AFTER storage.js ran
+  envCb.eval(compiledShimJs);
+
+  const pCancel = envCb.eval(`window.downloadFile('m5_bak.txt', 'hello', 'text/plain')`);
+  assert.strictEqual(cbCalls.length, 1, 'onPageFinished shim must preserve saveFileWithCallback bridge');
+  assert.strictEqual(legacyCalls.length, 0, 'legacy saveFile must NOT be called when saveFileWithCallback exists');
+  envCb.eval(`window.__onNativeSaveResult(${JSON.stringify(cbCalls[0].cbId)}, false)`);
+  const cancelRes = await pCancel;
+  assert.strictEqual(cancelRes, false, 'cancelled saveFileWithCallback must resolve false');
+  envCb.eval(`if (${JSON.stringify(cancelRes)}) markBackupDone();`);
+  assert.strictEqual(envCb.eval(`localStorage.getItem(pKey('lastBak'))`), null, 'cancelled save must NOT markBackupDone');
+
+  const pConfirm = envCb.eval(`window.downloadFile('m5_bak2.txt', 'hello2', 'text/plain')`);
+  assert.strictEqual(cbCalls.length, 2, 'second downloadFile must still use saveFileWithCallback');
+  envCb.eval(`window.__onNativeSaveResult(${JSON.stringify(cbCalls[1].cbId)}, true)`);
+  const confirmRes = await pConfirm;
+  assert.strictEqual(confirmRes, true, 'confirmed saveFileWithCallback must resolve true');
+  envCb.eval(`if (${JSON.stringify(confirmRes)}) markBackupDone();`);
+  assert(envCb.eval(`!!localStorage.getItem(pKey('lastBak'))`), 'confirmed save must call markBackupDone');
+
+  // Legacy bridge (no saveFileWithCallback): shim installs fallback returning true (never undefined)
+  const legacyOnlyCalls = [];
+  const envLegacy = createAppEnv({
+    androidBridge: {
+      saveFile(fn, content, mime) { legacyOnlyCalls.push({ fn, content, mime }); }
+    }
+  });
+  envLegacy.eval(compiledShimJs);
+  const legRes = await envLegacy.eval(`window.downloadFile('leg.txt', 'payload', 'text/plain')`);
+  assert.strictEqual(legRes, true, 'legacy fallback shim must resolve true (not undefined)');
+  assert.strictEqual(legacyOnlyCalls.length, 1, 'legacy fallback shim must invoke AndroidBridge.saveFile');
+  assert.strictEqual(legacyOnlyCalls[0].fn, 'leg.txt');
+
+  // Missing window.downloadFile even with saveFileWithCallback present -> fallback installs and returns true
+  const missingDlCalls = [];
+  const envMissing = createAppEnv({
+    androidBridge: {
+      saveFileWithCallback() {},
+      saveFile(fn, content, mime) { missingDlCalls.push({ fn, content, mime }); }
+    }
+  });
+  envMissing.eval(`window.downloadFile = undefined;`);
+  envMissing.eval(compiledShimJs);
+  const missRes = await envMissing.eval(`window.downloadFile('miss.txt', 'body', 'text/plain')`);
+  assert.strictEqual(missRes, true, 'fallback installed when window.downloadFile is absent must resolve true');
+  assert.strictEqual(missingDlCalls.length, 1, 'fallback must call AndroidBridge.saveFile');
 });
 
 Promise.all(pendingTests).then(() => {

@@ -73,7 +73,24 @@ let SHOW_FIRST_LAUNCH = false;
 function pKey(name){ return 'reps.p.' + PROFILE_ID + '.' + name; }
 function currentProfile(){ return PROFILES.list.find(p => p.id === PROFILE_ID) || PROFILES.list[0]; }
 var dirtyFlushTimer = 0, atomicMirrorTimer = 0;
-function saveProfiles(){ try{ localStorage.setItem(PROFILES_KEY, JSON.stringify(PROFILES)); }catch(e){} scheduleNativeMirror(); }
+const DIRTY_STORE = new Set();
+let dirtyRetryCount = 0;
+let dirtyFlushIsRetry = false;
+const DIRTY_RETRY_DELAYS = [500, 1500, 3000, 6000, 12000];
+function saveProfiles(){
+  try{
+    localStorage.setItem(PROFILES_KEY, JSON.stringify(PROFILES));
+    DIRTY_STORE.delete('profiles');
+    if(!DIRTY_STORE.size){
+      if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
+      dirtyRetryCount = 0;
+      dirtyFlushIsRetry = false;
+    }
+    scheduleNativeMirror();
+  }catch(e){
+    markStoreDirty('profiles');
+  }
+}
 
 function initProfiles(){
   try{
@@ -221,37 +238,109 @@ const VALID_GM_SPEEDS=['bullet','blitz','rapid','classical'];
 function allGroups(){ return DATA.concat(PATCHES.groups||[]); }
 let DISK_MODE=false, diskTimer=null;
 
+const VALID_ST_STATES = ['new', 'learning', 'review', 'relearning'];
+const ST_NUM_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 'D', 'ease', 's', 'modTs', 'learnTs', 'partialTs'];
+const UNSAFE_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isValidStRec(v){
+  if(!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  if(v.state !== undefined && (typeof v.state !== 'string' || !VALID_ST_STATES.includes(v.state))) return false;
+  if(typeof v.state === 'string' && VALID_ST_STATES.includes(v.state)) return true;
+  for(let i = 0; i < ST_NUM_FIELDS.length; i++){
+    const val = v[ST_NUM_FIELDS[i]];
+    if(typeof val === 'number' && Number.isFinite(val)) return true;
+  }
+  return false;
+}
 function recTs(r){
-  if(!r || typeof r !== 'object') return 0;
-  if(r.modTs) return +r.modTs || 0;
-  const inf = (r.due && (r.state==='learning'||r.state==='relearning') && r.ivl > 0 && r.ivl < 1)
-    ? Math.max(0, r.due - r.ivl * DAY) : 0;
-  return Math.max(+r.lastRev || 0, +r.learnTs || 0, +r.partialTs || 0, inf);
+  if(!r || typeof r !== 'object' || Array.isArray(r)) return 0;
+  const posNum = x => (typeof x === 'number' && Number.isFinite(x) && x > 0) ? x : 0;
+  const mt = posNum(r.modTs);
+  if(mt > 0) return mt;
+  const due = posNum(r.due), ivl = posNum(r.ivl);
+  const inf = (due > 0 && (r.state==='learning'||r.state==='relearning') && ivl > 0 && ivl < 1)
+    ? Math.max(0, due - ivl * DAY) : 0;
+  return Math.max(posNum(r.lastRev), posNum(r.learnTs), posNum(r.partialTs), inf);
 }
 function isNewerRec(v, cur){
+  if(!isValidStRec(v)) return false;
+  if(!isValidStRec(cur)) return true;
   const vt = recTs(v), ct = recTs(cur);
   if(vt !== ct) return vt > ct;
-  const va = (v.reps||0) + (v.lapses||0), ca = (cur.reps||0) + (cur.lapses||0);
+  const num = x => (typeof x === 'number' && Number.isFinite(x)) ? x : 0;
+  const va = num(v.reps) + num(v.lapses), ca = num(cur.reps) + num(cur.lapses);
   if(va !== ca) return va > ca;
-  return (v.due||0) > (cur.due||0);
+  return num(v.due) > num(cur.due);
+}
+function clonePlainObj(src){
+  const out = {};
+  if(!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  Object.keys(src).forEach(k => {
+    if(UNSAFE_MAP_KEYS.has(k)) return;
+    out[k] = src[k];
+  });
+  return out;
+}
+function cloneStRec(r){
+  const copy = clonePlainObj(r);
+  if(Object.prototype.hasOwnProperty.call(copy, 'pm')){
+    if(copy.pm && typeof copy.pm === 'object' && !Array.isArray(copy.pm)){
+      copy.pm = clonePlainObj(copy.pm);
+    } else {
+      delete copy.pm;
+    }
+  }
+  return copy;
 }
 function migrateMap(rawObj){
   const out={};
-  Object.keys(rawObj||{}).forEach(k=>{
-    const perm = (window.LEGACY_MAP && window.LEGACY_MAP[k]) || k;
+  if(!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return out;
+  Object.keys(rawObj).forEach(k=>{
+    if(UNSAFE_MAP_KEYS.has(k)) return;
+    const perm = (window.LEGACY_MAP && Object.prototype.hasOwnProperty.call(window.LEGACY_MAP, k)) ? window.LEGACY_MAP[k] : k;
+    if(UNSAFE_MAP_KEYS.has(perm)) return;
     const val = rawObj[k];
-    if(val && typeof val==='object'){
-      if(!out[perm] || isNewerRec(val, out[perm])) out[perm] = val;
+    if(isValidStRec(val)){
+      if(!Object.prototype.hasOwnProperty.call(out, perm) || isNewerRec(val, out[perm])) out[perm] = cloneStRec(val);
     }
   });
   return out;
 }
 function mergeMaps(base, inc){
-  const out={...base};
-  Object.keys(inc||{}).forEach(k=>{
-    const v=inc[k], cur=out[k];
-    if(!cur){ out[k]=v; return; }
-    if(isNewerRec(v, cur)) out[k]=v;
+  const out={};
+  if(base && typeof base === 'object' && !Array.isArray(base)){
+    Object.keys(base).forEach(k=>{
+      if(UNSAFE_MAP_KEYS.has(k)) return;
+      out[k] = base[k];
+    });
+  }
+  if(!inc || typeof inc !== 'object' || Array.isArray(inc)) return out;
+  Object.keys(inc).forEach(k=>{
+    if(UNSAFE_MAP_KEYS.has(k)) return;
+    const v=inc[k];
+    if(!isValidStRec(v)) return;
+    const cur=Object.prototype.hasOwnProperty.call(out, k) ? out[k] : undefined;
+    if(!cur || !isValidStRec(cur)){ out[k]=cloneStRec(v); return; }
+    if(isNewerRec(v, cur)){
+      const merged = cloneStRec(v);
+      const hasPm = Object.prototype.hasOwnProperty.call(v, 'pm');
+      if(!hasPm && cur.pm && typeof cur.pm === 'object' && !Array.isArray(cur.pm)){
+        const clonedPm = clonePlainObj(cur.pm);
+        if(Object.keys(clonedPm).length) merged.pm = clonedPm;
+      }
+      const hasState = typeof v.state === 'string' && VALID_ST_STATES.includes(v.state);
+      const hasModTs = typeof v.modTs === 'number' && Number.isFinite(v.modTs) && v.modTs > 0;
+      const isPartialOrLegacy = !hasState || !hasModTs;
+      if(isPartialOrLegacy){
+        if(!Object.prototype.hasOwnProperty.call(v, 'extPending') && cur.extPending){
+          merged.extPending = cur.extPending;
+        }
+        if(!Object.prototype.hasOwnProperty.call(v, 'extFromPly') && typeof cur.extFromPly === 'number' && Number.isFinite(cur.extFromPly) && cur.extFromPly > 0){
+          merged.extFromPly = cur.extFromPly;
+        }
+      }
+      out[k] = merged;
+    }
   });
   return out;
 }
@@ -350,7 +439,7 @@ function loadPrefsForProfile(){
     if(pr.gmFilter && typeof pr.gmFilter==='object'){
       if(Array.isArray(pr.gmFilter.speeds)){
         const sp = [...new Set(pr.gmFilter.speeds.filter(x => VALID_GM_SPEEDS.includes(x)))];
-        if(sp.length) S.gmFilter.speeds = sp;
+        S.gmFilter.speeds = sp;
       }
       if(typeof pr.gmFilter.ratedOnly==='boolean') S.gmFilter.ratedOnly = pr.gmFilter.ratedOnly;
       if(typeof pr.gmFilter.pauseSkipOnHes==='boolean') S.gmFilter.pauseSkipOnHes = pr.gmFilter.pauseSkipOnHes;
@@ -384,6 +473,15 @@ function loadPrefsForProfile(){
 }
 
 function loadStorage(){
+  const keepProfilesDirty = DIRTY_STORE.has('profiles');
+  DIRTY_STORE.clear();
+  if(keepProfilesDirty){
+    DIRTY_STORE.add('profiles');
+  } else {
+    if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
+    dirtyRetryCount = 0;
+    dirtyFlushIsRetry = false;
+  }
   NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; STUDY_TIME={totalSec:0,days:{}};
   PATCHES={added:[], updated:{}, removed:[], groups:[]};
   POS_ERR={}; POS_M={}; ST={};
@@ -442,6 +540,11 @@ function loadStorage(){
       }
     }
   }catch(e){ ST={}; }
+  if(typeof migrateSt15 === 'function') migrateSt15();
+  if(typeof migrateSt16 === 'function') migrateSt16();
+  if(typeof migrateSt17 === 'function') migrateSt17();
+  if(typeof migrateSt18 === 'function') migrateSt18();
+  if(typeof migrateSt23 === 'function') migrateSt23();
 }
 
 function scheduleDiskSave(){
@@ -514,8 +617,6 @@ async function initDiskSync(){
   }catch(e){}
 }
 
-const DIRTY_STORE = new Set();
-
 function buildNativeSnapshotPayload(){
   const kv = {};
   for(let i = 0; i < localStorage.length; i++){
@@ -538,16 +639,18 @@ function scheduleNativeMirror(){
 
 function flushDirtyStorageNow(){
   if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
-  if(!DIRTY_STORE.size) return;
+  dirtyFlushIsRetry = false;
+  if(!DIRTY_STORE.size){ dirtyRetryCount = 0; return; }
   const writers = {
-    st:      () => [pKey('st'), JSON.stringify(ST)],
-    notes:   () => [pKey('notes'), JSON.stringify(NOTES)],
-    patches: () => [pKey('patches'), JSON.stringify(PATCHES)],
-    blitz:   () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
-    time:    () => [pKey('time'), JSON.stringify(STUDY_TIME)],
-    posErr:  () => [pKey('posErr'), JSON.stringify(POS_ERR)],
-    posM:    () => [pKey('posM'), JSON.stringify(POS_M)],
-    daily:   () => [pKey('daily'), JSON.stringify(DAILY_STAT)],
+    profiles:  () => [PROFILES_KEY, JSON.stringify(PROFILES)],
+    st:        () => [pKey('st'), JSON.stringify(ST)],
+    notes:     () => [pKey('notes'), JSON.stringify(NOTES)],
+    patches:   () => [pKey('patches'), JSON.stringify(PATCHES)],
+    blitz:     () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
+    time:      () => [pKey('time'), JSON.stringify(STUDY_TIME)],
+    posErr:    () => [pKey('posErr'), JSON.stringify(POS_ERR)],
+    posM:      () => [pKey('posM'), JSON.stringify(POS_M)],
+    daily:     () => [pKey('daily'), JSON.stringify(DAILY_STAT)],
     gapSkip:   () => [pKey('gapSkip'), JSON.stringify([...GAP_SKIP])],
     gameCache: () => [pKey('gameCache'), JSON.stringify(GAME_CACHE)],
     tiers:     () => [pKey('tiers'), JSON.stringify(PROFILE_TIERS)],
@@ -556,22 +659,44 @@ function flushDirtyStorageNow(){
       return [pKey('revlog'), JSON.stringify(REVLOG)];
     }
   };
-  let diskDirty = false;
-  DIRTY_STORE.forEach(kind => {
-    const fn = writers[kind]; if(!fn) return;
+  let diskDirty = false, wroteAny = false, failed = false;
+  const pending = [...DIRTY_STORE];
+  pending.forEach(kind => {
+    const fn = Object.prototype.hasOwnProperty.call(writers, kind) ? writers[kind] : null;
+    if(!fn){ DIRTY_STORE.delete(kind); return; }
+    DIRTY_STORE.delete(kind);
     try{
       const [k, v] = fn();
       localStorage.setItem(k, v);
+      wroteAny = true;
       if(kind === 'st' || kind === 'notes' || kind === 'blitz') diskDirty = true;
-    }catch(e){}
+    }catch(e){
+      DIRTY_STORE.add(kind);
+      failed = true;
+    }
   });
-  DIRTY_STORE.clear();
+  if(!DIRTY_STORE.size){
+    dirtyRetryCount = 0;
+  } else if(failed && dirtyRetryCount < DIRTY_RETRY_DELAYS.length){
+    if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
+    const delay = DIRTY_RETRY_DELAYS[dirtyRetryCount++];
+    dirtyFlushIsRetry = true;
+    dirtyFlushTimer = setTimeout(flushDirtyStorageNow, delay);
+  } else if(!failed && !dirtyFlushTimer){
+    dirtyFlushTimer = setTimeout(flushDirtyStorageNow, 150);
+  }
   if(diskDirty) scheduleDiskSave();
-  scheduleNativeMirror();
+  if(wroteAny) scheduleNativeMirror();
 }
 
 function markStoreDirty(kind){
   DIRTY_STORE.add(kind);
+  dirtyRetryCount = 0;
+  if(dirtyFlushTimer && dirtyFlushIsRetry){
+    clearTimeout(dirtyFlushTimer);
+    dirtyFlushTimer = 0;
+    dirtyFlushIsRetry = false;
+  }
   if(!dirtyFlushTimer) dirtyFlushTimer = setTimeout(flushDirtyStorageNow, 150);
 }
 

@@ -131,14 +131,26 @@ function applyMisclickUndo(){
   }
   if(sn.lineId){
     const r = ST[sn.lineId];
-    if(r && r.pm){
-      if(sn.prevPm === undefined) delete r.pm[sn.ply];
-      else r.pm[sn.ply] = sn.prevPm;
-      if(!Object.keys(r.pm).length) delete r.pm;
-      if(!sn.prevStExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && !r.pm){
-        delete ST[sn.lineId];
+    if(r && (r.pm !== undefined || sn.prevPm !== undefined || !sn.prevStExisted)){
+      let stChanged = false;
+      if(sn.prevPm === undefined){
+        if(r.pm && typeof r.pm === 'object' && !Array.isArray(r.pm)){
+          if(Object.prototype.hasOwnProperty.call(r.pm, sn.ply)){ delete r.pm[sn.ply]; stChanged = true; }
+        } else if(r.pm !== undefined){
+          delete r.pm; stChanged = true;
+        }
+      } else {
+        r.pm = (r.pm && typeof r.pm === 'object' && !Array.isArray(r.pm)) ? r.pm : {};
+        r.pm[sn.ply] = sn.prevPm;
+        stChanged = true;
       }
-      save();
+      if(r.pm && typeof r.pm === 'object' && !Array.isArray(r.pm) && !Object.keys(r.pm).length){
+        delete r.pm; stChanged = true;
+      }
+      if(!sn.prevStExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && !r.pm){
+        delete ST[sn.lineId]; stChanged = true;
+      }
+      if(stChanged) save();
     }
   }
   if(sn.pk){

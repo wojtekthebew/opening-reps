@@ -21,8 +21,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -64,6 +67,15 @@ public class MainActivity extends Activity {
         + "window.AndroidBridge.fallbackFileUrlMigration();"
         + "}"
         + "</script>";
+
+    static final String DOWNLOAD_FALLBACK_SHIM_JS =
+        "if(window.AndroidBridge && typeof window.AndroidBridge.saveFile==='function'"
+        + " && (typeof window.downloadFile!=='function' || typeof window.AndroidBridge.saveFileWithCallback!=='function')){"
+        + "window.downloadFile=async function(fn,c,m){"
+        + "window.AndroidBridge.saveFile(String(fn||'export.txt'),String(c||''),String(m||'text/plain'));"
+        + "return true;"
+        + "};"
+        + "}";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -116,7 +128,7 @@ public class MainActivity extends Activity {
         webView.setHapticFeedbackEnabled(true);
         setContentView(webView);
 
-        boolean needsOriginMigration = !migrationFlagFile().exists() && cachedAtomicSnapshot.isEmpty();
+        boolean needsOriginMigration = readFileUtf8(migrationFlagFile()).isEmpty() && cachedAtomicSnapshot.isEmpty();
         originMigrationInProgress = needsOriginMigration;
 
         WebSettings ws = webView.getSettings();
@@ -178,12 +190,7 @@ public class MainActivity extends Activity {
                     clearHistoryOnAppLoad = false;
                     view.clearHistory();
                 }
-                String shim = "if(window.AndroidBridge){"
-                    + "window.downloadFile=async function(fn,c,m){"
-                    + "window.AndroidBridge.saveFile(String(fn||'export.txt'),String(c||''),String(m||'text/plain'));"
-                    + "};"
-                    + "}";
-                view.evaluateJavascript(shim, null);
+                view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null);
             }
         });
 
@@ -292,47 +299,336 @@ public class MainActivity extends Activity {
         return new File(getFilesDir(), "origin_migrated_v29.flag");
     }
 
-    private String readFileUtf8(File f) {
-        synchronized (diskLock) {
-            if (!f.exists()) return "";
-            try (FileInputStream fis = new FileInputStream(f);
-                 ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.max(64L, f.length()))) {
+    interface AtomicFileOps {
+        boolean rename(File src, File dst);
+        void copyAndSync(File src, File dst) throws IOException;
+    }
+
+    static final AtomicFileOps DEFAULT_FILE_OPS = new AtomicFileOps() {
+        @Override
+        public boolean rename(File src, File dst) {
+            return src.renameTo(dst);
+        }
+
+        @Override
+        public void copyAndSync(File src, File dst) throws IOException {
+            try (FileInputStream fis = new FileInputStream(src);
+                 FileOutputStream out = new FileOutputStream(dst)) {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = fis.read(buf)) > 0) {
-                    bos.write(buf, 0, n);
+                    out.write(buf, 0, n);
                 }
-                return new String(bos.toByteArray(), StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                return "";
+                out.flush();
+                out.getFD().sync();
             }
+        }
+    };
+
+    static File backupFileFor(File target) {
+        return new File(target.getParentFile(), target.getName() + ".bak");
+    }
+
+    static boolean isValidJsonObject(String raw) {
+        if (raw == null) return false;
+        JsonObjectValidator parser = new JsonObjectValidator(raw);
+        return parser.parseRootObject();
+    }
+
+    static boolean isUsableFileContent(File f, String content) {
+        if (f == null || content == null || content.trim().isEmpty()) {
+            return false;
+        }
+        if (f.getName().endsWith(".json")) {
+            return isValidJsonObject(content);
+        }
+        return true;
+    }
+
+    private static final class JsonObjectValidator {
+        private static final int MAX_DEPTH = 64;
+        private final String s;
+        private final int len;
+        private int pos;
+
+        JsonObjectValidator(String s) {
+            this.s = s;
+            this.len = s.length();
+            this.pos = 0;
+        }
+
+        boolean parseRootObject() {
+            skipWs();
+            if (pos >= len || s.charAt(pos) != '{') return false;
+            if (!parseObject(0)) return false;
+            skipWs();
+            return pos == len;
+        }
+
+        private void skipWs() {
+            while (pos < len) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    pos++;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        private boolean parseValue(int depth) {
+            if (depth > MAX_DEPTH) return false;
+            skipWs();
+            if (pos >= len) return false;
+            char c = s.charAt(pos);
+            if (c == '{') return parseObject(depth);
+            if (c == '[') return parseArray(depth);
+            if (c == '"') return parseString();
+            if (c == 't') return matchLiteral("true");
+            if (c == 'f') return matchLiteral("false");
+            if (c == 'n') return matchLiteral("null");
+            if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
+            return false;
+        }
+
+        private boolean parseObject(int depth) {
+            if (depth >= MAX_DEPTH) return false;
+            pos++; // '{'
+            skipWs();
+            if (pos < len && s.charAt(pos) == '}') {
+                pos++;
+                return true;
+            }
+            while (pos < len) {
+                skipWs();
+                if (pos >= len || s.charAt(pos) != '"' || !parseString()) return false;
+                skipWs();
+                if (pos >= len || s.charAt(pos) != ':') return false;
+                pos++;
+                if (!parseValue(depth + 1)) return false;
+                skipWs();
+                if (pos >= len) return false;
+                char next = s.charAt(pos);
+                if (next == '}') {
+                    pos++;
+                    return true;
+                }
+                if (next != ',') return false;
+                pos++;
+            }
+            return false;
+        }
+
+        private boolean parseArray(int depth) {
+            if (depth >= MAX_DEPTH) return false;
+            pos++; // '['
+            skipWs();
+            if (pos < len && s.charAt(pos) == ']') {
+                pos++;
+                return true;
+            }
+            while (pos < len) {
+                if (!parseValue(depth + 1)) return false;
+                skipWs();
+                if (pos >= len) return false;
+                char next = s.charAt(pos);
+                if (next == ']') {
+                    pos++;
+                    return true;
+                }
+                if (next != ',') return false;
+                pos++;
+            }
+            return false;
+        }
+
+        private boolean parseString() {
+            if (pos >= len || s.charAt(pos) != '"') return false;
+            pos++;
+            while (pos < len) {
+                char c = s.charAt(pos++);
+                if (c == '"') return true;
+                if (c < 0x20) return false;
+                if (c == '\\') {
+                    if (pos >= len) return false;
+                    char esc = s.charAt(pos++);
+                    if (esc == '"' || esc == '\\' || esc == '/' || esc == 'b'
+                            || esc == 'f' || esc == 'n' || esc == 'r' || esc == 't') {
+                        continue;
+                    }
+                    if (esc == 'u') {
+                        if (pos + 4 > len) return false;
+                        for (int i = 0; i < 4; i++) {
+                            char h = s.charAt(pos++);
+                            boolean hex = (h >= '0' && h <= '9')
+                                    || (h >= 'a' && h <= 'f')
+                                    || (h >= 'A' && h <= 'F');
+                            if (!hex) return false;
+                        }
+                        continue;
+                    }
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private boolean parseNumber() {
+            if (pos < len && s.charAt(pos) == '-') pos++;
+            if (pos >= len) return false;
+            char first = s.charAt(pos);
+            if (first == '0') {
+                pos++;
+            } else if (first >= '1' && first <= '9') {
+                pos++;
+                while (pos < len && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+            } else {
+                return false;
+            }
+            if (pos < len && s.charAt(pos) == '.') {
+                pos++;
+                if (pos >= len || s.charAt(pos) < '0' || s.charAt(pos) > '9') return false;
+                while (pos < len && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+            }
+            if (pos < len && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
+                pos++;
+                if (pos < len && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
+                if (pos >= len || s.charAt(pos) < '0' || s.charAt(pos) > '9') return false;
+                while (pos < len && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+            }
+            return true;
+        }
+
+        private boolean matchLiteral(String lit) {
+            if (pos + lit.length() > len) return false;
+            for (int i = 0; i < lit.length(); i++) {
+                if (s.charAt(pos + i) != lit.charAt(i)) return false;
+            }
+            pos += lit.length();
+            return true;
         }
     }
 
-    private void writeFileAtomically(File target, String payload) {
+    private static String readSingleFileUtf8(File f) {
+        if (f == null || !f.exists() || !f.isFile()) return "";
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream(
+                 (int) Math.max(64L, Math.min(f.length(), 16L * 1024 * 1024)))) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bos.toByteArray()))
+                .toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    static String readFileUtf8Locked(File f) {
+        if (f == null) return "";
+        String primary = readSingleFileUtf8(f);
+        if (isUsableFileContent(f, primary)) {
+            return primary;
+        }
+        File bak = backupFileFor(f);
+        String backup = readSingleFileUtf8(bak);
+        if (isUsableFileContent(f, backup)) {
+            return backup;
+        }
+        return "";
+    }
+
+    private String readFileUtf8(File f) {
         synchronized (diskLock) {
-            File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(payload.getBytes(StandardCharsets.UTF_8));
-                fos.flush();
-                fos.getFD().sync();
-                if (!tmp.renameTo(target)) {
-                    try (FileInputStream fis = new FileInputStream(tmp);
-                         FileOutputStream out = new FileOutputStream(target)) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = fis.read(buf)) > 0) {
-                            out.write(buf, 0, n);
-                        }
-                        out.flush();
-                        out.getFD().sync();
-                    }
-                    tmp.delete();
+            return readFileUtf8Locked(f);
+        }
+    }
+
+    static boolean writeFileAtomicallyLocked(File target, String payload, AtomicFileOps ops) {
+        if (target == null || payload == null || ops == null || !isUsableFileContent(target, payload)) return false;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            return false;
+        }
+        File tmp = new File(parent, target.getName() + ".tmp");
+        File bak = backupFileFor(target);
+        File bakTmp = new File(parent, target.getName() + ".bak.tmp");
+        boolean targetExistedBefore = target.exists();
+
+        // 1. Write + flush + fsync + CLOSE tmp before rename
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(payload.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
+            fos.getFD().sync();
+        } catch (Exception e) {
+            tmp.delete();
+            return false;
+        }
+
+        // 2. Try atomic promotion
+        if (ops.rename(tmp, target)) {
+            if (bak.exists()) bak.delete();
+            return true;
+        }
+
+        // 3. Fallback: preserve synced <target>.bak BEFORE truncating target
+        // Never clobber an existing good .bak with an already-corrupt target.
+        if (target.exists() && isUsableFileContent(target, readSingleFileUtf8(target))) {
+            try {
+                ops.copyAndSync(target, bakTmp);
+                if (!ops.rename(bakTmp, bak)) {
+                    ops.copyAndSync(target, bak);
+                    bakTmp.delete();
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                bakTmp.delete();
                 tmp.delete();
+                return false;
+            }
+            if (!bak.exists() || !isUsableFileContent(target, readSingleFileUtf8(bak))) {
+                bakTmp.delete();
+                tmp.delete();
+                return false;
             }
         }
+
+        // 4. Copy tmp -> target with flush + fsync and verify readability before dropping .bak
+        try {
+            ops.copyAndSync(tmp, target);
+            if (!isUsableFileContent(target, readSingleFileUtf8(target))) {
+                throw new IOException("Unusable fallback target");
+            }
+        } catch (Exception e) {
+            // Leave synced .bak intact for readFileUtf8 recovery; clean up newly created 0-byte/broken target
+            tmp.delete();
+            if (!targetExistedBefore && !bak.exists()) {
+                target.delete();
+            }
+            return false;
+        }
+
+        // 5. Clean up tmp and .bak ONLY after target is verified usable, synced and closed
+        tmp.delete();
+        if (bak.exists()) bak.delete();
+        return true;
+    }
+
+    private boolean writeFileAtomically(File target, String payload) {
+        synchronized (diskLock) {
+            return writeFileAtomicallyLocked(target, payload, DEFAULT_FILE_OPS);
+        }
+    }
+
+    static boolean persistOriginMigrationFiles(File dumpFile, File flagFile, String dumpJson, AtomicFileOps ops) {
+        if (!writeFileAtomicallyLocked(dumpFile, dumpJson, ops)) {
+            return false;
+        }
+        return writeFileAtomicallyLocked(flagFile, "1", ops);
     }
 
     public class AndroidBridge {
@@ -350,13 +646,30 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void completeOriginMigration(final String dumpJson) {
-            final String safe = (dumpJson != null) ? dumpJson : "{}";
-            cachedLegacyDump = safe;
+            final String safe = (dumpJson != null && !dumpJson.trim().isEmpty()) ? dumpJson : "{}";
             ioPool.execute(new Runnable() {
                 @Override
                 public void run() {
-                    writeFileAtomically(legacyDumpFile(), safe);
-                    writeFileAtomically(migrationFlagFile(), "1");
+                    final boolean ok;
+                    synchronized (diskLock) {
+                        ok = persistOriginMigrationFiles(legacyDumpFile(), migrationFlagFile(), safe, DEFAULT_FILE_OPS);
+                    }
+                    if (!ok) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing()) {
+                                    Toast.makeText(
+                                        MainActivity.this,
+                                        "Migration save failed - free storage and reopen",
+                                        Toast.LENGTH_SHORT
+                                    ).show();
+                                }
+                            }
+                        });
+                        return;
+                    }
+                    cachedLegacyDump = safe;
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -384,7 +697,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void writeAtomicSnapshot(final String jsonPayload) {
             if (originMigrationInProgress || fallbackFileMigrationActive) return;
-            if (jsonPayload == null || jsonPayload.isEmpty()) return;
+            if (jsonPayload == null || jsonPayload.isEmpty() || !isValidJsonObject(jsonPayload)) return;
             cachedAtomicSnapshot = jsonPayload;
             ioPool.execute(new Runnable() {
                 @Override
