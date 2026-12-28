@@ -85,7 +85,7 @@ Loaded in order by `index.html` (no bundler, no `app.js`):
 ## 6. Pending Backlog (Work On When Asked)
 - **Scotch (`sc`) status:** Unified 211-branch Lichess repertoire baked directly into `assets/www/repertoire.js` (`209` Core + `2` Traps, `0` conflicts, `0` Black-ending stubs, `11...Kf8` unified on `12.Be3`).
 - **Feature 3 & Lichess `GAME_SCAN` status:** Shipped — color-balanced `gid`-partitioned `newPool` with 2:1 `★` Focus and blended Unseen Book Hit / trunk-first / short tie-break, plus compact 150-game `GAME_CACHE`, 4-way taxonomy, Transposition Recovery, Blitz/Rapid Clock Hesitation, Mix Blind Spots, and soft SRS coupling.
-- **Dragon (`dr`) overhaul (next up):** Awaiting user's newly researched Dragon lines/PGN to bake into `assets/www/repertoire.js` (including `9.Bc4` Topalov `11...Nxd4 12.Bxd4 b5!`).
+- **Dragon (`dr`) status:** Unified 43-branch Open Sicilian Dragon Lichess repertoire baked directly into `assets/www/repertoire.js` (`87` total `dr` lines: `43` Unified Open + `18` compatible Open sidelines + `26` Anti-Sicilians; `85` Core + `2` Traps, `0` conflicts, `0` White-ending stubs, `11...Nxd4 12.Bxd4 b5!` main line, `dr_yug_9ooo` ID preserved, `LEGACY_DR_DIVERGED_KEYS` one-time `POS_M` cleanup via `_m33DrReconciled`).
 - **Test & release tooling polish:**
   - Anonymized backup migration fixtures (`v24`/`v29`/`v32`) in `tests/`.
   - Optional single version-bump helper script so releases don't edit 8 files by hand.

@@ -786,6 +786,19 @@ const LEGACY_SC_DIVERGED_KEYS = [
   'r2q1rk1/p1p2ppp/1nQb4/1N2p3/8/4B3/PPP2PPP/2KR3R w -',
   '1r1qr1k1/p1p2ppp/2p2n2/8/4p1b1/P1BB4/1PP2PPP/R1Q1R1K1 w -'
 ];
+const LEGACY_DR_DIVERGED_KEYS = [
+  '2rq1rk1/pp1bppbp/2np1np1/8/3NP3/1BN1BP2/PPPQ2PP/2KR3R b -',
+  'r2q1rk1/pp1bppbp/2np1np1/8/2BNP2P/2N1BP2/PPPQ2P1/R3K2R b KQ',
+  'r1bq1rk1/p3pp1p/2p2npQ/3p4/4P3/2N2P2/PPP3PP/2KR1B1R b -',
+  'r1bq1rk1/pp2ppbp/2n2np1/3p4/3NP3/2N1BP2/PPPQ2PP/1K1R1B1R b -',
+  'r1bq1rk1/p4pbp/2p2np1/3Pp3/8/2N1BP2/PPP3PP/2KRQB1R b -',
+  'r2q1rk1/pp2ppbp/2npbnp1/8/4PP2/1NN1B3/PPP1B1PP/R2Q1RK1 b -',
+  'r1bq1rk1/p3bp1p/2p2np1/3p4/5P1P/2N1B3/PPPQB1P1/2KR3R b -',
+  'rnbqkb1r/pp2pp1p/3p1np1/8/3NP3/2N3P1/PPP2P1P/R1BQKB1R b KQkq',
+  'r1bq1rk1/pp2ppbp/2np1np1/8/4P3/2N3P1/PPP1NPBP/R1BQ1RK1 b -',
+  'rnbqk2r/pp2ppbp/3p1np1/6B1/3NP3/2N5/PPPQ1PPP/R3KB1R b KQkq',
+  'rnbqkbnr/pp2pppp/3p4/8/3QP3/5N2/PPP2PPP/RNB1KB1R b KQkq'
+];
 function isAutoPos(pk, now, expMove){
   const e = pk && POS_M[pk];
   if(!e || typeof e !== 'object' || (e.ok || 0) < 3) return false;
@@ -811,7 +824,7 @@ function seedPosM(){
     }
   });
   Object.keys(POS_M).forEach(pk=>{
-    if(pk === '_m33ScReconciled') return;
+    if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled') return;
     const e = POS_M[pk];
     if(!e || typeof e !== 'object') return;
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
@@ -831,11 +844,26 @@ function seedPosM(){
     POS_M._m33ScReconciled = 1;
     ch = true;
   }
+  if(!POS_M._m33DrReconciled){
+    const hasLegacyDr = Object.keys(ST || {}).some(id => id.startsWith('dr_'));
+    if(hasLegacyDr){
+      LEGACY_DR_DIVERGED_KEYS.forEach(pk=>{
+        const e = POS_M[pk];
+        if(e && typeof e === 'object' && !e.mv){
+          delete POS_M[pk];
+          ch = true;
+        }
+      });
+    }
+    POS_M._m33DrReconciled = 1;
+    ch = true;
+  }
   if(ch) savePosM();
 }
 function mergePosM(inc){
   Object.keys(inc||{}).forEach(pk=>{
     if(pk === '_m33ScReconciled'){ POS_M._m33ScReconciled = 1; return; }
+    if(pk === '_m33DrReconciled'){ POS_M._m33DrReconciled = 1; return; }
     const a=inc[pk]; if(!a || typeof a!=='object') return;
     const c=POS_M[pk];
     if(!c || typeof c !== 'object'){

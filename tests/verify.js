@@ -1996,6 +1996,95 @@ test('Soft SRS coupling: reviewPriority boosts, Smart auto-skip suppression, zer
   assert.strictEqual(res.gmOutHasEscaped, true);
 });
 
+test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-Sicilians): 0 conflicts, valid blueprints & legacy POS_M cleanup', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const dr = DATA.find(g => g.id === 'dr');
+    const drCompiled = ALL.filter(l => l.gid === 'dr');
+    const traps = drCompiled.filter(l => l.t === 'trap' || l.k === 'p').map(l => l.id).sort();
+    const coreCount = drCompiled.filter(l => (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core').length;
+    const altsCount = drCompiled.filter(l => l.t === 'alt').length;
+    const oddPlyCount = drCompiled.filter(l => l.moves.length % 2 !== 0).length;
+    const missingPCount = drCompiled.filter(l => !l.i || !l.p || !l.p.st || !l.p.g || !l.p.b || !l.p.r || !l.p.w || !Array.isArray(l.p.a) || !l.p.a.length).length;
+    const arrowRe = /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+    const badArrows = [];
+    drCompiled.forEach(l => (l.p && l.p.a || []).forEach(a => { if (!arrowRe.test(a)) badArrows.push(l.id + ':' + a); }));
+
+    const yug9ooo = drCompiled.find(l => l.id === 'dr_yug_9ooo');
+    const antiIds = [
+      'dr_alapin','dr_alapin_5cxd4','dr_alapin_5qxd4','dr_alapin_4bc4','dr_alapin_3d3','dr_alapin_3d4','dr_alapin_7exd6','dr_delayed_alapin',
+      'dr_closed','dr_closed_6f4','dr_closed_3nf3','dr_closed_3bb5','dr_grand_prix','dr_gp_5bb5','dr_2f4','dr_wing_2b4','dr_kia',
+      'dr_moscow','dr_moscow_5c4','dr_morra','dr_bowdler','dr_bowdler_3nf3','dr_bowdler_3d3','dr_bowdler_3qe2','dr_3qxd4','dr_3bc4'
+    ];
+    const allAntiKept = antiIds.every(id => drCompiled.some(l => l.id === id));
+    const removedOldIds = [
+      'dr_yug_9bc4','dr_yug_12kb1','dr_yug_12bh6','dr_yug_10h4','dr_yug_10h4_bg5','dr_yug_10h4_bh6',
+      'dr_yug_9bc4_10bb3','dr_yug_9bc4_12g4','dr_yug_8bc4','dr_yug_9ooo_10nxc6','dr_yug_9ooo_10kb1',
+      'dr_yug_9ooo_10qe1','dr_class_be2','dr_class_8nb3','dr_6be3_7be2','dr_levenfish_f4',
+      'dr_fianchetto_g3','dr_fian_9nxc6','dr_6bg5','dr_4qxd4'
+    ];
+    const noneOldPresent = removedOldIds.every(id => !drCompiled.some(l => l.id === id));
+    const mustMatchMoves = [
+      '11.Bb3 Nxd4 12.Bxd4 b5',
+      '12.Qxd4 Ng4',
+      '10.h4 Rc8',
+      '10.f4 Rc8',
+      '14.Be2 Ng4',
+      '6.g3 Nc6',
+      '6.Bg5 Bg7 7.Qd2 Nc6',
+      '4.Qxd4 Nf6'
+    ];
+    const allKeyBranches = mustMatchMoves.every(frag => drCompiled.some(l => l.m.includes(frag)));
+
+    // Test one-time legacy Dragon POS_M cleanup
+    const now = Date.now();
+    const divergedKey = '2rq1rk1/pp1bppbp/2np1np1/8/3NP3/1BN1BP2/PPPQ2PP/2KR3R b -';
+    const keepKeyWithMv = 'r2q1rk1/pp1bppbp/2np1np1/8/2BNP2P/2N1BP2/PPPQ2P1/R3K2R b KQ';
+    ST = { dr_yug_9bc4: { reps: 3, ivl: 5, ease: 2.5, due: now + DAY, lapses: 0, state: 'review' } };
+    POS_M = {
+      [divergedKey]: { ok: 4, last: now - DAY, bad: 0, S: 12 },
+      [keepKeyWithMv]: { ok: 4, last: now - DAY, bad: 0, S: 12, mv: 'c8c8' }
+    };
+    seedPosM();
+    const divergedCleared = !POS_M[divergedKey];
+    const mvPreserved = !!(POS_M[keepKeyWithMv] && POS_M[keepKeyWithMv].mv === 'c8c8');
+    const flagSet = POS_M._m33DrReconciled === 1;
+
+    return {
+      count: dr.lines.length,
+      compiledCount: drCompiled.length,
+      coreCount,
+      traps,
+      altsCount,
+      oddPlyCount,
+      missingPCount,
+      badArrows,
+      yug9oooOk: !!(yug9ooo && yug9ooo.moves.length === 34 && yug9ooo.m.endsWith('17.g5 h5')),
+      allAntiKept,
+      noneOldPresent,
+      allKeyBranches,
+      divergedCleared,
+      mvPreserved,
+      flagSet
+    };
+  })()`);
+  assert.strictEqual(res.count, 87);
+  assert.strictEqual(res.compiledCount, 87);
+  assert.strictEqual(res.coreCount, 85);
+  assert.deepStrictEqual(Array.from(res.traps), ['dr_alapin_3d4', 'dr_trap_ng4']);
+  assert.strictEqual(res.altsCount, 0);
+  assert.strictEqual(res.oddPlyCount, 0);
+  assert.strictEqual(res.missingPCount, 0);
+  assert.strictEqual(res.badArrows.length, 0, 'bad arrows: ' + res.badArrows.join(','));
+  assert.strictEqual(res.yug9oooOk, true, 'dr_yug_9ooo must be 34p ending 17.g5 h5');
+  assert.strictEqual(res.allAntiKept, true, 'all 26 Anti-Sicilian IDs must be preserved');
+  assert.strictEqual(res.noneOldPresent, true, 'all 20 replaced/diverged dr IDs must be removed');
+  assert.strictEqual(res.allKeyBranches, true, 'all key Unified Dragon branches must be present');
+  assert.strictEqual(res.divergedCleared, true, 'seedPosM must clear keyless diverged Dragon POS_M entry');
+  assert.strictEqual(res.mvPreserved, true, 'seedPosM must preserve POS_M entry with .mv');
+  assert.strictEqual(res.flagSet, true, 'seedPosM must set _m33DrReconciled = 1');
+});
+
 console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 
 
