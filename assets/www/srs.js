@@ -687,6 +687,10 @@ function overrideLastGrade(mode, opts){
     }
     r.lastRev = now; r.modTs = now;
     r.s = Math.max(1, (b.s||0) + 1);
+    if(b.state === 'review' && r.s >= 3 && (r.lapses || 0) > 0){
+      r.lapses--;
+      if(r.lapses < cfg.leechAt) r.leech = 0;
+    }
     delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.extPending; delete r.extFromPly;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
@@ -698,6 +702,7 @@ function overrideLastGrade(mode, opts){
     lf.res = { ...r, before: b, grade: 'easy', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
     if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
       Object.assign(REVLOG[lf.revlogIdx], { q:'easy', ovr:'easy', S:r.S, D:r.D, ivl:r.ivl });
+      delete REVLOG[lf.revlogIdx].flag;
       saveRevlog();
     }
     showToast('Adjusted: ' + lf.line.n + ' → ' + fmtInterval(r.ivl));
@@ -744,6 +749,7 @@ function overrideLastGrade(mode, opts){
     showToast('Adjusted: ' + lf.line.n + ' → ' + waitMin + 'm check');
   }
   refreshDailySnap();
+  if(typeof refreshLiveScanResolution === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN) refreshLiveScanResolution(GAME_SCAN);
   save(); buildTabs(); buildSel(); render();
 }
 function fmtStateLabel(state, ivl){
@@ -1290,4 +1296,193 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
     primaryPly:primary.ply, lineTag, maxFail
   };
 }
+
+function ensureTodayTracker(now){
+  const t = now || Date.now();
+  const dk = localDayKey(new Date(t));
+  if(S.todayDay !== dk){
+    S.todayDay = dk;
+    if(S.todayBeforeS && typeof S.todayBeforeS.clear === 'function') S.todayBeforeS.clear();
+    else S.todayBeforeS = new Map();
+    if(S.todayNewAutoPks && typeof S.todayNewAutoPks.clear === 'function') S.todayNewAutoPks.clear();
+    else S.todayNewAutoPks = new Set();
+  }
+  return dk;
+}
+
+function pickBreakthroughCue(lf){
+  if(!lf || lf.mode !== 'drill' || !lf.res || !lf.before) return null;
+  const r = lf.res, b = lf.before;
+  const effQ = lf.overridden ? (lf.overridden === 'easy' ? 'good' : 'again') : lf.q;
+  const isCleanEff = effQ === 'good';
+  const isShaky = lf.overridden === 'shaky';
+
+  // Priority 1: Live lapse proven (unresolved GAME_SCAN lapse > hesitation now resolved)
+  if(!isShaky && effQ !== 'again' && Array.isArray(lf.runPreLive) && lf.runPreLive.length && typeof GAME_SCAN !== 'undefined' && GAME_SCAN){
+    for(const item of lf.runPreLive){
+      if(item && item.kind === 'lapse'){
+        const e = GAME_SCAN.lapses && GAME_SCAN.lapses.get(item.key);
+        if(e && e.resolved) return { tier: 1, kind: 'live', text: item.san ? ('Live lapse proven · ' + item.san) : 'Live lapse proven' };
+      }
+    }
+    for(const item of lf.runPreLive){
+      if(item && item.kind === 'hes'){
+        const h = GAME_SCAN.hesitations && GAME_SCAN.hesitations.get(item.key);
+        if(h && h.resolved) return { tier: 1, kind: 'live', text: item.san ? ('Live pause proven · ' + item.san) : 'Live pause proven' };
+      }
+    }
+  }
+
+  // Priority 2: Leech cleared 3 clean (POS_ERR 3/3 fixed on this run OR line-level leech cleared)
+  if(!isShaky){
+    const fixedHi = (lf.highlights || []).find(h => h && h.type === 'fixed');
+    if(fixedHi){
+      const mv = fixedHi.mv || '';
+      return { tier: 2, kind: 'leech', text: mv ? ('Weak spot cleared 3/3 · ' + mv) : 'Weak spot cleared 3/3' };
+    }
+    if(b.leech === 1 && !r.leech && isCleanEff){
+      return { tier: 2, kind: 'leech', text: 'Leech cleared · 3 clean' };
+    }
+  }
+
+  // Priority 3: Entered Firm 7d+ / Deep 30d+ / 60d+
+  if(isCleanEff && r.state === 'review' && !r.warmup && !r.retryCleared && !r.sameDayRepeat && !r.partialConfirm){
+    const prevS = (b.state === 'review')
+      ? (b.S || b.ivl || 0)
+      : (b.state === 'relearning' ? Math.max(b.S || 0, b.postRelearnS || 0, b.prevIvl || 0) : 0);
+    const curS = r.S || r.ivl || 0;
+    if(curS >= 60 && prevS < 60) return { tier: 3, kind: 'deep', text: 'Entered Deep 60d+' };
+    if(curS >= 30 && prevS < 30) return { tier: 3, kind: 'deep', text: 'Entered Deep 30d+' };
+    if(curS >= 7 && prevS < 7) return { tier: 3, kind: 'firm', text: 'Entered Firm 7d+' };
+  }
+
+  // Priority 4: Whole line automatic
+  if(!isShaky && effQ !== 'again' && lf.newlyAllAuto){
+    return { tier: 4, kind: 'auto', text: 'Whole line automatic' };
+  }
+
+  // Priority 5: Fastest clean pass over >=2 prior clean REVLOG runs
+  if(isCleanEff && !lf.usedHint && lf.q !== 'again' && lf.q !== 'partial' &&
+     !r.warmup && !r.retryCleared && !r.sameDayRepeat &&
+     lf.cleanCnt === lf.totalUser && (lf.priorCleanCnt || 0) >= 2 &&
+     (lf.priorCleanBestSec || 0) > 0 && (lf.elapsedSec || 0) > 0 &&
+     lf.elapsedSec < lf.priorCleanBestSec){
+    return { tier: 5, kind: 'speed', text: 'Fastest clean pass · ' + lf.elapsedSec + 's (prev ' + lf.priorCleanBestSec + 's)' };
+  }
+
+  return null;
+}
+
+function computeDailyReceipt(nowOpt, dpOpt){
+  const now = nowOpt || Date.now();
+  const dayStart = studyDayStart(now);
+  const dayEnd = nextStudyDayStart(now);
+  const dk = localDayKey(new Date(now));
+  const p = dpOpt || (typeof dailyProgress === 'function' ? dailyProgress(now) : { done: 0, target: 0, left: 0 });
+  const allRl = Array.isArray(REVLOG) ? REVLOG : [];
+  const todayRl = allRl.filter(e => e && e.ts >= dayStart && e.ts < dayEnd && !e.abandoned);
+  const linesDone = Math.max(0, p.done || 0);
+  const drilled = new Set(todayRl.map(e => e.id)).size;
+
+  const firstTodayById = new Map();
+  const promoIds = new Set();
+  for(const e of todayRl){
+    if(!e.id) continue;
+    if(!firstTodayById.has(e.id)) firstTodayById.set(e.id, e);
+    if((!e.flag || e.ovr === 'easy') && e.ovr !== 'shaky' && e.q !== 'again' && e.q !== 'shaky'){
+      promoIds.add(e.id);
+    }
+  }
+
+  let firmPromos = 0, deepPromos = 0;
+  promoIds.forEach(id => {
+    const r = ST && ST[id];
+    if(!r || isLearning(r) || r.state !== 'review') return;
+    const curS = r.S || r.ivl || 0;
+    let prevS = null;
+    if(S.todayDay === dk && S.todayBeforeS && S.todayBeforeS.has(id)){
+      prevS = S.todayBeforeS.get(id);
+    } else {
+      for(let i = allRl.length - 1; i >= 0; i--){
+        const pe = allRl[i];
+        if(pe && pe.id === id && pe.ts < dayStart){
+          prevS = pe.S || pe.ivl || 0;
+          break;
+        }
+      }
+      const first = firstTodayById.get(id);
+      if(first && first.st === 'relearning'){
+        prevS = Math.max(prevS || 0, r.prevIvl || 0);
+      } else if(prevS === null && first && (first.st === 'new' || first.st === 'learning')){
+        prevS = 0;
+      }
+    }
+    if(prevS !== null){
+      if(curS >= 30 && prevS < 30) deepPromos++;
+      else if(curS >= 7 && curS < 30 && prevS < 7) firmPromos++;
+    }
+  });
+
+  const activeMoves = new Map();
+  if(typeof ALL !== 'undefined' && Array.isArray(ALL)){
+    for(const l of ALL){
+      if(!l || !l.keys || !l.moves) continue;
+      if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
+      if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
+      const want = l.side === 'w' ? 0 : 1;
+      for(let ply = want; ply < l.moves.length; ply += 2){
+        const pk = l.keys[ply], mv = l.moves[ply];
+        if(!pk || !mv) continue;
+        const mk = moveKeyOf(mv);
+        let mMap = activeMoves.get(pk);
+        if(!mMap){ mMap = new Map(); activeMoves.set(pk, mMap); }
+        if(!mMap.has(mk)) mMap.set(mk, mv);
+      }
+    }
+  }
+  const isActiveAutoPos = pk => {
+    const mMap = activeMoves.get(pk);
+    if(!mMap || !mMap.size) return false;
+    for(const m of mMap.values()){
+      if(isAutoPos(pk, now, m)) return true;
+    }
+    return false;
+  };
+
+  const autoSet = new Set();
+  if(typeof POS_M !== 'undefined' && POS_M){
+    Object.keys(POS_M).forEach(pk => {
+      if(pk.startsWith('_')) return;
+      const e = POS_M[pk];
+      if(e && typeof e === 'object' && (e.last || 0) >= dayStart && (e.last || 0) < dayEnd && (e.ok || 0) === 3 && isActiveAutoPos(pk)){
+        autoSet.add(pk);
+      }
+    });
+  }
+  if(S.todayDay === dk && S.todayNewAutoPks && typeof S.todayNewAutoPks.forEach === 'function'){
+    S.todayNewAutoPks.forEach(pk => {
+      if(pk && isActiveAutoPos(pk)) autoSet.add(pk);
+    });
+  }
+  const newAutoCnt = autoSet.size;
+
+  const timed = todayRl.filter(e => (e.sec || 0) > 0);
+  const avgSec = timed.length ? Math.round(timed.reduce((s, e) => s + e.sec, 0) / timed.length) : 0;
+
+  const doneCnt = linesDone > 0 ? linesDone : drilled;
+  let text = '✓ Today\'s lines done!';
+  if(doneCnt > 0 || firmPromos > 0 || deepPromos > 0 || newAutoCnt > 0 || avgSec > 0){
+    const parts = [];
+    if(doneCnt > 0) parts.push(doneCnt + ' done');
+    if(firmPromos > 0 && deepPromos > 0) parts.push(firmPromos + ' Firm, ' + deepPromos + ' Deep');
+    else if(deepPromos > 0) parts.push(deepPromos + ' Deep');
+    else if(firmPromos > 0) parts.push(firmPromos + ' Firm');
+    if(newAutoCnt > 0) parts.push('+' + newAutoCnt + ' auto');
+    if(avgSec > 0) parts.push(avgSec + 's avg');
+    if(parts.length) text = '✓ ' + parts.join(' · ');
+  }
+
+  return { linesDone: doneCnt, firmPromos, deepPromos, newAutoCnt, avgSec, text };
+}
+
 

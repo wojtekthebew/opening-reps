@@ -227,7 +227,7 @@ function render(){
     if($('bookBar')) $('bookBar').style.display='none';
     if($('idea')) $('idea').style.display='none';
     if($('stats')) $('stats').innerHTML='<span>Due: <b>0</b> · Mastered (≥3d): <b>0/0</b></span><button id="reset">reset SRS</button>';
-    if($('reset')) $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+    if($('reset')) $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
     renderDailyBar();
     return;
   }
@@ -397,12 +397,12 @@ function render(){
         if(isNew(b.line)){
           S.intro=true; S.extIntro=false;
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
-          S.moveTimes=[]; S.plyTimeRecorded=new Set();
+          S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
         } else {
           S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
           S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
-          if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.plyTimeRecorded = new Set(); }
+          if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.plyTimeRecorded = new Set(); S.lineHighlights = []; S.lineNewAuto = 0; S.runNewAutoPks = new Set(); }
           else {
             const nf = {}, nh = {};
             Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < b.nextPly-1) nf[k] = S.plyFailCnt[k]; });
@@ -410,9 +410,11 @@ function render(){
             S.plyFailCnt = nf; S.plyHintLevel = nh;
             S.moveTimes = (S.moveTimes||[]).filter(t=>t.ply < b.nextPly-1);
             S.plyTimeRecorded = new Set([...(S.plyTimeRecorded||[])].filter(p=>p < b.nextPly-1));
+            S.lineHighlights = (S.lineHighlights||[]).filter(h=>h && typeof h.ply === 'number' && h.ply < b.nextPly-1);
           }
           S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
+        if(typeof captureRunPreSnapshots === 'function') captureRunPreSnapshots(S.line, Date.now(), b.transposed ? (b.nextPly - 1) : Math.min(S.autoTo || 0, b.nextPly - 1), { preserveSharedPreAuto: !b.transposed, sharedBeforePly: b.nextPly - 1 });
         S.runUndo={ lineId:b.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[b.line.id] };
         buildSel();
         setMsg('✅ '+b.line.sans[S.ply]+' (switched → "'+b.line.n+'")','ok');
@@ -575,7 +577,7 @@ function render(){
   const retryTxt = S.retryQ.length ? ` · <span class="rbadge">Retry: ${S.retryQ.length}</span>` : '';
   const newTxt = newCnt ? ` · New: <b>${newCnt}</b>` : '';
   $('stats').innerHTML='<span>Due: <b>'+dueRevCnt+'</b>'+newTxt+' · Mastered (≥3d): <b>'+mastered+'/'+baseLines.length+'</b>'+retryTxt+'</span><button id="reset">reset SRS</button>';
-  $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+  $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
 }
 
 function buildTabs(){
@@ -796,12 +798,13 @@ function renderDailyBar(){
     return;
   }
   bar.style.display='block';
-  const dk = localDayKey(), p = dailyProgress();
+  const nowBar = Date.now();
+  const dk = localDayKey(new Date(nowBar)), p = dailyProgress(nowBar);
   const tSec = todaySec(), bSec = budgetSec();
   const timeDone = tSec >= bSec;
   const pct = (p.target && !timeDone) ? Math.min(100, Math.round(100 * p.done / p.target)) : 100;
   const estMin = Math.max(1, Math.ceil((p.estSec || (p.left * effLineSec())) / 60));
-  const dayStart = studyDayStart(Date.now());
+  const dayStart = studyDayStart(nowBar);
   const drilled = new Set((REVLOG || []).filter(e => e && e.ts >= dayStart && !e.abandoned).map(e => e.id)).size;
   const countTxt = drilled > p.done
     ? `${p.done}/${p.target} locked in · ${drilled} drilled`
@@ -821,8 +824,12 @@ function renderDailyBar(){
     html += `<div class="db-note">${txt} wait${p.rolled>1?'':'s'} for later so today stays focused.</div>`;
   }
   if(DAILY_STAT.bypassDay !== dk){
-    if(p.left === 0) html += `<div class="db-done"><span>✓ Today's lines done!</span><button id="dbKeepBtn">Keep Practicing</button></div>`;
-    else if(timeDone) html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span><button id="dbKeepBtn">Keep Going</button></div>`;
+    if(p.left === 0){
+      const rcpt = (typeof computeDailyReceipt === 'function')
+        ? computeDailyReceipt(nowBar, p)
+        : { text: '✓ Today\'s lines done!' };
+      html += `<div class="db-done"><span class="db-rcpt">${escHtml(rcpt.text)}</span><button id="dbKeepBtn">Keep Practicing</button></div>`;
+    } else if(timeDone) html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span><button id="dbKeepBtn">Keep Going</button></div>`;
   }
   bar.innerHTML = html;
   const kb = $('dbKeepBtn');
@@ -1492,7 +1499,7 @@ function switchProfile(pid){
   if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
   if($('statsPanel')) $('statsPanel').style.display='none';
   if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
-  S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null; S.startReason=''; S.lastFinish=null; S.sessionStats={done:0,lockedIn:0,goalToasted:false}; sessionSec=0; sessionLastActiveAt=Date.now(); sessionDayKey=localDayKey(); GAME_SCAN=null;
+  S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null; S.startReason=''; S.lastFinish=null; S.sessionStats={done:0,lockedIn:0,goalToasted:false}; S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); sessionSec=0; sessionLastActiveAt=Date.now(); sessionDayKey=localDayKey(); GAME_SCAN=null;
   loadPrefsForProfile();
   loadStorage();
   migrateSt15();
@@ -1603,8 +1610,12 @@ function buildFinishCardHtml(){
     : '';
 
   const his = [];
-  (lf.highlights||[]).forEach(h=>his.push('<span>'+escHtml(h.text)+'</span>'));
-  if(lf.newAuto > 0) his.push('<span>+'+lf.newAuto+' move'+(lf.newAuto>1?'s':'')+' now Automatic</span>');
+  const cue = (typeof pickBreakthroughCue === 'function') ? pickBreakthroughCue(lf) : null;
+  if(cue) his.push('<span class="fc-cue cue-'+escHtml(cue.kind)+'">'+escHtml(cue.text)+'</span>');
+  (lf.highlights||[]).forEach(h=>{
+    if(h && h.type !== 'fixed') his.push('<span>'+escHtml(h.text)+'</span>');
+  });
+  if(!cue && lf.newAuto > 0) his.push('<span>+'+lf.newAuto+' move'+(lf.newAuto>1?'s':'')+' now Automatic</span>');
   if(lf.slowestMove && !lf.slowestMove.afk && lf.slowestMove.sec >= 4){
     his.push('<span class="slow">Slowest: '+escHtml(fmtPlySan(S.line, lf.slowestMove.ply))+' ('+lf.slowestMove.sec.toFixed(1)+'s)</span>');
   }

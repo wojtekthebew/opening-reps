@@ -2771,6 +2771,841 @@ test('Bug fixes #8, #9, #10 (+ Phase A extras): Sandbox hint accounting, openLin
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Bug fix check failed: ' + k));
 });
 
+test('Milestone 1: pickBreakthroughCue (5 tiers, priority, relearning guard, .fc-hi dedup, overrideLastGrade symmetry, XSS)', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+    const line = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 4);
+    const uPlies = getUserTurnPlies(line);
+    const pk0 = line.keys[uPlies[0]];
+    const pk1 = line.keys[uPlies[1]];
+    const k0 = line.side + '|' + pk0;
+    const k1 = line.side + '|' + pk1;
+
+    // 1. Tier 1: Live lapse proven (prefers lapse over hesitation, suppressed on shaky/again)
+    GAME_SCAN = {
+      source: 'raw',
+      lapses: new Map([[k0, { key: k0, pk: pk0, side: line.side, lastTs: now - 60000, lines: [line], resolved: true }]]),
+      hesitations: new Map([[k1, { key: k1, pk: pk1, side: line.side, lastTs: now - 60000, line, resolved: true }]]),
+      lapsePks: new Set(), hesPks: new Set(), lapseByLineId: new Map()
+    };
+    const baseLf = {
+      mode: 'drill', line, q: 'good', elapsedSec: 8, cleanCnt: uPlies.length, totalUser: uPlies.length,
+      before: { state: 'review', S: 5, ivl: 5, D: 5, leech: 1, s: 2, reps: 4, lapses: 4 },
+      res: { state: 'review', S: 65, ivl: 65, D: 4.8, leech: 0, s: 3, reps: 5, lapses: 4, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+      highlights: [{ type: 'fixed', ply: uPlies[0], mv: fmtPlySan(line, uPlies[0]), text: 'cleared' }],
+      newAuto: 2, overridden: null,
+      runPreLive: [
+        { kind: 'hes', key: k1, pk: pk1, ply: uPlies[1], san: fmtPlySan(line, uPlies[1]) },
+        { kind: 'lapse', key: k0, pk: pk0, ply: uPlies[0], san: fmtPlySan(line, uPlies[0]) }
+      ],
+      newlyAllAuto: true, priorCleanCnt: 3, priorCleanBestSec: 12
+    };
+    const cAll5 = pickBreakthroughCue(baseLf);
+    const t1WinsAll = !!cAll5 && cAll5.tier === 1 && cAll5.kind === 'live' && cAll5.text.includes('Live lapse proven');
+
+    // Tier 1 hesitation when lapse not resolved
+    GAME_SCAN.lapses.get(k0).resolved = false;
+    const cHes = pickBreakthroughCue(baseLf);
+    const t1Hes = !!cHes && cHes.tier === 1 && cHes.kind === 'live' && cHes.text.includes('Live pause proven');
+
+    // Tier 1 suppressed on shaky and again
+    const cShaky = pickBreakthroughCue({ ...baseLf, overridden: 'shaky' });
+    const cAgainAll = pickBreakthroughCue({ ...baseLf, q: 'again', highlights: [] });
+    const t1Suppressed = cShaky === null && cAgainAll === null;
+
+    // 2. Strict priority cascade: 2 > 3 > 4 > 5
+    const noLive = { ...baseLf, runPreLive: [] };
+    const c2a = pickBreakthroughCue(noLive);
+    const t2PosErr = !!c2a && c2a.tier === 2 && c2a.kind === 'leech' && c2a.text.includes('3/3');
+
+    const noPosErr = { ...noLive, highlights: [] };
+    const c2b = pickBreakthroughCue(noPosErr);
+    const t2LineLeech = !!c2b && c2b.tier === 2 && c2b.kind === 'leech' && c2b.text.includes('3 clean');
+
+    const noLeech = { ...noPosErr, before: { ...noPosErr.before, leech: 0 } };
+    const c3Deep60 = pickBreakthroughCue(noLeech);
+    const t3Deep60 = !!c3Deep60 && c3Deep60.tier === 3 && c3Deep60.kind === 'deep' && c3Deep60.text.includes('60d+');
+
+    const c3Deep30 = pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 34, ivl: 34 } });
+    const t3Deep30 = !!c3Deep30 && c3Deep30.tier === 3 && c3Deep30.kind === 'deep' && c3Deep30.text.includes('30d+');
+
+    const c3Firm7 = pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 9.5, ivl: 9 } });
+    const t3Firm7 = !!c3Firm7 && c3Firm7.tier === 3 && c3Firm7.kind === 'firm' && c3Firm7.text.includes('7d+');
+
+    // Relearning recovery must NOT spuriously claim Firm/Deep entry
+    const c3RelearnGuard = pickBreakthroughCue({
+      ...noLeech,
+      before: { state: 'relearning', S: 4, postRelearnS: 10, ivl: 10/1440, D: 6, leech: 0 },
+      res: { ...noLeech.res, S: 10, ivl: 10 },
+      newlyAllAuto: false, priorCleanCnt: 0
+    });
+    const t3RelearnBlocked = c3RelearnGuard === null;
+
+    // Warmup / sameDayRepeat / retryCleared / partialConfirm block Tier 3
+    const t3FlagBlocked =
+      pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 12, warmup: true }, newlyAllAuto: false, priorCleanCnt: 0 }) === null &&
+      pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 12, sameDayRepeat: true }, newlyAllAuto: false, priorCleanCnt: 0 }) === null &&
+      pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 12, retryCleared: true }, newlyAllAuto: false, priorCleanCnt: 0 }) === null &&
+      pickBreakthroughCue({ ...noLeech, res: { ...noLeech.res, S: 12, partialConfirm: true }, newlyAllAuto: false, priorCleanCnt: 0 }) === null;
+
+    // Tier 4 > Tier 5
+    const noTier3 = { ...noLeech, before: { ...noLeech.before, S: 10, ivl: 10 }, res: { ...noLeech.res, S: 15, ivl: 15 } };
+    const c4 = pickBreakthroughCue(noTier3);
+    const t4Auto = !!c4 && c4.tier === 4 && c4.kind === 'auto' && c4.text.includes('Whole line automatic');
+
+    // Tier 5 only
+    const noTier4 = { ...noTier3, newlyAllAuto: false };
+    const c5 = pickBreakthroughCue(noTier4);
+    const t5Speed = !!c5 && c5.tier === 5 && c5.kind === 'speed' && c5.text.includes('8s') && c5.text.includes('prev 12s');
+    const t5Needs2 = pickBreakthroughCue({ ...noTier4, priorCleanCnt: 1 }) === null;
+    const t5NeedsFaster = pickBreakthroughCue({ ...noTier4, elapsedSec: 12 }) === null;
+
+    // 3. buildFinishCardHtml(): at most 1 .fc-cue, dedup fixed & newAuto, preserve #fcFixWeakBtn, XSS escaped
+    S.done = true; S.line = line; S.lastFinish = noLive;
+    const htmlWithCue = buildFinishCardHtml();
+    const cueCount1 = (htmlWithCue.match(/class="fc-cue /g) || []).length === 1;
+    const noDupFixed = !htmlWithCue.includes('weak spot cleared (3/3)');
+    const noDupNewAuto = !htmlWithCue.includes('now Automatic');
+
+    // When cue === null and newAuto > 0, +N move(s) now Automatic still renders; #fcFixWeakBtn still renders when stubborn
+    S.lastFinish = {
+      ...noTier4, priorCleanCnt: 0, newAuto: 2,
+      res: { ...noTier4.res, leech: 1, lapses: 4 }
+    };
+    const htmlNoCue = buildFinishCardHtml();
+    const zeroCuePills = (htmlNoCue.match(/class="fc-cue /g) || []).length === 0;
+    const keepsNewAutoWhenNoCue = htmlNoCue.includes('+2 moves now Automatic');
+    const keepsFixWeakBtn = htmlNoCue.includes('id="fcFixWeakBtn"');
+
+    // XSS escaping in .fc-cue
+    GAME_SCAN.lapses.get(k0).resolved = true;
+    S.lastFinish = {
+      ...baseLf,
+      runPreLive: [{ kind: 'lapse', key: k0, pk: pk0, ply: uPlies[0], san: '<img src=x onerror=alert(1)>' }]
+    };
+    const htmlXss = buildFinishCardHtml();
+    const xssEscaped = !htmlXss.includes('<img src=x') && htmlXss.includes('&lt;img src=x onerror=alert(1)&gt;');
+
+    // 4. Real finish() + overrideLastGrade('easy' | 'shaky') symmetry (incl. refreshLiveScanResolution)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    const target = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 3);
+    const tPlies = getUserTurnPlies(target);
+    ST[target.id] = { reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 6*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    // Pre-seed 2 prior clean REVLOG entries and an unresolved live lapse on ply 0
+    REVLOG.push(
+      { ts: now - 10*DAY, id: target.id, gid: target.gid, q: 'good', st: 'review', ivl: 3, S: 3, D: 5, sec: 20, mp: 0 },
+      { ts: now - 6*DAY, id: target.id, gid: target.gid, q: 'good', st: 'review', ivl: 5, S: 5, D: 5, sec: 18, mp: 0 }
+    );
+    const lpk = target.keys[tPlies[0]];
+    const lkey = target.side + '|' + lpk;
+    GAME_SCAN = {
+      source: 'raw',
+      lapses: new Map([[lkey, { key: lkey, pk: lpk, side: target.side, lastTs: now - 5000, lines: [target], resolved: false }]]),
+      hesitations: new Map(), lapsePks: new Set([lpk]), hesPks: new Set(), lapseByLineId: new Map()
+    };
+    const origStartMode = S.startMode;
+    S.mode = 'drill'; S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    const capturedPreLive = S.runPreLive.length === 1 && S.runPreLive[0].kind === 'lapse';
+    // Play through line cleanly
+    S.lineT0 = now - 9000;
+    while(!S.done){
+      if(userTurn()) play(S.line.moves[S.ply], true);
+      else play(S.line.moves[S.ply], false);
+    }
+    const cueAfterFinish = pickBreakthroughCue(S.lastFinish);
+    const finishResolvedLive = !!cueAfterFinish && cueAfterFinish.tier === 1 && GAME_SCAN.lapses.get(lkey).resolved === true;
+    // Override shaky -> suppresses cue
+    overrideLastGrade('shaky');
+    const cueAfterShaky = pickBreakthroughCue(S.lastFinish);
+    const shakyClearedCue = cueAfterShaky === null && (buildFinishCardHtml().match(/class="fc-cue /g) || []).length === 0;
+    // Override easy -> re-enables cue and refreshes live scan resolution
+    overrideLastGrade('easy');
+    const cueAfterEasy = pickBreakthroughCue(S.lastFinish);
+    const easyRestoredCue = !!cueAfterEasy && cueAfterEasy.tier === 1;
+    S.startMode = origStartMode;
+
+    // 5. Real whole-line automatic transition (only on first run becoming all auto, not second)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+    ST[target.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    tPlies.forEach((p, idx) => {
+      POS_M[target.keys[p]] = { ok: idx === tPlies.length - 1 ? 2 : 4, last: now - 2*DAY, bad: 0, S: idx === tPlies.length - 1 ? 3.5 : 15, mv: moveKeyOf(target.moves[p]) };
+    });
+    S.mode = 'drill'; S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    const preAllAutoFalse = S.runPreAllAuto === false;
+    while(!S.done){
+      if(userTurn()) play(S.line.moves[S.ply], true);
+      else play(S.line.moves[S.ply], false);
+    }
+    const cueAllAuto = pickBreakthroughCue(S.lastFinish);
+    const gotTier4 = !!cueAllAuto && cueAllAuto.tier === 4 && cueAllAuto.kind === 'auto';
+    // Re-start same line: now S.runPreAllAuto is true, so Tier 4 will NOT re-trigger
+    S.forceFullOnce = true;
+    startLine(false);
+    const preAllAutoTrue = S.runPreAllAuto === true;
+
+    return {
+      t1WinsAll, t1Hes, t1Suppressed,
+      t2PosErr, t2LineLeech,
+      t3Deep60, t3Deep30, t3Firm7, t3RelearnBlocked, t3FlagBlocked,
+      t4Auto, t5Speed, t5Needs2, t5NeedsFaster,
+      cueCount1, noDupFixed, noDupNewAuto, zeroCuePills, keepsNewAutoWhenNoCue, keepsFixWeakBtn, xssEscaped,
+      capturedPreLive, finishResolvedLive, shakyClearedCue, easyRestoredCue,
+      preAllAutoFalse, gotTier4, preAllAutoTrue
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 breakthrough cue check failed: ' + k));
+});
+
+test('Milestone 1: computeDailyReceipt (live + reload fallback + POS_M ok===3 + override + zero fallback + REPS_V4 + GAME_SCAN read-only)', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const dayStart = studyDayStart(now);
+    const dk = localDayKey(new Date(now));
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null; GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+
+    // 1. Zero fallback when nothing done
+    const rZero = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    const zeroFallbackOk = rZero.linesDone === 0 && rZero.firmPromos === 0 && rZero.deepPromos === 0 && rZero.newAutoCnt === 0 && rZero.avgSec === 0 && rZero.text === "✓ Today's lines done!";
+
+    // 2. Live session receipt: 2 Firm promos, 1 Deep promo, 2 auto moves (1 persisted ok===3 + 1 transient S.todayNewAutoPks), avgSec
+    const qLines = ALL.filter(isQueueLine).slice(0, 4);
+    const [l1, l2, l3, l4] = qLines;
+    ensureTodayTracker(now);
+    S.todayBeforeS.set(l1.id, 4.5);
+    S.todayBeforeS.set(l2.id, 6.0);
+    S.todayBeforeS.set(l3.id, 24.0);
+    S.todayBeforeS.set(l4.id, 12.0); // stays in Firm -> NOT a new promo
+
+    ST[l1.id] = { reps: 4, ivl: 9, S: 9.2, D: 5, ease: 2.5, due: now + 9*DAY, lastRev: now, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    ST[l2.id] = { reps: 4, ivl: 11, S: 11.0, D: 5, ease: 2.5, due: now + 11*DAY, lastRev: now, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    ST[l3.id] = { reps: 6, ivl: 35, S: 35.4, D: 4.5, ease: 2.5, due: now + 35*DAY, lastRev: now, lapses: 0, s: 5, state: 'review', step: 0, seen: 1 };
+    ST[l4.id] = { reps: 5, ivl: 18, S: 18.0, D: 5, ease: 2.5, due: now + 18*DAY, lastRev: now, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 };
+
+    // Pre-day REVLOG history (for reload fallback test below)
+    REVLOG.push(
+      { ts: now - 5*DAY, id: l1.id, gid: l1.gid, q: 'good', st: 'review', ivl: 5, S: 4.5, D: 5, sec: 15, mp: 0 },
+      { ts: now - 6*DAY, id: l2.id, gid: l2.gid, q: 'good', st: 'review', ivl: 6, S: 6.0, D: 5, sec: 14, mp: 0 },
+      { ts: now - 20*DAY, id: l3.id, gid: l3.gid, q: 'good', st: 'review', ivl: 24, S: 24.0, D: 4.6, sec: 16, mp: 0 },
+      { ts: now - 10*DAY, id: l4.id, gid: l4.gid, q: 'good', st: 'review', ivl: 12, S: 12.0, D: 5, sec: 13, mp: 0 }
+    );
+    // Today's REVLOG entries (10s, 14s, 12s, 16s -> mean 13s; abandoned 99s excluded)
+    REVLOG.push(
+      { ts: dayStart + 1000, id: l1.id, gid: l1.gid, q: 'good', st: 'review', ivl: 9, S: 9.2, D: 5, sec: 10, mp: 0 },
+      { ts: dayStart + 2000, id: l2.id, gid: l2.gid, q: 'good', st: 'review', ivl: 11, S: 11.0, D: 5, sec: 14, mp: 0 },
+      { ts: dayStart + 3000, id: l3.id, gid: l3.gid, q: 'good', st: 'review', ivl: 35, S: 35.4, D: 4.5, sec: 12, mp: 0 },
+      { ts: dayStart + 4000, id: l4.id, gid: l4.gid, q: 'good', st: 'review', ivl: 18, S: 18.0, D: 5, sec: 16, mp: 0 },
+      { ts: dayStart + 5000, id: l4.id, gid: l4.gid, q: 'again', st: 'review', ivl: 0, S: 0, D: 6, sec: 99, mp: 2, abandoned: 1 }
+    );
+
+    const u1 = getUserTurnPlies(l1), u2 = getUserTurnPlies(l2);
+    const p1 = u1[u1.length - 1], p2 = u2[u2.length - 1];
+    const pkAuto1 = l1.keys[p1];
+    const pkAuto2 = l2.keys[p2];
+    POS_M[pkAuto1] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10.0, mv: moveKeyOf(l1.moves[p1]) };
+    POS_M[pkAuto2] = { ok: 4, last: dayStart + 2500, bad: 0, S: 18.0, mv: moveKeyOf(l2.moves[p2]) };
+    S.todayNewAutoPks.add(pkAuto2);
+
+    const rLive = computeDailyReceipt(now, { done: 4, target: 4, left: 0 });
+    const liveOk = pkAuto1 !== pkAuto2 && rLive.linesDone === 4 && rLive.firmPromos === 2 && rLive.deepPromos === 1 &&
+      rLive.newAutoCnt === 2 && rLive.avgSec === 13 &&
+      rLive.text === '✓ 4 done · 2 Firm, 1 Deep · +2 auto · 13s avg';
+
+    // 2b. overrideLastGrade('shaky') removes promo from receipt; overrideLastGrade('easy') restores it
+    const l1RlIdx = REVLOG.findIndex(e => e.id === l1.id && e.ts >= dayStart);
+    S.done = true; S.line = l1;
+    S.lastFinish = { mode: 'drill', line: l1, q: 'good', before: { ...ST[l1.id], S: 4.5, ivl: 5 }, res: { ...ST[l1.id] }, revlogIdx: l1RlIdx, overridden: null };
+    overrideLastGrade('shaky', { now });
+    const rAfterShaky = computeDailyReceipt(now, { done: 3, target: 4, left: 1 });
+    const shakyDropsPromo = rAfterShaky.firmPromos === 1 && rAfterShaky.deepPromos === 1;
+    overrideLastGrade('easy', { now });
+    const rAfterEasy = computeDailyReceipt(now, { done: 4, target: 4, left: 0 });
+    const easyRestoresPromo = rAfterEasy.firmPromos === 2 && rAfterEasy.deepPromos === 1;
+
+    // 3. Reload fallback: clear transient maps -> REVLOG fallback keeps 2 Firm + 1 Deep, POS_M ok===3 keeps 1 auto
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    const rReload = computeDailyReceipt(now, { done: 4, target: 4, left: 0 });
+    const reloadOk = rReload.firmPromos === 2 && rReload.deepPromos === 1 && rReload.newAutoCnt === 1 && rReload.avgSec === 13;
+
+    // 4. renderDailyBar() renders .db-rcpt + #dbKeepBtn when left === 0 on Due tab
+    S.tab = 0; S.sandbox = false; S.mode = 'drill';
+    DAILY_STAT.day = dk; DAILY_STAT.bypassDay = '';
+    DAILY_STAT.snap = { v: 6, ids: [l1.id, l2.id, l3.id, l4.id], revIds: [l1.id, l2.id, l3.id, l4.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+    renderDailyBar();
+    const barHtml = $('dailyBar').innerHTML;
+    const barRendersReceipt = barHtml.includes('class="db-rcpt"') && barHtml.includes('4 done') && barHtml.includes('2 Firm, 1 Deep') && barHtml.includes('+1 auto') && barHtml.includes('13s avg') && barHtml.includes('id="dbKeepBtn"');
+
+    // 5. Study-day rollover clears transient tracker
+    ensureTodayTracker(now);
+    S.todayBeforeS.set('x', 5);
+    S.todayNewAutoPks.add('y');
+    ensureTodayTracker(now + 2*DAY);
+    const rolloverCleared = S.todayBeforeS.size === 0 && S.todayNewAutoPks.size === 0;
+
+    // 6. REPS_V4 round-trip unchanged & clears transient daily trackers
+    const rawV4 = encodeSave();
+    const decodedV4 = JSON.parse(decodeURIComponent(escape(atob(rawV4.slice('REPS_V4:'.length)))));
+    const v4KeysOk = decodedV4.v === 4 && !('gameCache' in decodedV4) && !('todayBeforeS' in decodedV4) && !('todayNewAutoPks' in decodedV4);
+    S.todayDay = dk; S.todayBeforeS.set('z', 3); S.todayNewAutoPks.add('z');
+    await applySavePayload(rawV4);
+    const payloadClearedTrackers = S.todayDay === '' && S.todayBeforeS.size === 0 && S.todayNewAutoPks.size === 0;
+
+    // 7. Zero ST / POS_M mutation from GAME_SCAN
+    const stSnap = JSON.stringify(ST);
+    const pmSnap = JSON.stringify(POS_M);
+    mergeGamesIntoCache([{ id: 'm1_g1', ts: now - 10000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0, sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6'], clk: null }], 'm1_u');
+    recomputeGameScan();
+    refreshLiveScanResolution(GAME_SCAN);
+    const noGameScanMutation = JSON.stringify(ST) === stSnap && JSON.stringify(POS_M) === pmSnap;
+
+    return { zeroFallbackOk, liveOk, shakyDropsPromo, easyRestoresPromo, reloadOk, barRendersReceipt, rolloverCleared, v4KeysOk, payloadClearedTrackers, noGameScanMutation };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 daily receipt check failed: ' + k));
+});
+
+test('Milestone 1 Iter 2 regressions: #switchBranchBtn, shared-prefix auto, transposition minPly, relearning prevIvl, override easy symmetry, Tier 5 hint guard, computeDailyReceipt hardening', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const dayStart = studyDayStart(now);
+    const dk = localDayKey(new Date(now));
+
+    // Find an active non-off branching pair diverging at a user turn >= 2 (e.g. core vs alt/extra)
+    const activeQ = ALL.filter(isQueueLine);
+    const activeNonOff = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off');
+    let pairA = null, pairB = null, divPly = -1;
+    outer: for(let i = 0; i < activeNonOff.length; i++){
+      const a = activeNonOff[i];
+      const want = a.side === 'w' ? 0 : 1;
+      for(let j = 0; j < activeNonOff.length; j++){
+        if(i === j) continue;
+        const b = activeNonOff[j];
+        if(a.side !== b.side || a.gid !== b.gid) continue;
+        const minLen = Math.min(a.moves.length, b.moves.length);
+        let d = -1;
+        for(let p = 0; p < minLen; p++){
+          if(moveKeyOf(a.moves[p]) !== moveKeyOf(b.moves[p])){ d = p; break; }
+        }
+        if(d >= 2 && d % 2 === want && getUserTurnPlies(a).length >= 3 && getUserTurnPlies(b).length >= 3){
+          // Ensure b is the exact candidate altLine picks at (a.keys[d], b.moves[d])
+          const arr = ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[a.side] && ACTIVE_POS_INDEX[a.side].get(a.keys[d]) || [];
+          const ent = arr.find(e => moveKeyOf(e.move) === moveKeyOf(b.moves[d]));
+          const cands = ent ? ent.lines.filter(x => x.l && x.l.id !== a.id && tierOf(x.l) !== 'off' && x.nextPly <= x.l.moves.length) : [];
+          const pick = cands.find(x => isActiveLine(x.l) && tierOf(x.l) === 'core' && passF(x.l))
+            || cands.find(x => isActiveLine(x.l) && tierOf(x.l) === 'core')
+            || cands.find(x => isActiveLine(x.l));
+          if(pick && pick.l.id === b.id && pick.nextPly - 1 === d){
+            pairA = a; pairB = b; divPly = d; break outer;
+          }
+        }
+      }
+    }
+    const foundBranchPair = !!(pairA && pairB && divPly >= 2);
+
+    // 1. Manual #switchBranchBtn: recaptures runPreAllAuto / runPreLive and filters/clears lineHighlights & lineNewAuto
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+    const uA = getUserTurnPlies(pairA), uB = getUserTurnPlies(pairB);
+    ST[pairA.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    ST[pairB.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    // Make pairB 100% automatic before the run, while pairA's suffix is NOT automatic
+    uB.forEach(p => { POS_M[pairB.keys[p]] = { ok: 4, last: now - 2*DAY, bad: 0, S: 15, mv: moveKeyOf(pairB.moves[p]) }; });
+    const origHideName = S.hideName, origStartMode = S.startMode;
+    S.mode = 'drill'; S.sel = pairA.id; S.line = pairA; S.hideName = false; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    const manualStartPreAllAutoFalse = S.runPreAllAuto === false;
+    while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+    // Seed a highlight before divPly (should stay) and at/after divPly (should be filtered out)
+    S.lineHighlights = [
+      { type: 'fixed', ply: uA[0], mv: '1.kept', text: 'kept' },
+      { type: 'fixed', ply: divPly, mv: 'drop', text: 'drop' }
+    ];
+    S.altBranch = { line: pairB, move: pairB.moves[divPly], nextPly: divPly + 1, transposed: false };
+    render();
+    const swBtn1 = $('switchBranchBtn');
+    const hasSwitchBtn1 = !!(swBtn1 && typeof swBtn1.onclick === 'function');
+    if(swBtn1) swBtn1.onclick();
+    const manualSharedAllAutoSync = S.runPreAllAuto === true && S.lineHighlights.length === 1 && S.lineHighlights[0].ply === uA[0];
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    const manualNoFalseTier4 = S.lastFinish.newlyAllAuto === false && (!pickBreakthroughCue(S.lastFinish) || pickBreakthroughCue(S.lastFinish).tier !== 4);
+
+    // 1b. Manual #switchBranchBtn with transposed: true clears highlights/newAuto/runNewAutoPks and applies minPly to runPreLive
+    const uB0 = uB[0], uBLast = uB[uB.length - 1];
+    const kEarly = pairB.side + '|' + pairB.keys[uB0];
+    const kLate = pairB.side + '|' + pairB.keys[uBLast];
+    GAME_SCAN = {
+      source: 'raw',
+      lapses: new Map([
+        [kEarly, { key: kEarly, pk: pairB.keys[uB0], side: pairB.side, lastTs: now - 5000, lines: [pairB], resolved: false }],
+        [kLate, { key: kLate, pk: pairB.keys[uBLast], side: pairB.side, lastTs: now - 5000, lines: [pairB], resolved: false }]
+      ]),
+      hesitations: new Map(), lapsePks: new Set([pairB.keys[uB0], pairB.keys[uBLast]]), hesPks: new Set(), lapseByLineId: new Map()
+    };
+    S.sel = pairA.id; S.line = pairA; S.forceFullOnce = true;
+    startLine(false);
+    while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+    S.lineHighlights = [{ type: 'fixed', ply: uA[0], mv: 'old', text: 'old' }];
+    S.lineNewAuto = 2;
+    S.runNewAutoPks.add('dummy_pk');
+    S.altBranch = { line: pairB, move: pairB.moves[divPly], nextPly: divPly + 1, transposed: true };
+    render();
+    const swBtn2 = $('switchBranchBtn');
+    if(swBtn2) swBtn2.onclick();
+    const manualTransposedSync =
+      S.lineHighlights.length === 0 && S.lineNewAuto === 0 && S.runNewAutoPks.size === 0 &&
+      !S.runPreLive.some(x => x.ply < divPly) && S.runPreLive.some(x => x.ply === uBLast);
+
+    // 1c. Manual #switchBranchBtn into a New line clears highlights/newAuto/runNewAutoPks
+    GAME_SCAN = null;
+    delete ST[pairB.id];
+    S.sel = pairA.id; S.line = pairA; S.forceFullOnce = true;
+    startLine(false);
+    while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+    S.lineHighlights = [{ type: 'fixed', ply: uA[0], mv: 'old', text: 'old' }];
+    S.lineNewAuto = 1;
+    S.runNewAutoPks.add('dummy_pk2');
+    S.altBranch = { line: pairB, move: pairB.moves[divPly], nextPly: divPly + 1, transposed: false };
+    render();
+    const swBtn3 = $('switchBranchBtn');
+    if(swBtn3) swBtn3.onclick();
+    const manualNewLineSync = S.intro === true && S.lineHighlights.length === 0 && S.lineNewAuto === 0 && S.runNewAutoPks.size === 0;
+
+    // 2a. altLine shared-prefix auto-switch preserves Tier 4 when shared ply flipped automatic mid-run (P5.1)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+    ST[pairA.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    ST[pairB.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    uB.forEach((p, idx) => {
+      POS_M[pairB.keys[p]] = { ok: idx === 0 ? 2 : 4, last: now - 2*DAY, bad: 0, S: idx === 0 ? 3.5 : 15, mv: moveKeyOf(pairB.moves[p]) };
+    });
+    S.sel = 'random'; S.line = pairA; S.hideName = false; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
+    const sharedPlyAddedToRunSet = S.runNewAutoPks.has(pairB.keys[uB[0]]);
+    attemptMove(pairB.moves[divPly].from, pairB.moves[divPly].to, pairB.moves[divPly].promo);
+    const switchedToPairB = S.line && S.line.id === pairB.id && S.runPreAllAuto === false;
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    const cueSharedAuto = pickBreakthroughCue(S.lastFinish);
+    const altSharedPreservesTier4 = sharedPlyAddedToRunSet && switchedToPairB && S.lastFinish.newlyAllAuto === true && !!cueSharedAuto && cueSharedAuto.tier === 4;
+
+    // 2b. altLine transposition (transposed=true) does NOT fire Tier 1 for unplayed earlier ply lapse (P5.2)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+    const tr1 = { id: 'm1_tr1', gid: 'sc', k: 'm', n: 'Tr Line 1', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5', t: 'core' };
+    const tr2 = { id: 'm1_tr2', gid: 'sc', k: 'm', n: 'Tr Line 2', m: '1.Nf3 Nc6 2.Ng1 Nb8 3.e4 e5 4.Nf3 Nc6 5.a3 a6', t: 'core' };
+    PATCHES.added.push(tr1, tr2);
+    rebuildRepertoire();
+    const lTr1 = ALL.find(l => l.id === 'm1_tr1');
+    const lTr2 = ALL.find(l => l.id === 'm1_tr2');
+    ST[lTr1.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    ST[lTr2.id] = { reps: 3, ivl: 8, S: 8, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    const trLapsePk = lTr2.keys[2];
+    const trLapseKey = 'w|' + trLapsePk;
+    GAME_SCAN = {
+      source: 'raw',
+      lapses: new Map([[trLapseKey, { key: trLapseKey, pk: trLapsePk, side: 'w', lastTs: now - 5000, lines: [lTr2], resolved: false }]]),
+      hesitations: new Map(), lapsePks: new Set([trLapsePk]), hesPks: new Set(), lapseByLineId: new Map()
+    };
+    S.sel = 'random'; S.line = lTr1; S.hideName = true; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    while(S.ply < 4){ play(S.line.moves[S.ply], userTurn()); }
+    attemptMove(lTr2.moves[8].from, lTr2.moves[8].to, lTr2.moves[8].promo);
+    const transposedToTr2 = S.line && S.line.id === lTr2.id && S.runPreLive.length === 0;
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    const trCue = pickBreakthroughCue(S.lastFinish);
+    const transpositionNoFalseTier1 = transposedToTr2 && (!trCue || trCue.tier !== 1);
+    PATCHES.added = PATCHES.added.filter(x => x.id !== 'm1_tr1' && x.id !== 'm1_tr2');
+    rebuildRepertoire();
+    GAME_SCAN = null;
+
+    // 3. Relearning prevIvl guard in pickBreakthroughCue AND finish() todayBeforeS
+    const target = activeQ[0];
+    const uT = getUserTurnPlies(target);
+    const cLegacyRelearn = pickBreakthroughCue({
+      mode: 'drill', line: target, q: 'good', elapsedSec: 10, cleanCnt: uT.length, totalUser: uT.length,
+      before: { state: 'relearning', S: 0, postRelearnS: 0, prevIvl: 30, ivl: 10/1440, D: 6, leech: 0 },
+      res: { state: 'review', S: 9.0, ivl: 9, D: 5.8, leech: 0, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+      highlights: [], newAuto: 0, overridden: null, runPreLive: [], newlyAllAuto: false, priorCleanCnt: 0, priorCleanBestSec: 0
+    });
+    const relearnLegacyBlocked = cLegacyRelearn === null;
+
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    ST[target.id] = { reps: 5, ivl: 10/1440, S: 5.5, postRelearnS: 5.5, prevIvl: 25, D: 5.5, ease: 2.3, due: now - MIN, lastRev: now - 2*DAY, lapses: 1, s: 0, state: 'relearning', step: 0, seen: 1, leech: 0 };
+    S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    overrideLastGrade('easy', { now });
+    const cueRelearnEasy = pickBreakthroughCue(S.lastFinish);
+    const rcptRelearnEasy = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+    const relearnEasyBlocked = (S.todayBeforeS.get(target.id) || 0) >= 25 && (!cueRelearnEasy || cueRelearnEasy.tier !== 3) && rcptRelearnEasy.firmPromos === 0;
+
+    // 4a. overrideLastGrade('easy') preserves 3-clean leech clearing and stays symmetrical across easy -> shaky -> easy (P3.3)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    ST[target.id] = { reps: 6, ivl: 12, S: 12, D: 6.5, ease: 2.0, due: now - DAY, lastRev: now - 12*DAY, lapses: 4, s: 2, state: 'review', step: 0, seen: 1, leech: 1 };
+    S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    const leechClearedOnGood = ST[target.id].leech === 0 && ST[target.id].lapses === 3 && pickBreakthroughCue(S.lastFinish).tier === 2;
+    overrideLastGrade('easy', { now });
+    const leechKeptOnEasy = ST[target.id].leech === 0 && ST[target.id].lapses === 3 && pickBreakthroughCue(S.lastFinish).tier === 2;
+    overrideLastGrade('shaky', { now });
+    const leechRevertedOnShaky = ST[target.id].leech === 1 && ST[target.id].lapses === 4 && pickBreakthroughCue(S.lastFinish) === null;
+    overrideLastGrade('easy', { now });
+    const leechSymmetryOnSecondEasy = ST[target.id].leech === 0 && ST[target.id].lapses === 3 && pickBreakthroughCue(S.lastFinish).tier === 2;
+    const overrideEasyLeechOk = leechClearedOnGood && leechKeptOnEasy && leechRevertedOnShaky && leechSymmetryOnSecondEasy;
+
+    // 4b. overrideLastGrade('easy') deletes stale REVLOG flag ('sd') and computeDailyReceipt counts Firm promo (P3.6 / 3c / 3d / E3a)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    ST[target.id] = { reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: now + 5*DAY, lastRev: dayStart + 1000, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+    S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    const sdFlagSetInitially = REVLOG[S.lastFinish.revlogIdx].flag === 'sd';
+    overrideLastGrade('easy', { now });
+    const sdFlagDeleted = !('flag' in REVLOG[S.lastFinish.revlogIdx]);
+    const rcptAfterSdEasy = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+    // Also verify pre-existing saved REVLOG row with leftover flag:'w' + ovr:'easy' still counts
+    REVLOG[S.lastFinish.revlogIdx].flag = 'w';
+    const rcptWithLegacyFlagOvr = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+    const overrideEasyFlagOk = sdFlagSetInitially && sdFlagDeleted && ST[target.id].S >= 7 && rcptAfterSdEasy.firmPromos === 1 && rcptWithLegacyFlagOvr.firmPromos === 1;
+
+    // 5. Tier 5 hint & miss guard (P3.4)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    ST[target.id] = { reps: 8, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 5, state: 'review', step: 0, seen: 1, leech: 0 };
+    REVLOG.push(
+      { ts: now - 100*DAY, id: target.id, gid: target.gid, q: 'good', st: 'review', ivl: 30, S: 30, D: 4.5, sec: 30, mp: 0 },
+      { ts: now - 65*DAY, id: target.id, gid: target.gid, q: 'good', st: 'review', ivl: 65, S: 65, D: 4.5, sec: 25, mp: 0 }
+    );
+    S.sel = target.id; S.line = target; S.startMode = 'full'; S.forceFullOnce = true;
+    startLine(false);
+    S.lineT0 = now - 8000;
+    S.plyHinted.add(uT[0]); S.usedHint = true; S.hint = 2; S.plyHintLevel[uT[0]] = 2;
+    while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+    overrideLastGrade('easy', { now });
+    const hintCueAfterEasy = pickBreakthroughCue(S.lastFinish);
+    const partialEasyCue = pickBreakthroughCue({
+      mode: 'drill', line: target, q: 'partial', usedHint: false, elapsedSec: 8, cleanCnt: uT.length, totalUser: uT.length,
+      before: { state: 'review', S: 65, ivl: 65, D: 4.5, leech: 0 },
+      res: { state: 'review', S: 80, ivl: 80, D: 4.5, leech: 0, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+      highlights: [], newAuto: 0, overridden: 'easy', runPreLive: [], newlyAllAuto: false, priorCleanCnt: 2, priorCleanBestSec: 25
+    });
+    const tier5HintAndMissBlocked = S.lastFinish.usedHint === true && hintCueAfterEasy === null && partialEasyCue === null;
+
+    // 6. computeDailyReceipt hardening: dayEnd bound, pre-day abandoned parity, active-line + .mv +auto check, linesDone consistency
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    const lAct = activeQ[0];
+    const uAct = getUserTurnPlies(lAct);
+    const actPk = lAct.keys[uAct[uAct.length - 1]];
+    const actMv = moveKeyOf(lAct.moves[uAct[uAct.length - 1]]);
+    const wrongMv = actMv === 'a2-a3' ? 'h2-h3' : 'a2-a3';
+
+    // Pre-day abandoned lapse parity (2b) + linesDone consistency
+    ST[lAct.id] = { reps: 4, ivl: 9, S: 9.0, D: 5, ease: 2.5, due: now + 9*DAY, lastRev: now, lapses: 1, s: 1, state: 'review', step: 0, seen: 1 };
+    REVLOG.push(
+      { ts: dayStart - 3*DAY, id: lAct.id, gid: lAct.gid, q: 'good', st: 'review', ivl: 15, S: 15, D: 5, sec: 12, mp: 0 },
+      { ts: dayStart - DAY + 1000, id: lAct.id, gid: lAct.gid, q: 'again', st: 'review', ivl: 4, S: 4, D: 6, sec: 10, mp: 1, abandoned: 1 },
+      { ts: dayStart + 2000, id: lAct.id, gid: lAct.gid, q: 'good', st: 'review', ivl: 9, S: 9.0, D: 5, sec: 14, mp: 0 }
+    );
+    ensureTodayTracker(now);
+    S.todayBeforeS.set(lAct.id, 4);
+    const rPreAbLive = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    const rPreAbReload = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    const abandonedParityAndLinesDone = rPreAbLive.firmPromos === 1 && rPreAbReload.firmPromos === 1 && rPreAbLive.linesDone === 1 && rPreAbLive.text.includes('1 done');
+
+    // Upper dayEnd bound (E3d): yesterday receipt must NOT include today's REVLOG or POS_M
+    POS_M[actPk] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10, mv: actMv };
+    const rYesterday = computeDailyReceipt(dayStart - 12*60*MIN, { done: 0, target: 0, left: 0 });
+    const dayEndBounded = rYesterday.linesDone === 0 && rYesterday.newAutoCnt === 0 && rYesterday.avgSec === 0 && rYesterday.text === "✓ Today's lines done!";
+
+    // Active-line + .mv-verified +auto check (4a, 4a-live, 4d)
+    POS_M = {};
+    S.todayDay = dk; S.todayNewAutoPks.clear();
+    // Mismatched .mv on active pk (both POS_M ok===3 and todayNewAutoPks)
+    POS_M[actPk] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10, mv: wrongMv };
+    S.todayNewAutoPks.add(actPk);
+    // Orphan pk
+    const orphanPk = '8/8/8/8/8/8/8/4K2k w -';
+    POS_M[orphanPk] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10, mv: 'e1-e2' };
+    S.todayNewAutoPks.add(orphanPk);
+    // Inactive opening pk (pick a line whose gid is NOT in S.activeGids and whose leaf pk is unique to inactive lines)
+    const activePkSet = new Set();
+    ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off').forEach(l => getUserTurnPlies(l).forEach(p => activePkSet.add(l.keys[p])));
+    const inactLine = ALL.find(l => !isActiveLine(l) && getUserTurnPlies(l).some(p => !activePkSet.has(l.keys[p])));
+    const inactPly = inactLine ? getUserTurnPlies(inactLine).find(p => !activePkSet.has(inactLine.keys[p])) : -1;
+    const inactPk = inactLine && inactPly >= 0 ? inactLine.keys[inactPly] : '';
+    if(inactPk){
+      POS_M[inactPk] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10, mv: moveKeyOf(inactLine.moves[inactPly]) };
+      S.todayNewAutoPks.add(inactPk);
+    }
+    const rBadAuto = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    // Now fix actPk's .mv to match active line -> should count exactly 1
+    POS_M[actPk].mv = actMv;
+    const rGoodAuto = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    const activeMvAutoCheck = !!inactPk && rBadAuto.newAutoCnt === 0 && rGoodAuto.newAutoCnt === 1;
+
+    S.hideName = origHideName; S.startMode = origStartMode;
+    return {
+      foundBranchPair, manualStartPreAllAutoFalse, hasSwitchBtn1, manualSharedAllAutoSync, manualNoFalseTier4,
+      manualTransposedSync, manualNewLineSync,
+      altSharedPreservesTier4, transpositionNoFalseTier1,
+      relearnLegacyBlocked, relearnEasyBlocked,
+      overrideEasyLeechOk, overrideEasyFlagOk,
+      tier5HintAndMissBlocked,
+      abandonedParityAndLinesDone, dayEndBounded, activeMvAutoCheck
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 Iter 2 regression check failed: ' + k));
+});
+
+test('Milestone 1 Iter 3 regressions: startLine auto-skip minPly, real same-ply transposition prefix, cold-reload relearning prevIvl', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const dayStart = studyDayStart(now);
+    const origRandom = Math.random;
+    Math.random = () => 0.5;
+    try {
+      // 1a. startLine smart auto-skip (default pauseSkipOnHes=false) excludes p < S.autoTo from S.runPreLive and does NOT fire Tier 1
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+      const lBr = ALL.find(l => l.id === 'sc_potter_qf6_oo');
+      const hasPotter = !!(lBr && lBr.bp === 15);
+      const uBr = lBr ? getUserTurnPlies(lBr) : [];
+      ST[lBr.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      [0, 2].forEach(p => {
+        POS_M[lBr.keys[p]] = { ok: 4, last: now - 2*DAY, bad: 0, S: 15, mv: moveKeyOf(lBr.moves[p]) };
+      });
+      const hesPk0 = lBr.keys[0];
+      const hesKey0 = lBr.side + '|' + hesPk0;
+      GAME_SCAN = {
+        source: 'raw',
+        lapses: new Map(),
+        hesitations: new Map([[hesKey0, { key: hesKey0, pk: hesPk0, side: lBr.side, lastTs: now - 5000, lines: [lBr], resolved: false }]]),
+        lapsePks: new Set(), hesPks: new Set([hesPk0]), lapseByLineId: new Map()
+      };
+      S.mode = 'drill'; S.sel = lBr.id; S.line = lBr; S.startMode = 'smart'; S.forceFullOnce = false;
+      S.gmFilter.pauseSkipOnHes = false;
+      startLine(false);
+      const smartSkippedPly0 = S.autoTo > 0 && !S.runPreLive.some(x => x.ply < S.autoTo) && S.runPreAllAuto === false;
+      while(!S.done){ play(S.line.moves[S.ply], S.ply >= S.autoTo && userTurn()); }
+      const cueSmartHes = pickBreakthroughCue(S.lastFinish);
+      const smartAutoSkipNoTier1 = smartSkippedPly0 && (!cueSmartHes || cueSmartHes.tier !== 1);
+
+      // Positive control: hesitation at a PLAYED ply (>= S.autoTo) IS captured and fires Tier 1
+      const playedPly = uBr.find(p => p >= 4);
+      const hesPkPlayed = lBr.keys[playedPly];
+      const hesKeyPlayed = lBr.side + '|' + hesPkPlayed;
+      ST[lBr.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      GAME_SCAN = {
+        source: 'raw',
+        lapses: new Map(),
+        hesitations: new Map([[hesKeyPlayed, { key: hesKeyPlayed, pk: hesPkPlayed, side: lBr.side, lastTs: now - 5000, lines: [lBr], resolved: false }]]),
+        lapsePks: new Set(), hesPks: new Set([hesPkPlayed]), lapseByLineId: new Map()
+      };
+      S.sel = lBr.id; S.line = lBr; S.startMode = 'smart'; S.forceFullOnce = false;
+      startLine(false);
+      const smartCapturesPlayed = S.autoTo > 0 && S.runPreLive.some(x => x.ply === playedPly);
+      while(!S.done){ play(S.line.moves[S.ply], S.ply >= S.autoTo && userTurn()); }
+      const cueSmartPlayed = pickBreakthroughCue(S.lastFinish);
+      const smartPlayedFiresTier1 = smartCapturesPlayed && !!cueSmartPlayed && cueSmartPlayed.tier === 1;
+
+      // 1b. startLine branch mode (bp=15) excludes auto-skipped ply 0 lapse from S.runPreLive and does NOT fire Tier 1
+      ST[lBr.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      GAME_SCAN = {
+        source: 'raw',
+        lapses: new Map([[hesKey0, { key: hesKey0, pk: hesPk0, side: lBr.side, lastTs: now - 5000, lines: [lBr], resolved: false }]]),
+        hesitations: new Map(),
+        lapsePks: new Set([hesPk0]), hesPks: new Set(), lapseByLineId: new Map()
+      };
+      S.sel = lBr.id; S.line = lBr; S.startMode = 'branch'; S.forceFullOnce = false;
+      startLine(false);
+      const branchSkipped = S.autoTo === 15 && !S.runPreLive.some(x => x.ply < 15);
+      while(!S.done){ play(S.line.moves[S.ply], S.ply >= S.autoTo && userTurn()); }
+      const cueBranchLapse = pickBreakthroughCue(S.lastFinish);
+      const branchAutoSkipNoTier1 = branchSkipped && (!cueBranchLapse || cueBranchLapse.tier !== 1);
+
+      // 1c. Manual #switchBranchBtn.onclick with !b.transposed and S.autoTo > 0 excludes auto-skipped plies < S.autoTo from S.runPreLive
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+      const swPool = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off');
+      let swA = null, swB = null, swDiv = -1;
+      swOuter: for(let i = 0; i < swPool.length; i++){
+        const a = swPool[i];
+        const want = a.side === 'w' ? 0 : 1;
+        for(let j = i + 1; j < swPool.length; j++){
+          const b = swPool[j];
+          if(a.side !== b.side) continue;
+          const lim = Math.min(a.moves.length, b.moves.length);
+          let d = 0;
+          while(d < lim && a.keys[d] === b.keys[d] && moveKeyOf(a.moves[d]) === moveKeyOf(b.moves[d])) d++;
+          if(d >= want + 2 && d < lim && d % 2 === want && a.keys[d] === b.keys[d] && getUserTurnPlies(a).length >= 3 && getUserTurnPlies(b).length >= 3){
+            swA = a; swB = b; swDiv = d; break swOuter;
+          }
+        }
+      }
+      let manualSharedAutoSkipNoTier1 = false;
+      if(swA && swB && swDiv >= 2){
+        const u0 = swA.side === 'w' ? 0 : 1;
+        ST[swA.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+        ST[swB.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+        POS_M[swA.keys[u0]] = { ok: 4, last: now - 2*DAY, bad: 0, S: 15, mv: moveKeyOf(swA.moves[u0]) };
+        const swHesPk0 = swA.keys[u0];
+        const swHesKey0 = swA.side + '|' + swHesPk0;
+        GAME_SCAN = {
+          source: 'raw',
+          lapses: new Map(),
+          hesitations: new Map([[swHesKey0, { key: swHesKey0, pk: swHesPk0, side: swA.side, lastTs: now - 5000, lines: [swA, swB], resolved: false }]]),
+          lapsePks: new Set(), hesPks: new Set([swHesPk0]), lapseByLineId: new Map()
+        };
+        const origHide1c = S.hideName;
+        S.mode = 'drill'; S.sel = swA.id; S.line = swA; S.hideName = false; S.startMode = 'smart'; S.forceFullOnce = false;
+        S.gmFilter.pauseSkipOnHes = false;
+        startLine(false);
+        const preAutoTo = S.autoTo;
+        while(S.ply < swDiv){ play(S.line.moves[S.ply], S.ply >= S.autoTo && userTurn()); }
+        S.altBranch = { line: swB, move: swB.moves[swDiv], nextPly: swDiv + 1, transposed: false };
+        render();
+        const swBtnAuto = $('switchBranchBtn');
+        const hasSwBtn = !!(swBtnAuto && typeof swBtnAuto.onclick === 'function');
+        if(hasSwBtn) swBtnAuto.onclick();
+        const excludedAutoSkipped = hasSwBtn && preAutoTo > u0 && S.autoTo > u0 && S.line && S.line.id === swB.id && !S.runPreLive.some(x => x.ply < S.autoTo);
+        while(!S.done){ play(S.line.moves[S.ply], S.ply >= S.autoTo && userTurn()); }
+        const cueManualAutoSkip = pickBreakthroughCue(S.lastFinish);
+        S.hideName = origHide1c;
+        manualSharedAutoSkipNoTier1 = excludedAutoSkipped && (!cueManualAutoSkip || cueManualAutoSkip.tier !== 1);
+      }
+
+      // 2. Real built-in same-ply transposition (sc_3d6 -> ph_3nc6 at ply 6) sets transposed=true and does NOT fire Tier 1 for unplayed ply 4
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
+      const origGids = S.activeGids.slice();
+      if(!S.activeGids.includes('sc')) S.activeGids.push('sc');
+      if(!S.activeGids.includes('ph')) S.activeGids.push('ph');
+      rebuildRepertoire(); buildTabs();
+      const lSc = ALL.find(l => l.id === 'sc_3d6');
+      const lPh = ALL.find(l => l.id === 'ph_3nc6');
+      const foundRealSamePlyPair = !!(lSc && lPh && lSc.keys[4] !== lPh.keys[4] && lSc.keys[6] === lPh.keys[6]);
+      ST[lSc.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      ST[lPh.id] = { reps: 5, ivl: 65, S: 65, D: 4.5, ease: 2.5, due: now - DAY, lastRev: now - 65*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      const phPly4Pk = lPh.keys[4];
+      const phPly4Key = 'w|' + phPly4Pk;
+      GAME_SCAN = {
+        source: 'raw',
+        lapses: new Map([[phPly4Key, { key: phPly4Key, pk: phPly4Pk, side: 'w', lastTs: now - 5000, lines: [lPh], resolved: false }]]),
+        hesitations: new Map(), lapsePks: new Set([phPly4Pk]), hesPks: new Set(), lapseByLineId: new Map()
+      };
+      S.tab = 0; S.sel = 'random'; S.line = lSc; S.startMode = 'full'; S.forceFullOnce = true; S.hideName = true;
+      startLine(false);
+      while(S.ply < 6){ play(S.line.moves[S.ply], userTurn()); }
+      const altSamePly = altLine(lPh.moves[6]);
+      const altFlagsTransposed = !!(altSamePly && altSamePly.line.id === 'ph_3nc6' && altSamePly.nextPly === 7 && altSamePly.transposed === true);
+      attemptMove(lPh.moves[6].from, lPh.moves[6].to, lPh.moves[6].promo);
+      const switchedPhCleanPreLive = S.line && S.line.id === 'ph_3nc6' && S.runPreLive.length === 0;
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      const cueRealSamePly = pickBreakthroughCue(S.lastFinish);
+      const realSamePlyNoTier1 = foundRealSamePlyPair && altFlagsTransposed && switchedPhCleanPreLive && (!cueRealSamePly || cueRealSamePly.tier !== 1);
+      S.activeGids = origGids; rebuildRepertoire(); buildTabs(); GAME_SCAN = null;
+
+      // 3a. Cold-reload computeDailyReceipt after real pre-day penalizeIfDirty() lapse on Deep card (S=45 -> easy S~10.2) matches live (0 Firm / 0 Deep)
+      const tLine = ALL.filter(isQueueLine)[0];
+      const uT = getUserTurnPlies(tLine);
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      ST[tLine.id] = { reps: 6, ivl: 45, S: 45, D: 5.0, ease: 2.5, due: dayStart - DAY, lastRev: dayStart - 46*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true; S.isFromRetry = false;
+      startLine(false);
+      // Trigger a real mid-line mistake and abandon via penalizeIfDirty()
+      S.plyMissed.add(uT[0]); S.mistakes = 1; S.plyFailCnt[uT[0]] = 1;
+      penalizeIfDirty();
+      // Shift yesterday's abandoned lapse back before dayStart
+      REVLOG[REVLOG.length - 1].ts = dayStart - 3600000;
+      ST[tLine.id].lastRev = dayStart - 3600000;
+      ST[tLine.id].due = dayStart - 3000000;
+      S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.isFromRetry = false;
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      // Today: complete relearning line and tap Too easy
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true;
+      startLine(false);
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      overrideLastGrade('easy', { now });
+      const liveAbDeep = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      const coldAbDeep = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      const coldAbandonDeepOk = ST[tLine.id].S >= 7 && ST[tLine.id].prevIvl === 45 &&
+        pickBreakthroughCue(S.lastFinish) === null &&
+        liveAbDeep.firmPromos === 0 && liveAbDeep.deepPromos === 0 &&
+        coldAbDeep.firmPromos === 0 && coldAbDeep.deepPromos === 0;
+
+      // 3b. Cold-reload computeDailyReceipt after pre-day normal 'again' lapse on Firm card (prevIvl=18 -> easy S~10.6) matches live (0 Firm)
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      ST[tLine.id] = { reps: 5, ivl: 10/1440, S: 4.5, postRelearnS: 4.5, prevIvl: 18, D: 6.0, ease: 2.2, due: now - MIN, lastRev: dayStart - 3600000, lapses: 1, s: 0, state: 'relearning', step: 0, seen: 1, leech: 0 };
+      REVLOG.push({ ts: dayStart - 3600000, id: tLine.id, gid: tLine.gid, q: 'again', st: 'review', ivl: 10/1440, S: 4.5, D: 6.0, sec: 12, mp: 1 });
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true;
+      startLine(false);
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      overrideLastGrade('easy', { now });
+      const liveAgainFirm = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      const coldAgainFirm = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      const coldAgainFirmOk = ST[tLine.id].S >= 7 && ST[tLine.id].prevIvl === 18 &&
+        pickBreakthroughCue(S.lastFinish) === null &&
+        liveAgainFirm.firmPromos === 0 && coldAgainFirm.firmPromos === 0;
+
+      // 3c. Cold-reload computeDailyReceipt after pre-day 'shaky' on Deep card (prevIvl=45, postRelearnS=22.5 -> easy S~53.1) matches live (0 Deep)
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      ST[tLine.id] = { reps: 6, ivl: 45, S: 45, D: 5.0, ease: 2.5, due: dayStart - DAY, lastRev: dayStart - 46*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, leech: 0 };
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true;
+      startLine(false);
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      overrideLastGrade('shaky', { now: dayStart - 3600000 });
+      REVLOG[REVLOG.length - 1].ts = dayStart - 3600000;
+      ST[tLine.id].lastRev = dayStart - 3600000;
+      ST[tLine.id].due = dayStart - 3000000;
+      S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.isFromRetry = false;
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true;
+      startLine(false);
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      overrideLastGrade('easy', { now });
+      const liveShakyDeep = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      const coldShakyDeep = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      const coldShakyDeepOk = ST[tLine.id].S >= 30 && ST[tLine.id].prevIvl === 45 &&
+        pickBreakthroughCue(S.lastFinish) === null &&
+        liveShakyDeep.deepPromos === 0 && liveShakyDeep.firmPromos === 0 &&
+        coldShakyDeep.deepPromos === 0 && coldShakyDeep.firmPromos === 0;
+
+      // 3d. Positive control: non-relearning 'review' card (first.st==='review') with historical prevIvl=20 moving S=5 -> >=7 STILL counts 1 Firm live & reload
+      ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      ST[tLine.id] = { reps: 4, ivl: 5, S: 5.0, prevIvl: 20, D: 5.0, ease: 2.5, due: now - DAY, lastRev: now - 5*DAY, lapses: 1, s: 2, state: 'review', step: 0, seen: 1, leech: 0 };
+      REVLOG.push({ ts: dayStart - 5*DAY, id: tLine.id, gid: tLine.gid, q: 'good', st: 'review', ivl: 5, S: 5.0, D: 5.0, sec: 10, mp: 0 });
+      S.sel = tLine.id; S.line = tLine; S.startMode = 'full'; S.forceFullOnce = true;
+      startLine(false);
+      while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
+      const liveHistReview = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+      const coldHistReview = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+      const reviewHistPrevIvlStillPromotes = ST[tLine.id].S >= 7 && ST[tLine.id].S < 30 && ST[tLine.id].prevIvl === 20 &&
+        liveHistReview.firmPromos === 1 && coldHistReview.firmPromos === 1;
+
+      return {
+        hasPotter, smartAutoSkipNoTier1, smartPlayedFiresTier1, branchAutoSkipNoTier1, manualSharedAutoSkipNoTier1,
+        realSamePlyNoTier1, coldAbandonDeepOk, coldAgainFirmOk, coldShakyDeepOk, reviewHistPrevIvlStillPromotes
+      };
+    } finally {
+      Math.random = origRandom;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 Iter 3 regression check failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });

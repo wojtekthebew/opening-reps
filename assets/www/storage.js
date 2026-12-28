@@ -746,6 +746,7 @@ let S={
   runUndo:null, lastWrong:null, firstWrong:null, learnFocusNote:'',
   treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, subtreeFilter:null,
   planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
+  runPreLive:[], runPreAllAuto:false, runNewAutoPks:new Set(), todayDay:'', todayBeforeS:new Map(), todayNewAutoPks:new Set(),
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
   activeGids:PROFILE_PRESETS.nara.slice(), focusGids:['sc','dr'],
   gmFilter:{speeds:GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false},
@@ -935,6 +936,7 @@ async function applySavePayload(raw){
     await persistRepertoireToDisk();
   }
   DAILY_STAT.snap = null; saveDailyStat();
+  S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
   migratePosKeysForLegalEp();
   seedPosM();
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();

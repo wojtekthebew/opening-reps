@@ -840,6 +840,35 @@ function advanceNextLine(){
   startLine(true);
 }
 
+function captureRunPreSnapshots(line, now, minPly, opts){
+  const t = now || Date.now();
+  const startPly = typeof minPly === 'number' && minPly > 0 ? minPly : 0;
+  S.runPreLive = [];
+  S.runPreAllAuto = false;
+  if(!line || !line.keys) return;
+  const uPlies = getUserTurnPlies(line);
+  const sharedBeforePly = (opts && opts.preserveSharedPreAuto && typeof opts.sharedBeforePly === 'number') ? opts.sharedBeforePly : 0;
+  const sharedTurnedAuto = !!(opts && opts.preserveSharedPreAuto && S.runNewAutoPks && S.runNewAutoPks.size > 0 &&
+    uPlies.some(p => p < sharedBeforePly && S.runNewAutoPks.has(line.keys[p])));
+  S.runPreAllAuto = !sharedTurnedAuto && uPlies.length > 0 && uPlies.every(p => isAutoPos(line.keys[p], t, line.moves && line.moves[p]));
+  if(typeof GAME_SCAN !== 'undefined' && GAME_SCAN){
+    for(const p of uPlies){
+      if(p < startPly) continue;
+      const pk = line.keys[p];
+      if(!pk) continue;
+      const key = line.side + '|' + pk;
+      const lapse = GAME_SCAN.lapses && GAME_SCAN.lapses.get(key);
+      if(lapse && !lapse.resolved){
+        S.runPreLive.push({ kind: 'lapse', key, pk, ply: p, san: fmtPlySan(line, p) });
+      }
+      const hes = GAME_SCAN.hesitations && GAME_SCAN.hesitations.get(key);
+      if(hes && !hes.resolved){
+        S.runPreLive.push({ kind: 'hes', key, pk, ply: p, san: fmtPlySan(line, p) });
+      }
+    }
+  }
+}
+
 function startLine(fresh){
   cancelAutoNext();
   clearMisclickUndo(true);
@@ -859,6 +888,7 @@ function startLine(fresh){
   }
   if(!S.line){
     S.pos=startPos(); S.ply=0; S.last=null; S.done=true; S.graded=true; S.token++; S.lastFinish=null;
+    S.runPreLive=[]; S.runPreAllAuto=false; S.runNewAutoPks=new Set();
     if(S.mode==='blitz') cancelBlitzRun();
     setMsg('No lines in this tab yet — add lines via AI Sync, PGN Study, or Sandbox.','info');
     render(); return;
@@ -868,7 +898,7 @@ function startLine(fresh){
   S._keepUngradedReplay = false;
   S.ungradedReplay = keepUngraded;
   S.misclickUsed = false; S.plyFailCnt = {}; S.plyHintLevel = {};
-  S.altBranch=null; S.plyMissed=new Set(); S.plyHinted=new Set(); S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; S.linePausedMs=0; S.lineHiddenAt=0; S.lineHighlights=[]; S.lineNewAuto=0; S.lastFinish=null;
+  S.altBranch=null; S.plyMissed=new Set(); S.plyHinted=new Set(); S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; S.linePausedMs=0; S.lineHiddenAt=0; S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); S.lastFinish=null;
   S.lastWrong=null; S.firstWrong=null;
   S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
   Object.assign(S,{ply:0,pos:startPos(),selSq:-1,mistakes:0,hint:0,usedHint:false,last:null,done:false,graded:false,flash:-1,planRevealed:false,planOpen:false,planCollapsed:false,autoTo:0,intro:false,extIntro:false,spot:false,startReason:'',lineT0:Date.now()});
@@ -991,6 +1021,7 @@ function startLine(fresh){
   } else {
     S.autoTo=jumpPly;
   }
+  captureRunPreSnapshots(S.line, S.lineT0, S.mode === 'blitz' ? jumpPly : S.autoTo);
   if(S.mode==='blitz' && !S.blitz.active){
     setMsg('Press ▶ Start Run above to begin Blitz Survival!','info');
     render();
@@ -1095,7 +1126,12 @@ function play(m, byUser){
       }
       e.mv=mvK;
       savePosM();
-      if(!prevAuto && isAutoPos(pk, now, m) && S.mode==='drill') S.lineNewAuto++;
+      if(!prevAuto && isAutoPos(pk, now, m) && S.mode==='drill'){
+        S.lineNewAuto++;
+        if(S.runNewAutoPks) S.runNewAutoPks.add(pk);
+        if(typeof ensureTodayTracker === 'function') ensureTodayTracker(now);
+        if(S.todayNewAutoPks) S.todayNewAutoPks.add(pk);
+      }
     }
   }
   if(byUser){ S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; }
@@ -1114,7 +1150,7 @@ function play(m, byUser){
         savePosErr();
         if(prevSt < 3 && pe.streak === 3 && (S.mode==='drill'||S.spotDrill)){
           const mvLbl = (Math.floor(S.ply/2)+1)+(S.ply%2?'...':'.')+S.line.sans[S.ply];
-          S.lineHighlights.push({type:'fixed', text:mvLbl+' weak spot cleared (3/3)'});
+          S.lineHighlights.push({type:'fixed', ply:S.ply, mv:mvLbl, text:mvLbl+' weak spot cleared (3/3)'});
           showToast('Weak spot cleared: '+mvLbl);
         }
       }
@@ -1303,6 +1339,22 @@ function finish(){
       const testedDenom = (testedPlies.length + autoSkippedCnt) || userPlies.length || 1;
       const testedClean = Math.max(0, testedDenom - [...fullTouched].filter(p => p >= S.autoTo && userPlies.includes(p)).length);
       const acc = testedClean / testedDenom;
+      if(typeof ensureTodayTracker === 'function') ensureTodayTracker(nowFinish);
+      if(S.todayBeforeS && !S.todayBeforeS.has(S.line.id)){
+        const rbPre = recOf(S.line);
+        const preS = (rbPre.state === 'review')
+          ? (rbPre.S || rbPre.ivl || 0)
+          : (rbPre.state === 'relearning' ? Math.max(rbPre.S || 0, rbPre.postRelearnS || 0, rbPre.prevIvl || 0) : 0);
+        S.todayBeforeS.set(S.line.id, preS);
+      }
+      const priorClean = (REVLOG || []).filter(e =>
+        e && e.id === S.line.id && !e.abandoned && !e.flag && e.ovr !== 'shaky' &&
+        (e.q === 'good' || e.q === 'easy') && (e.mp || 0) === 0 && (e.sec || 0) > 0
+      );
+      const priorCleanCnt = priorClean.length;
+      const priorCleanBestSec = priorCleanCnt ? Math.min(...priorClean.map(e => e.sec)) : 0;
+      const nowAllAuto = userPlies.length > 0 && userPlies.every(p => isAutoPos(S.line.keys && S.line.keys[p], nowFinish, S.line.moves && S.line.moves[p]));
+      const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
       const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc});
       const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : ''));
       const revlogIdx = pushRevlog({
@@ -1314,11 +1366,12 @@ function finish(){
       });
       const missed=[...missedSet];
       S.lastFinish={
-        mode:'drill', line:S.line, before:r.before, res:r, elapsedSec, cleanCnt, totalUser, q,
+        mode:'drill', line:S.line, before:r.before, res:r, elapsedSec, cleanCnt, totalUser, q, usedHint:!!S.usedHint,
         gradeReason:gr.reason, gradeZone:gr.zone, isHesitation:gr.isHesitation, slowestMove, revlogIdx,
         firstSlipPly:(gr.primaryPly>=0?gr.primaryPly:(missed.length?Math.min(...missed):-1)),
         lastWrong:S.lastWrong||S.firstWrong||null,
-        highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto, overridden:null
+        highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto, overridden:null,
+        runPreLive:(S.runPreLive || []).slice(), newlyAllAuto, priorCleanCnt, priorCleanBestSec
       };
       maybeResetSession(Date.now());
       const countsForSession = !r.warmup && !r.retryCleared && !r.sameDayRepeat;
@@ -1428,7 +1481,13 @@ function altLine(m){
       || cands.find(x => isActiveLine(x.l));
   }
   if(!pick) return null;
-  const transposed = (pick.nextPly - 1 !== S.ply);
+  let samePrefix = (pick.nextPly - 1 === S.ply);
+  if(samePrefix && S.line.keys && pick.l.keys){
+    for(let p = 0; p < S.ply; p++){
+      if(S.line.keys[p] !== pick.l.keys[p]){ samePrefix = false; break; }
+    }
+  }
+  const transposed = !samePrefix;
   return { line: pick.l, nextPly: pick.nextPly, move: pick.l.moves[pick.nextPly - 1], transposed };
 }
 
@@ -1528,7 +1587,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
         else if(S.mode==='drill'){
           S.isFromRetry=false;
           S.autoTo = alt.transposed ? 0 : Math.min(S.autoTo, alt.nextPly-1);
-          if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); }
+          if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); }
           else {
             S.plyMissed=new Set([...S.plyMissed].filter(p=>p<alt.nextPly-1));
             S.plyHinted=new Set([...S.plyHinted].filter(p=>p<alt.nextPly-1));
@@ -1538,9 +1597,11 @@ function attemptMove(fromSq, toSq, chosenPromo){
             S.plyFailCnt = nf; S.plyHintLevel = nh;
             S.moveTimes = (S.moveTimes||[]).filter(t=>t.ply < alt.nextPly-1);
             S.plyTimeRecorded = new Set([...(S.plyTimeRecorded||[])].filter(p=>p < alt.nextPly-1));
+            S.lineHighlights = (S.lineHighlights||[]).filter(h=>h && typeof h.ply === 'number' && h.ply < alt.nextPly-1);
           }
           S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
+        captureRunPreSnapshots(S.line, Date.now(), alt.transposed ? (alt.nextPly - 1) : S.autoTo, { preserveSharedPreAuto: !alt.transposed, sharedBeforePly: alt.nextPly - 1 });
         S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
         S.lastWrong=null;
         if(alt.transposed || (S.firstWrong && S.firstWrong.ply >= alt.nextPly - 1)) S.firstWrong=null;

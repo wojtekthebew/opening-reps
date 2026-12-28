@@ -210,6 +210,100 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     )
     check("Real tap-through drill completes to Finish Card", ct_res["done"] and ct_res["graded"] and ct_res["hasFinishCard"] and ct_res["q"] == "good" and ct_res["hintDisabled"], str(ct_res))
 
+    # 3c. Milestone 1: Quiet Finish-Card breakthrough cue (.fc-cue) + Daily closing receipt (#dailyBar .db-done)
+    m1_res = page.evaluate(
+        """() => {
+            const now = Date.now();
+            const dayStart = studyDayStart(now);
+            const dk = localDayKey(new Date(now));
+            const savedSt = JSON.parse(JSON.stringify(ST));
+            const savedPm = JSON.parse(JSON.stringify(POS_M));
+            const savedPe = JSON.parse(JSON.stringify(POS_ERR));
+            const savedRl = JSON.parse(JSON.stringify(REVLOG));
+            const savedDaily = JSON.parse(JSON.stringify(DAILY_STAT));
+            const savedTab = S.tab;
+            const savedSel = S.sel;
+            const savedLine = S.line;
+            const savedDone = S.done;
+            const savedGraded = S.graded;
+            const savedLf = S.lastFinish;
+            const savedBypass = DAILY_STAT.bypassDay;
+            ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+            S.todayDay = ''; if (S.todayBeforeS) S.todayBeforeS.clear(); if (S.todayNewAutoPks) S.todayNewAutoPks.clear();
+
+            // A) Finish Card breakthrough cue (at most 1 .fc-cue even with multiple triggers, 0 overflow)
+            const qLines = ALL.filter(isQueueLine).slice(0, 3);
+            const [l1, l2, l3] = qLines;
+            const uPlies = getUserTurnPlies(l1);
+            S.mode = 'drill'; S.line = l1; S.done = true; S.graded = true;
+            S.lastFinish = {
+                mode: 'drill', line: l1, q: 'good', elapsedSec: 7, cleanCnt: uPlies.length, totalUser: uPlies.length,
+                before: { state: 'review', S: 5, ivl: 5, D: 5, leech: 0, s: 2, reps: 3, lapses: 0 },
+                res: { state: 'review', S: 11.4, ivl: 11, D: 4.8, leech: 0, s: 3, reps: 4, lapses: 0, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+                highlights: [], newAuto: 2, overridden: null,
+                runPreLive: [], newlyAllAuto: true, priorCleanCnt: 3, priorCleanBestSec: 12
+            };
+            render();
+            const cueEls = document.querySelectorAll('#idea .fc-hi .fc-cue');
+            const cueCnt = cueEls.length;
+            const cueTxt = cueCnt ? cueEls[0].textContent : '';
+            const fcBox = document.querySelector('#idea .fc-box');
+            const fcBoxRect = fcBox ? fcBox.getBoundingClientRect() : null;
+            const cueRect = cueCnt ? cueEls[0].getBoundingClientRect() : null;
+            const cueFitsBox = !!(fcBoxRect && cueRect && cueRect.right <= fcBoxRect.right + 1 && cueRect.left >= fcBoxRect.left - 1);
+            const fcNoOverflow = document.documentElement.scrollWidth <= window.innerWidth + 1;
+            const fcNoDupAuto = !document.querySelector('#idea .fc-hi').textContent.includes('now Automatic');
+
+            // B) Daily closing receipt when left === 0
+            S.tab = 0; S.sandbox = false; S.mode = 'drill';
+            ST[l1.id] = { reps: 4, ivl: 11, S: 11.4, D: 4.8, ease: 2.5, due: now + 11*DAY, lastRev: now, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+            ST[l2.id] = { reps: 6, ivl: 34, S: 34.2, D: 4.5, ease: 2.5, due: now + 34*DAY, lastRev: now, lapses: 0, s: 5, state: 'review', step: 0, seen: 1 };
+            ST[l3.id] = { reps: 3, ivl: 4, S: 4.0, D: 5.0, ease: 2.5, due: now + 4*DAY, lastRev: now, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+            ensureTodayTracker(now);
+            S.todayBeforeS.set(l1.id, 5.0);
+            S.todayBeforeS.set(l2.id, 24.0);
+            S.todayBeforeS.set(l3.id, 2.0);
+            REVLOG.push(
+                { ts: dayStart + 1000, id: l1.id, gid: l1.gid, q: 'good', st: 'review', ivl: 11, S: 11.4, D: 4.8, sec: 10, mp: 0 },
+                { ts: dayStart + 2000, id: l2.id, gid: l2.gid, q: 'good', st: 'review', ivl: 34, S: 34.2, D: 4.5, sec: 14, mp: 0 },
+                { ts: dayStart + 3000, id: l3.id, gid: l3.gid, q: 'good', st: 'review', ivl: 4, S: 4.0, D: 5.0, sec: 12, mp: 0 }
+            );
+            const pkA = l1.keys[uPlies[0]];
+            POS_M[pkA] = { ok: 3, last: dayStart + 1500, bad: 0, S: 10.0, mv: moveKeyOf(l1.moves[uPlies[0]]) };
+            DAILY_STAT.day = dk; DAILY_STAT.bypassDay = '';
+            DAILY_STAT.snap = { v: 6, ids: [l1.id, l2.id, l3.id], revIds: [l1.id, l2.id, l3.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+            renderDailyBar();
+            const bar = document.getElementById('dailyBar');
+            const rcptEl = bar ? bar.querySelector('.db-done .db-rcpt') : null;
+            const keepBtn = document.getElementById('dbKeepBtn');
+            const rcptTxt = rcptEl ? rcptEl.textContent : '';
+            const barRect = bar ? bar.getBoundingClientRect() : null;
+            const btnRect = keepBtn ? keepBtn.getBoundingClientRect() : null;
+            const barNoOverflow = !!(bar && bar.scrollWidth <= bar.clientWidth + 2 && document.documentElement.scrollWidth <= window.innerWidth + 1);
+            const keepBtnOk = !!(barRect && btnRect && btnRect.width > 40 && btnRect.height > 14 && btnRect.right <= barRect.right + 1 && btnRect.left >= barRect.left - 1);
+
+            // Restore clean state so subsequent E2E checks remain unaffected
+            ST = savedSt; POS_M = savedPm; POS_ERR = savedPe; REVLOG = savedRl; DAILY_STAT = savedDaily;
+            DAILY_STAT.bypassDay = savedBypass;
+            S.todayDay = ''; if (S.todayBeforeS) S.todayBeforeS.clear(); if (S.todayNewAutoPks) S.todayNewAutoPks.clear();
+            S.tab = savedTab; S.sel = savedSel; S.line = savedLine; S.done = savedDone; S.graded = savedGraded; S.lastFinish = savedLf;
+            save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
+            buildTabs(); buildSel(); render();
+
+            return { cueCnt, cueTxt, cueFitsBox, fcNoOverflow, fcNoDupAuto, rcptTxt, barNoOverflow, keepBtnOk };
+        }"""
+    )
+    check(
+        "M1 Finish-Card .fc-cue renders single pill cleanly with 0 overflow",
+        m1_res["cueCnt"] == 1 and "Entered Firm 7d+" in m1_res["cueTxt"] and m1_res["cueFitsBox"] and m1_res["fcNoOverflow"] and m1_res["fcNoDupAuto"],
+        str(m1_res),
+    )
+    check(
+        "M1 #dailyBar .db-done renders calm closing receipt with unclipped #dbKeepBtn and 0 overflow",
+        "3 done" in m1_res["rcptTxt"] and "1 Firm, 1 Deep" in m1_res["rcptTxt"] and "+1 auto" in m1_res["rcptTxt"] and "12s avg" in m1_res["rcptTxt"] and m1_res["barNoOverflow"] and m1_res["keepBtnOk"],
+        str(m1_res),
+    )
+
     # 4. Real backup import & reload persistence (v: 6 snap)
     if backup_raw:
         imp_ok = page.evaluate("(raw) => applySavePayload(raw)", backup_raw)
