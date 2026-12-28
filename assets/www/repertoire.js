@@ -8298,153 +8298,994 @@ window.DATA = [
     "side": "b",
     "lines": [
       {
-        "id": "dr_yug_9bc4",
-        "n": "Yugoslav 9.Bc4 (Soltis 12.h4 h5!)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Ne5 12.h4 h5 13.Bg5 Rc5 14.Kb1 b5 15.g4 hxg4 16.f4 Nc4 17.Bxc4 Rxc4 18.h5 Nxh5 19.Nde2 Re8",
-        "i": "Mainline Soltis Yugoslav: lock the h-file with 12...h5! before jumping to c4, lift ...Rc5, then race ...b5 and ...Rxc4.",
+        "id": "dr_yug_bc4_14a3_16nd5",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (14.a3 b4 16.Nd5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h4 a5 14.a3 b4 15.axb4 axb4 16.Nd5 Nxd5 17.Bxg7 Kxg7 18.exd5 Kg8",
+        "i": "Main Topalov-style Yugoslav line: trade on d4, storm with ...b5/...a5/...b4, simplify knights on d5, and tuck ...Kg8 safely.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
+          "g": "Generate fast queenside counterplay with ...b5-b4 and ...a5 before White breaks through on the h-file.",
+          "b": "...b5-b4 opening the a-file and undermining c3; ...h5 if White pushes h5.",
+          "r": "Rc8 down the c-file, Bd7 eyeing a4/b5, and ...Kg8 tucking the king.",
+          "w": "White wants h4-h5 plus Bxg7 and Qd4-h8 mating threats.",
           "a": [
-            "b:e5-c4",
             "g:b7-b5",
+            "g:a7-a5",
+            "b:f6-d5",
             "r:h5"
           ]
         },
-        "t": "core",
         "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "17": "Develops and eyes the c-file while stepping away from pins.",
-          "19": "Puts the rook on the half-open c-file aiming straight at c3/c2.",
-          "21": "Heads for c4/c5 while opening the rook and hitting b3.",
-          "23": "Lock the kingside with 12...h5! before jumping to c4 — skipping it allows 13.Bxc4 Rxc4 14.h5! Nxh5 15.g4 ripping open the h-file.",
-          "25": "Prepares ...b5 and the thematic ...Rxc3 exchange sac while guarding the 5th rank.",
-          "27": "Launches direct queenside counterplay with ...b5-b4.",
-          "31": "Now jump to c4 with tempo—stripping White’s key bishop safely.",
-          "35": "Grabs the h5 pawn cleanly; plan ...Re8, ...b4, and ...Qa5/...Qc7."
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
         }
       },
       {
-        "id": "dr_yug_12kb1",
-        "n": "Yugoslav 9.Bc4 12.Kb1 Nc4 13.Bxc4 Rxc4",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Ne5 12.Kb1 Nc4 13.Bxc4 Rxc4 14.g4 h5",
-        "i": "Against prophylactic 12.Kb1 (no h4 yet), trade off Bb3 via ...Nc4, then clamp 14.g4 with 14...h5! before launching queenside play with ...Qb8 and ...b5.",
+        "id": "dr_yug_bc4_14a3_16na2",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (16.Na2 Be6!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h4 a5 14.a3 b4 15.axb4 axb4 16.Na2 Be6 17.Bxe6 fxe6 18.Qxb4 Ra8 19.Qb3 Qa5 20.Bxf6 Bxf6 21.Nb4 Kf7",
+        "i": "When 16.Na2 hits b4, counter with 16...Be6! offering the b4 pawn to seize the a-file with ...Ra8 and ...Qa5.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
-          "g": "Attack White’s castled king down the c-file and Bg7 diagonal.",
-          "b": "...b7-b5 and ...d6-d5.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "White’s h4-h5 + Bh6 attack.",
+          "g": "Trade off the dangerous Bb3 bishop and invade on the open a-file after ...Ra8 and ...Qa5.",
+          "b": "...b4 already opened the a-file; follow with ...Ra8 and ...Qa5 hitting a2.",
+          "r": "Be6 clearing Bb3, Ra8-Qa5 battery, and ...Kf7 securing the king.",
+          "w": "White takes on b4 hoping to hold the queenside with Nb4 and Bxf6.",
           "a": [
-            "b:e5-c4",
-            "g:b7-b5",
+            "b:d7-e6",
+            "g:c8-a8",
+            "g:d8-a5",
+            "r:b4"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_14h5_15bd5",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (14.h5 a4 15.Bd5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h4 a5 14.h5 a4 15.Bd5 e5 16.Be3 b4 17.Ne2 Qc7 18.hxg6 Nxd5 19.exd5 Bf5 20.gxh7+ Kh8 21.c3 bxc3 22.Nxc3 e4",
+        "i": "Against 14.h5, push 14...a4! kicking Bb3; after 15.Bd5 hit back with ...e5, ...b4, ...Qc7, and ...Bf5 tearing open c2.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Ignore the h-pawn sacrifice and slam open White's castled king along the c-file with ...Qc7 and ...bxc3.",
+          "b": "...a4 driving Bb3 back, ...e5 kicking Bd4, and ...b4/...bxc3 cracking c3.",
+          "r": "Qc7 lining up on c2, Bf5 joining the attack, and ...e4 smashing the center.",
+          "w": "White pushes hxg6/gxh7+ trying to clear the h-file for mate.",
+          "a": [
+            "g:a5-a4",
+            "b:d8-c7",
+            "b:d7-f5",
+            "r:h7"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_14h5_15bxf6",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (14.h5 a4 15.Bxf6)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h4 a5 14.h5 a4 15.Bxf6 Bxf6",
+        "i": "If White grabs 15.Bxf6 before retreating Bb3, recapture 15...Bxf6 keeping Bb3 trapped; meet 16.hxg6 with 16...e6! shutting the diagonal.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Keep the Bb3 bishop trapped on b3 while retaining the dark-squared bishop on the long diagonal.",
+          "b": "Meet 16.hxg6 with 16...e6! keeping f7 guarded, then ...axb3 wins material.",
+          "r": "Bxf6 controlling d4 and g7, Rc8 ready on c3, and ...axb3.",
+          "w": "Watch for hxg6 sacrifices opening the h-file before you play ...e6.",
+          "a": [
+            "g:g7-f6",
+            "g:a4-b3",
+            "r:b3",
+            "r:h7"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4.",
+          "29": "Keeps Bb3 trapped; meet 16.hxg6 with 16...e6!"
+        }
+      },
+      {
+        "id": "dr_yug_bc4_14a4",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (14.a4 bxa4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h4 a5 14.a4 bxa4 15.Nxa4 Bxa4 16.Bxa4 Rc4 17.Bb3 Nxe4 18.fxe4 Rxd4 19.Qe3 Qb6 20.Rxd4 Bxd4",
+        "i": "Meet 14.a4 with 14...bxa4, trade on a4, invade with ...Rc4, and answer 17.Bb3 with the tactic 17...Nxe4! winning the d4 bishop.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Punish White's attempt to freeze the queenside using the pin and deflection tactic 17...Nxe4!.",
+          "b": "...bxa4 opening the a-file and undermining d4 via ...Rc4.",
+          "r": "Rc4 hitting d4 and a4, then ...Nxe4 and ...Qb6 pin/skewering the board.",
+          "w": "White tries Nxa4/Bxa4 to stall the pawn storm and trade queenside attackers.",
+          "a": [
+            "b:c8-c4",
+            "g:f6-e4",
+            "b:d8-b6",
+            "r:d4"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_13kb1",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (13.Kb1 b4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.Kb1 b4 14.Nd5 Nxd5 15.Bxg7 Kxg7 16.Bxd5 Qb6",
+        "i": "Against slow 13.Kb1, push 13...b4 immediately; after 14.Nd5 Nxd5 15.Bxg7 Kxg7 16.Bxd5, swing 16...Qb6 pressuring the center and queenside.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Seize queenside space immediately with ...b4 and activate the queen via ...Qb6 targeting b2 and d4.",
+          "b": "...b4 kicking Nc3 away, followed by ...a5-a4 against Kb1.",
+          "r": "Queen to b6 eyeing f2/b2 while Rc8 stays on the c-file.",
+          "w": "White hopes Bxg7 and Bxd5 slows your attack after Kb1.",
+          "a": [
+            "g:b5-b4",
+            "b:d8-b6",
+            "g:a7-a5",
+            "r:b2"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_13nd5",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (13.Nd5 Nxd5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.Nd5 Nxd5 14.Bxg7 Kxg7 15.exd5 a5 16.a3 Qb6 17.h4 h5",
+        "i": "After 13.Nd5 Nxd5 14.Bxg7 Kxg7 15.exd5, clamp down with 15...a5, 16...Qb6, and 17...h5 stopping White's h-file attack cold.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Neutralize White's kingside play with ...h5 while keeping a raging queenside attack with ...a5-a4 and ...Qb6.",
+          "b": "...a5-a4 pushing back Bb3 and ...h5 locking the kingside.",
+          "r": "Qb6 eyeing d4/b2 with Rc8 dominating the c-file.",
+          "w": "White wants h4-h5 opening lines toward your exposed king on g7.",
+          "a": [
+            "g:a7-a5",
+            "b:d8-b6",
+            "g:h7-h5",
+            "r:h5"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_13g4",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (13.g4 a5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.g4 a5 14.g5 Nh5 15.Bxg7 Kxg7 16.a3 b4 17.axb4 axb4",
+        "i": "When White rushes 13.g4, hit back immediately with 13...a5! and retreat 14...Nh5; once the bishops trade, ...b4 opens the a-file.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Race ...a5 and ...b4 straight down the queenside while ...Nh5 takes the sting out of White's g-pawn push.",
+          "b": "...a5-a4 and ...b4 smashing through on the a- and c-files.",
+          "r": "Nh5 blocking h4-h5/f4 ideas while Rc8 supports queenside breaks.",
+          "w": "White plans g5, h4, and Bxg7 trying to pull your king forward.",
+          "a": [
+            "g:a7-a5",
+            "b:f6-h5",
+            "g:b5-b4",
+            "r:g5"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_13bxa7_b3",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (13.Bxa7 b4 19.b3)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.Bxa7 b4 14.Ne2 Qa5 15.Bd4 e5 16.Be3 d5 17.exd5 Ba4 18.Bxa4 Qxa4 19.b3 Qxa2 20.c3 Qxb3 21.Qc2 Qa3+ 22.Qb2 Nxd5",
+        "i": "If White grabs the poisoned pawn 13.Bxa7, trap the attack with ...b4, ...Qa5, ...e5, ...d5, and ...Ba4; meet 19.b3 with ...Qxa2! crashing in.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Punish greedy 13.Bxa7 by ripping open the center (...e5, ...d5) and sacrificing around White's king.",
+          "b": "...b4 kicking Ne2, ...e5 and ...d5 blasting open the position.",
+          "r": "Qa5-a4 battery, Ba4 deflecting Bb3, and ...Qxa2 mate threats.",
+          "w": "White tries to survive a pawn up by playing b3 and c3.",
+          "a": [
+            "g:b5-b4",
+            "b:d8-a5",
+            "b:a5-a2",
+            "r:a2"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_13bxa7_kb1",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (13.Bxa7 b4 19.Kb1)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.Bxa7 b4 14.Ne2 Qa5 15.Bd4 e5 16.Be3 d5 17.exd5 Ba4 18.Bxa4 Qxa4 19.Kb1 Nxd5",
+        "i": "Against 13.Bxa7 and 19.Kb1 (avoiding b3), snatch back the d5 pawn with 19...Nxd5 keeping crushing pressure against White's king.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Regain the pawn with 19...Nxd5 while maintaining total control over the light squares and White's king.",
+          "b": "...b4, ...e5, and ...d5 already tore apart White's center.",
+          "r": "Nxd5 centralized with Qa4 attacking b2/c2/a2 and Rc8 behind.",
+          "w": "White hopes Kb1 steps away from checks on the a-file.",
+          "a": [
+            "b:f6-d5",
+            "g:d8-a4",
+            "r:b2",
             "r:c2"
           ]
         },
-        "t": "core",
         "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "23": "Since White hasn’t played h4 yet, grab c4 cleanly to trade off the dangerous Bb3 bishop.",
-          "27": "Clamps g4/h4 immediately so White’s kingside pawn storm loses its sting before your ...Qb8 and ...b5 counterplay!"
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4."
         }
       },
       {
-        "id": "dr_yug_12bh6",
-        "n": "Yugoslav 9.Bc4 12.Bh6 (13...Rxc3!)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Ne5 12.Bh6 Bxh6 13.Qxh6 Rxc3 14.bxc3 Qa5 15.Kb1 Rc8",
-        "i": "Famous Dragon exchange sacrifice: meet 12.Bh6 with ...Bxh6, then ...Rxc3! to rip open White’s king.",
+        "id": "dr_yug_bc4_12qxd4_fxg4",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (12.Qxd4 Ng4! 13.fxg4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Qxd4 Ng4 13.fxg4 Bxd4",
+        "i": "Meet 12.Qxd4? with the classic Dragon discovery 12...Ng4!: 13.fxg4 walks straight into 13...Bxd4 winning the queen.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Tactical Trap",
+          "g": "Exploit the unprotected d4 queen along the h8-a1 diagonal with 12...Ng4! hitting Be3 simultaneously.",
+          "b": "No pawn breaks needed; the discovered attack wins material directly.",
+          "r": "Ng4 clears Bg7 onto Qd4 while double-attacking Be3.",
+          "w": "13.fxg4 loses the queen to 13...Bxd4.",
+          "a": [
+            "b:f6-g4",
+            "g:g7-d4",
+            "r:d4"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4.",
+          "23": "Discovers Bg7 on Qd4 while attacking Be3."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_12qxd4_qxa7",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (12.Qxd4 Ng4! 13.Qxa7)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Qxd4 Ng4 13.Qxa7 Nxe3 14.Qxe3 Bxc3 15.bxc3 Qa5 16.Rd3 Bb5",
+        "i": "If White tries 13.Qxa7 saving the queen, grab 13...Nxe3 14.Qxe3 Bxc3 15.bxc3 Qa5 hitting c3 and bringing ...Bb5 into the attack.",
+        "k": "",
+        "t": "core",
         "p": {
           "st": "Opposite Castling",
-          "g": "Attack White’s castled king down the c-file and Bg7 diagonal.",
-          "b": "...b7-b5 and ...d6-d5.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "White’s h4-h5 + Bh6 attack.",
+          "g": "Shatter White's queenside pawn shelter with ...Bxc3 and hunt the exposed king down the c- and a-files.",
+          "b": "...Qa5 and ...Bb5 hitting c3 and cutting off the king.",
+          "r": "Nxe3 eliminates the bishop pair; ...Bxc3 wrecks c2/c3.",
+          "w": "White grabbed a7 hoping the extra pawn outweighs the ruined king.",
           "a": [
-            "b:e5-c4",
-            "g:b7-b5",
+            "b:f6-g4",
+            "g:g7-c3",
+            "b:d8-a5",
+            "r:c3"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4.",
+          "23": "Discovers Bg7 on Qd4 while attacking Be3."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_12qxd4_qd2",
+        "n": "Yugoslav 9.Bc4 11...Nxd4 (12.Qxd4 Ng4! 13.Qd2)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Nxd4 12.Qxd4 Ng4 13.Qd2 Nxe3 14.Qxe3 Bxc3 15.bxc3 Qa5",
+        "i": "After 13.Qd2 Nxe3 14.Qxe3, smash White's king shelter with 14...Bxc3 15.bxc3 Qa5 attacking c3 and threatening ...Rxc3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Ruined White queenside pawns give Black lasting attacking play with ...Qa5 targeting c3.",
+          "b": "...Rxc3 or ...b5-b4 further tearing open White's king.",
+          "r": "Qa5 hitting c3/a2 backed up by Rc8 on the half-open c-file.",
+          "w": "White tries to defend c3 passively with Rd3 or Kb1.",
+          "a": [
+            "b:f6-g4",
+            "g:g7-c3",
+            "b:d8-a5",
+            "r:c3"
+          ]
+        },
+        "c": {
+          "21": "Practical counterattacking choice over 11...Ne5, preparing ...b5 and ...a5-a4.",
+          "23": "Discovers Bg7 on Qd4 while attacking Be3."
+        }
+      },
+      {
+        "id": "dr_yug_bc4_10h4_rc8",
+        "n": "Yugoslav 9.Bc4 10.h4 Rc8 (11.Bb3 Nxd4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.h4 Rc8 11.Bb3 Nxd4 12.Bxd4 b5 13.h5 a5 14.hxg6 hxg6 15.a3 b4 16.axb4 axb4 17.Nd5 e5",
+        "i": "Keep the same 10...Rc8 and 11...Nxd4 setup against 10.h4; after 13.h5 a5 14.hxg6 hxg6 15.a3 b4, strike back centrally with 17...e5!",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Answer White's early h4 push with rapid ...Rc8, ...b5, ...a5, and ...b4 before hitting d5/d4 with ...e5.",
+          "b": "...b5/...a5/...b4 opening lines on the queenside; ...e5 kicking the bishop.",
+          "r": "Rc8 targeting c2/c3 with ...e5 activating Bd7.",
+          "w": "White plays h4-h5 early to rip open the h-file before you finish attacking.",
+          "a": [
+            "g:c8-c3",
+            "g:b5-b4",
+            "b:e7-e5",
+            "r:h7"
+          ]
+        }
+      },
+      {
+        "id": "dr_yug_9ooo",
+        "n": "Yugoslav 9.O-O-O d5! (12.Bd4 e5 13.Bc5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Bd4 e5 13.Bc5 Be6 14.Ne4 Re8 15.h4 h6 16.g4 Qc7 17.g5 h5",
+        "i": "When White omits 9.Bc4 and castles long, strike immediately with 9...d5! After 12.Bd4 e5 13.Bc5, play ...Be6, ...Re8, ...h6, and lock the kingside with ...h5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Seize the initiative in the center with ...d5! and ...e5 while keeping White's kingside pawn storm contained with ...h5.",
+          "b": "...d5 central counterstrike followed by ...e5 and ...h5.",
+          "r": "Be6 guarding d5, Qc7 eyeing c2/h2, Re8 protecting e5.",
+          "w": "White pushes h4 and g4-g5 trying to drive your knight and pry open the h-file.",
+          "a": [
+            "g:d6-d5",
+            "b:e7-e5",
+            "g:h6-h5",
+            "r:g5"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_12nxd5_qc5_bd4",
+        "n": "Yugoslav 9.O-O-O d5 (12.Nxd5 14.Qc5 15.Bd4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 13.Qxd5 Qc7 14.Qc5 Qb7 15.Bd4 Bf5 16.Bxg7 Rac8 17.Qxf5 gxf5 18.Bxf8 Kxf8",
+        "i": "Meeting 12.Nxd5 cxd5 13.Qxd5 Qc7, if White trades via 14.Qc5 Qb7 15.Bd4, activate 15...Bf5! and 16...Rac8 forcing a winning counterattack.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Sacrifice pawns temporarily to trap White's king and exploit the unguarded c2 square via ...Qc7 and ...Bf5.",
+          "b": "...cxd5 opens the c-file and creates tactical threats along b2/c2.",
+          "r": "Qc7-b7, Bf5 pinning c2, and Rac8 swarming the c-file.",
+          "w": "White grabbed d5 and hopes to swap queens cleanly into an endgame.",
+          "a": [
+            "b:d8-c7",
+            "b:c8-f5",
+            "g:a8-c8",
             "r:c2"
           ]
         },
-        "t": "core",
         "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "23": "Trade bishops immediately—it unlocks the exchange sacrifice on c3.",
-          "25": "Classic Dragon exchange sac! Shatters White’s c-pawns and exposes the king.",
-          "27": "Hits both c3 and a2 while keeping ...Rc8 ready.",
-          "29": "Swings the second rook straight down the c-file into the attack."
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
         }
       },
       {
-        "id": "dr_yug_10h4",
-        "n": "Yugoslav 9.Bc4 10.h4 (Soltis 10...h5)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.h4 h5 11.O-O-O Rc8 12.Bb3 Ne5 13.Kb1 Nc4 14.Bxc4 Rxc4",
-        "i": "When White delays castling for 10.h4, answer with the Soltis clamp 10...h5 to freeze the h-pawn.",
+        "id": "dr_yug_9ooo_12nxd5_qc5_qa3",
+        "n": "Yugoslav 9.O-O-O d5 (12.Nxd5 14.Qc5 15.Qa3)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 13.Qxd5 Qc7 14.Qc5 Qb7 15.Qa3 Bf5 16.Bd3 Rab8 17.b3 Qc6",
+        "i": "After 14.Qc5 Qb7 15.Qa3, develop with tempo via 15...Bf5 hitting c2, then double on the b- and c-files with ...Rab8 and ...Qc6.",
+        "k": "",
+        "t": "core",
         "p": {
-          "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
+          "st": "Open Center",
+          "g": "Generate crushing pressure against c2 and b2 after White's queen wanders to a3.",
+          "b": "...cxd5 leaves open b- and c-files aimed straight at Kb1/Kc1.",
+          "r": "Bf5 hammering c2, Rab8 pinning b2, and Qc6 renewing threats.",
+          "w": "White plays b3 hoping to stabilize the queenside.",
           "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:h5"
+            "b:c8-f5",
+            "g:a8-b8",
+            "b:b7-c6",
+            "r:c2"
           ]
         },
-        "t": "core",
         "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "19": "Stops h4-h5 cold so White must invest extra moves to open the h-file.",
-          "25": "With h5 already in place, ...Nc4 safely removes White’s strong bishop."
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
         }
       },
       {
-        "id": "dr_yug_10h4_bg5",
-        "n": "Yugoslav 9.Bc4 10.h4 h5 11.O-O-O Rc8 12.Bb3 Ne5 13.Bg5",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.h4 h5 11.O-O-O Rc8 12.Bb3 Ne5 13.Bg5 Rc5 14.Kb1 b5",
-        "i": "Against the Soltis 13.Bg5 setup, lift the rook to c5 and push ...b5 to launch queenside counterplay.",
+        "id": "dr_yug_9ooo_12nxd5_qxa8_bd3",
+        "n": "Yugoslav 9.O-O-O d5 (14.Qxa8 Bf5! 16.Bd3)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 13.Qxd5 Qc7 14.Qxa8 Bf5 15.Qxf8+ Kxf8 16.Bd3 Qe5 17.Bxf5 Qxe3+ 18.Kb1 Qb6 19.b3 gxf5",
+        "i": "White grabbing the rook with 14.Qxa8? runs into 14...Bf5! threatening mate on c2; after 15.Qxf8+ Kxf8 16.Bd3, play 16...Qe5! and 18...Qb6 winning.",
+        "k": "",
+        "t": "core",
         "p": {
-          "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
+          "st": "Tactical Trap",
+          "g": "Force mate threats on c2 and b2 after White gets greedy on a8.",
+          "b": "Direct piece threats along the h8-a1 and h7-b1 diagonals.",
+          "r": "Bf5 threatening ...Qxc2#, then Qe5-Qb6 hitting b2 and e3.",
+          "w": "White returns the queen to escape mate, leaving an exposed king.",
           "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:h5"
+            "b:c8-f5",
+            "b:c7-e5",
+            "g:e5-b6",
+            "r:c2"
           ]
         },
-        "t": "core",
         "c": {
-          "25": "Prophylactic rook lift preparing ...b5 and ...Rxc3 ideas.",
-          "27": "Starts direct queenside counterplay with ...b5-b4."
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
         }
       },
       {
-        "id": "dr_yug_10h4_bh6",
-        "n": "Yugoslav 9.Bc4 10.h4 h5 11.O-O-O Rc8 12.Bb3 Ne5 13.Bh6",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.h4 h5 11.O-O-O Rc8 12.Bb3 Ne5 13.Bh6 Bxh6 14.Qxh6 Rxc3 15.bxc3 Qa5",
-        "i": "Even with 10...h5 on the board, 13.Bh6 runs straight into the thematic ...Bxh6 and ...Rxc3! exchange sac.",
+        "id": "dr_yug_9ooo_12nxd5_qxa8_rd2",
+        "n": "Yugoslav 9.O-O-O d5 (14.Qxa8 Bf5! 16.Rd2)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 13.Qxd5 Qc7 14.Qxa8 Bf5 15.Qxf8+ Kxf8 16.Rd2 Qb8",
+        "i": "If White defends c2 with 16.Rd2 after 14.Qxa8 Bf5!, slide 16...Qb8 hitting b2 and trapping White's king and queen-side pieces under a decisive attack.",
+        "k": "",
+        "t": "core",
         "p": {
-          "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
+          "st": "Tactical Trap",
+          "g": "Keep maximum attacking heat on b2 and the open dark squares after winning White's queen for two rooks.",
+          "b": "Direct queen invasion down the b-file via ...Qb8.",
+          "r": "Bf5 slicing c2, Bg7 firing down the long diagonal, Qb8 hitting b2.",
+          "w": "White tries Rd2 to guard c2 laterally.",
           "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:h5"
+            "b:c8-f5",
+            "b:c7-b8",
+            "r:b2"
           ]
         },
-        "t": "core",
         "c": {
-          "25": "Swap on h6—sets up ...Rxc3!",
-          "27": "Shatters White’s king shelter with tempo on c3."
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_12nxd5_qc4",
+        "n": "Yugoslav 9.O-O-O d5 (12.Nxd5 14.Qc4 Qe5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 13.Qxd5 Qc7 14.Qc4 Qe5",
+        "i": "When White retreats 14.Qc4 instead of Qc5, centralize 14...Qe5! hitting b2 and threatening ...Qxb2+ / ...Be6 with overwhelming initiative.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Dominate the long diagonal and seize immediate mate/material threats against b2.",
+          "b": "...Be6 coming with tempo on the c4 queen.",
+          "r": "Qe5 aiming at b2 and e3 alongside Bg7.",
+          "w": "White must defend b2 accurately or drop the game on the spot.",
+          "a": [
+            "b:c7-e5",
+            "g:g7-b2",
+            "r:b2"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_10nxc6_qg5",
+        "n": "Yugoslav 9.O-O-O d5 (10.Nxc6 13.Qg5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Nxc6 bxc6 11.Bh6 Bxh6 12.Qxh6 e5 13.Qg5 Qd6 14.exd5 cxd5",
+        "i": "Against 10.Nxc6 bxc6 11.Bh6 Bxh6 12.Qxh6, plant 12...e5; meet 13.Qg5 with 13...Qd6! defending d5 and keeping a solid central pawn mass.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Hold the strong ...d5/...e5 pawn center cleanly after trading dark-squared bishops.",
+          "b": "...Rb8 and ...Qb6 targeting b2 once the center stabilizes.",
+          "r": "Qd6 shielding d5 and f6 while preparing ...Rb8.",
+          "w": "White tries Qg5 and exd5 to disrupt your central duo.",
+          "a": [
+            "b:e7-e5",
+            "b:d8-d6",
+            "g:a8-b8",
+            "r:d5"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_10nxc6_h4",
+        "n": "Yugoslav 9.O-O-O d5 (10.Nxc6 13.h4 d4!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Nxc6 bxc6 11.Bh6 Bxh6 12.Qxh6 e5 13.h4 d4 14.h5 Be6 15.hxg6 fxg6 16.g4 Qa5 17.g5 dxc3 18.gxf6 cxb2+ 19.Kxb2 Rab8+ 20.Kc1 Rf7",
+        "i": "When White pushes 13.h4 instead of Qg5, shove 13...d4! right into the face of Nc3, launch ...Qa5 and ...dxc3, and rip open White's king.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Win the pawn race with the decisive central wedge 13...d4! followed by ...Qa5 and ...Rab8+.",
+          "b": "...d4 cracking c3 and ...dxc3 opening the b-file directly to Kb2.",
+          "r": "Be6 guarding g4/c4, Qa5 attacking a2, Rab8+ blasting open White's king.",
+          "w": "White tries hxg6 and gxf6 mating ideas on the kingside.",
+          "a": [
+            "g:d5-d4",
+            "b:d8-a5",
+            "g:a8-b8",
+            "r:c1"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_10nxc6_exd5",
+        "n": "Yugoslav 9.O-O-O d5 (10.Nxc6 11.exd5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Nxc6 bxc6 11.exd5 cxd5",
+        "i": "If White avoids Bh6 and takes 11.exd5, recapture 11...cxd5 transposing straight into the 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5 complex.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Gain a strong central pawn duo and open the b- and c-files by transposing into the main ...cxd5 lines.",
+          "b": "...d4 or ...Rb8 pressing b2.",
+          "r": "Queen to c7/b6 and rook to b8 aiming at White's castled king.",
+          "w": "Watch for Nxd5 tactics on the isolated/hanging d5 pawn.",
+          "a": [
+            "g:c6-d5",
+            "b:a8-b8",
+            "r:d5"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4.",
+          "21": "Transposes to 10.exd5 Nxd5 11.Nxc6 bxc6 12.Nxd5 cxd5."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_10kb1_nxd4",
+        "n": "Yugoslav 9.O-O-O d5 (10.Kb1 Nxd4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Kb1 Nxd4 11.Bxd4 dxe4 12.fxe4 Be6 13.Be2 Qa5 14.a3 Rfd8 15.Qe3 Rac8 16.h3 a6 17.g4 b5",
+        "i": "Against prophylactic 10.Kb1, liquidate with 10...Nxd4 11.Bxd4 dxe4 12.fxe4 Be6 and launch ...Qa5, ...Rfd8, ...Rac8, and ...b5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Develop smoothly with central pressure on d4/e4 and a direct queenside pawn march ...a6/...b5.",
+          "b": "...dxe4 opening the d-file; ...b5 attacking queenside cover.",
+          "r": "Qa5 putting pressure on a2, Rfd8 opposing the queen, Rac8 down the c-file.",
+          "w": "White pushes h3 and g4 to build a slower kingside storm.",
+          "a": [
+            "b:d8-a5",
+            "g:f8-d8",
+            "g:b7-b5",
+            "r:g4"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9ooo_10qe1_e5",
+        "n": "Yugoslav 9.O-O-O d5 (10.Qe1 e5!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Qe1 e5 11.Nxc6 bxc6 12.exd5 Nxd5 13.Bc4 Be6 14.Ne4 Qc7 15.Bc5 Rfd8 16.g4 Nf4 17.Bxe6 Nxe6",
+        "i": "Meet 10.Qe1 with 10...e5! forcing d4 away; after 11.Nxc6 bxc6 12.exd5 Nxd5, plant the knight actively via ...Qc7 and ...Nf4-e6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Control d4 and f4 while putting pressure on White's Bc5 and c2.",
+          "b": "...e5 gaining central space and ...Be6 defending d5.",
+          "r": "Nd5-f4-e6 hitting g2 and c5, Qc7 eyeing h2/c2.",
+          "w": "White tries Bc4 and Ne4 targeting d6/c5.",
+          "a": [
+            "g:e7-e5",
+            "b:d5-f4",
+            "b:f4-e6",
+            "r:c5"
+          ]
+        },
+        "c": {
+          "17": "Immediate central counterstrike when White omits 9.Bc4."
+        }
+      },
+      {
+        "id": "dr_yug_9g4_13h4_qa5",
+        "n": "Yugoslav 9.g4 Be6 (10.Nxe6 13.h4 Qa5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.g4 Be6 10.Nxe6 fxe6 11.O-O-O Ne5 12.Be2 Rc8 13.h4 Qa5 14.Kb1 Nfd7 15.Bd4 Nxf3 16.Bxf3 Rxf3 17.Bxg7 Kxg7",
+        "i": "Against 9.g4, plant 9...Be6! accepting doubled e-pawns for the open f-file, c-file, e5 outpost, and the tactical shot 15...Nxf3!.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Exploit the f-file and dark squares via ...Ne5, ...Rc8, ...Qa5, and ...Nfd7-f3.",
+          "b": "Direct piece pressure along f- and c-files (plus ...Rxc3 sacrifices).",
+          "r": "Ne5-c4/f3, Rc8, Qa5, and Rf3 seizing the kingside.",
+          "w": "White plays h4-h5 and Bd4 trying to liquidate Bg7.",
+          "a": [
+            "b:c6-e5",
+            "g:a8-c8",
+            "b:d8-a5",
+            "r:f3"
+          ]
+        }
+      },
+      {
+        "id": "dr_class_be2_rc8_16kh1",
+        "n": "Classical 6.Be2 (10.f4 Rc8 16.Kh1)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Be3 Nc6 9.Nb3 Be6 10.f4 Rc8 11.Bf3 Bc4 12.Rf2 e5 13.Rd2 Qc7 14.Rxd6 exf4 15.Bxf4 Ne8 16.Kh1 Nxd6",
+        "i": "In the Classical 6.Be2, coordinate 10...Rc8 and 11...Bc4; punish 13.Rd2 Qc7 14.Rxd6? with 14...exf4 15.Bxf4 Ne8! winning back the exchange.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Exploit the active g7 bishop and c-file pressure, punishing premature central grabs like Rxd6 with forks/pins.",
+          "b": "...e5 cracking the center and freeing Ne8/Bc4.",
+          "r": "Rc8, Bc4 seizing the dark squares, Qc7/Ne8 winning d6 back.",
+          "w": "White wants f4-f5 or Rxd6 disrupting your d6 pawn.",
+          "a": [
+            "g:e7-e5",
+            "b:e6-c4",
+            "b:f6-e8",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "dr_class_be2_rc8_16bg3",
+        "n": "Classical 6.Be2 (10.f4 Rc8 16.Bg3 Nxd6)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Be3 Nc6 9.Nb3 Be6 10.f4 Rc8 11.Bf3 Bc4 12.Rf2 e5 13.Rd2 Qc7 14.Rxd6 exf4 15.Bxf4 Ne8 16.Bg3 Nxd6 17.Bxd6 Bd4+ 18.Nxd4 Qxd6 19.Nxc6 Qxc6",
+        "i": "If White avoids Kh1 and drops 16.Bg3 after 15...Ne8!, take 16...Nxd6 17.Bxd6 and hit the intermediate check 17...Bd4+! keeping a clean win.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Use the Bg7-d4+ intermediate check to secure the d6 rook grab while simplifying safely.",
+          "b": "Direct central tactics on the long diagonal.",
+          "r": "Ne8 captures d6; Bd4+ disrupts White's coordination before taking d6.",
+          "w": "Watch for Nxc6 tricks; recapturing 19...Qxc6 holds the extra material.",
+          "a": [
+            "b:e8-d6",
+            "g:g7-d4",
+            "r:d6"
+          ]
+        }
+      },
+      {
+        "id": "dr_class_be2_10f3_d5",
+        "n": "Classical 6.Be2 (10.f3 d5!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Be3 Nc6 9.Nb3 Be6 10.f3 d5 11.exd5 Nxd5 12.Nxd5 Bxd5 13.c3 Qd6 14.Qe1 Qe6 15.Bd1 Ne5 16.Bd4 Rad8",
+        "i": "Against solid 10.f3, strike cleanly in the center with 10...d5!, swap on d5, centralize ...Qd6-e6, and put ...Ne5 and ...Rad8 into play.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Equalize comfortably with active piece play on the d- and e-files once ...d5 dissolves White's center.",
+          "b": "...d5 central break immediately activating Bg7 and Q/R.",
+          "r": "Qd6-e6 hitting e2/a2, Ne5 eyes c4/d3, Rad8 on the d-file.",
+          "w": "White aims to clamp c5 with c3 and Bd4.",
+          "a": [
+            "g:d6-d5",
+            "b:c6-e5",
+            "g:a8-d8",
+            "r:d5"
+          ]
+        }
+      },
+      {
+        "id": "dr_class_be2_8nb3_trans",
+        "n": "Classical 6.Be2 8.Nb3 (transposes)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Nb3 Nc6 9.Be3 Be6",
+        "i": "If White plays 8.Nb3 before 9.Be3, respond 8...Nc6 9.Be3 Be6 transposing directly into the main 8.Be3 Nc6 9.Nb3 Be6 setup.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Keep flexible piece development aiming for ...Rc8, ...Be6, and ...d5 or ...Na5 counterplay.",
+          "b": "...d5 break once White commits to f3/Qd2.",
+          "r": "Nc6, Be6, and Rc8 contesting the center and c-file.",
+          "w": "Be prepared for f4 or f3 setups after transposition.",
+          "a": [
+            "b:c8-e6",
+            "g:d6-d5"
+          ]
+        },
+        "c": {
+          "17": "Transposes to 8.Be3 Nc6 9.Nb3 Be6."
+        }
+      },
+      {
+        "id": "dr_class_be2_8bg5",
+        "n": "Classical 6.Be2 8.Bg5 (10.f4 Na5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Bg5 Nc6 9.Nb3 Be6 10.f4 Na5 11.Kh1 Bc4 12.Bd3 Rc8 13.Qe2 h6 14.Bh4 Nxb3 15.axb3 Bxd3 16.Qxd3 a6 17.Rae1 Re8",
+        "i": "Against 8.Bg5, jump 10...Na5 eyeing c4, swap off White's key bishop on d3 with ...Bc4/...Bxd3, then regroup via ...Rc8, ...a6, and ...Re8.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Trade White's light-squared bishop on d3 and build smooth pressure along the c- and e-files.",
+          "b": "...b5 or ...e5 after trading dark-squared/light-squared pieces.",
+          "r": "Na5-c4/b3, Bc4 trading Bd3, Rc8, and Re8.",
+          "w": "White keeps kingside attacking ideas with f4-f5 and Qh4.",
+          "a": [
+            "b:c6-a5",
+            "b:e6-c4",
+            "g:a8-c8",
+            "r:f5"
+          ]
+        }
+      },
+      {
+        "id": "dr_leven_f4_11qd2",
+        "n": "Levenfish 6.f4 Nc6! (11.Qd2 14.Be2 Ng4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Nxc6 bxc6 8.e5 Nd7 9.exd6 exd6 10.Be3 Be7 11.Qd2 O-O 12.O-O-O d5 13.h4 Nf6 14.Be2 Ng4",
+        "i": "Sidestep 6...Bg7 7.e5! with 6...Nc6! challenging d4 right away; after 7.Nxc6 bxc6 8.e5 Nd7, castle, play ...d5, and leap 14...Ng4 hitting Be3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Refute White's aggressive e5 thrust by liquidating the center cleanly with ...Nd7, ...d5, and ...Nf6-g4.",
+          "b": "...d5 staking out a big central presence and shielding Bg7/Be7.",
+          "r": "Nd7-f6-g4 harassing Be3 and winning bishop-pair concessions.",
+          "w": "White tries e5 and h4 to keep your king stuck before castling.",
+          "a": [
+            "b:b8-c6",
+            "g:d6-d5",
+            "b:f6-g4",
+            "r:e3"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_leven_f4_11bd3",
+        "n": "Levenfish 6.f4 Nc6! (11.Bd3 Bh4+!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Nxc6 bxc6 8.e5 Nd7 9.exd6 exd6 10.Be3 Be7 11.Bd3 Bh4+ 12.g3 Bf6 13.Ne4 O-O 14.Nxf6+ Nxf6 15.Qd2 d5",
+        "i": "If White develops 11.Bd3, toss in 11...Bh4+! provoking g3 before tucking ...Bf6, castling, trading on f6, and anchoring the center with ...d5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Provoke weakening g3 light-square holes with ...Bh4+ before rolling ...d5 in the center.",
+          "b": "...d5 consolidating central control and opening the bishop pair.",
+          "r": "Be7-h4+-f6 attacking e5/d4; Nf6 eyeing d5/e4.",
+          "w": "White wants Ne4-xf6+ clearing lines against your king.",
+          "a": [
+            "b:e7-h4",
+            "g:d6-d5",
+            "r:g3"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_leven_7bb5_11qe1",
+        "n": "Levenfish 6.f4 Nc6 7.Bb5 (11.Qe1 Rb8)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Bb5 Bd7 8.Nxc6 bxc6 9.Bc4 Bg7 10.O-O O-O 11.Qe1 Rb8 12.Bb3 c5 13.e5 Ng4 14.h3 Nh6 15.Be3 Nf5 16.Bf2 Bc6 17.Rd1 Qc7",
+        "i": "Against 7.Bb5, neutralize the pin with 7...Bd7 and ...Bg7; meet 11.Qe1 with ...Rb8, ...c5, and the maneuver ...Ng4-h6-f5 eyeing d4 and c6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Gain active dark-square control by kicking Bb3 with ...c5 and parking the knight solidly on f5 via ...Ng4-h6-f5.",
+          "b": "...c5 grabbing space and opening the d4/c6 diagonals.",
+          "r": "Rb8 hitting b2, Bc6 controlling the long diagonal, Nf5 pressuring e3/d4.",
+          "w": "White wants e5 pushing your knight back and launching an attack.",
+          "a": [
+            "g:c6-c5",
+            "b:f6-g4",
+            "b:h6-f5",
+            "r:e5"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_leven_7bb5_11bd3",
+        "n": "Levenfish 6.f4 Nc6 7.Bb5 (11.Bd3 c5 14.f5)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Bb5 Bd7 8.Nxc6 bxc6 9.Bc4 Bg7 10.O-O O-O 11.Bd3 c5 12.Qe2 Bc6 13.Rb1 Nd7 14.f5 e6 15.fxe6 fxe6 16.Rxf8+ Qxf8 17.Be3 Rb8 18.Bb5 Qc8 19.Bxc6 Qxc6 20.Qc4 Re8 21.Qb5 Qc8",
+        "i": "When White pushes 14.f5 after 11.Bd3 c5 12.Qe2 Bc6, block the kingside with 14...e6!, swap rooks on f8, and defend firmly on the b- and e-files.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Blunt White's f5 attack with 14...e6! and trade down attackers while keeping the active c6 bishop.",
+          "b": "...c5 clamping d4 and ...e6 dismantling f5.",
+          "r": "Bc6 targeting e4, Rb8/Re8 contesting open files, Qc8 holding b7.",
+          "w": "White tries f5-f6 and Qb5 invading your queenside.",
+          "a": [
+            "g:e7-e6",
+            "g:a8-b8",
+            "b:d7-c6",
+            "r:f5"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_leven_7bb5_8be3_9h3",
+        "n": "Levenfish 6.f4 Nc6 7.Bb5 (8.Be3 Bg7 9.h3)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Bb5 Bd7 8.Be3 Bg7 9.h3 O-O",
+        "i": "If White answers 6...Nc6 7.Bb5 Bd7 with 8.Be3 Bg7 9.h3, simply castle 9...O-O into a safe Dragon where ...Nxd4 and ...e5 await.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Reach a comfortable castled Dragon setup with zero e5 danger.",
+          "b": "...Nxd4/...Rc8/...e5 counterplay in the center.",
+          "r": "Bg7, O-O, and Rc8 ready to expand.",
+          "w": "Watch for Nxc6 tactical exchanges on c6.",
+          "a": [
+            "g:g7-d4",
+            "r:c6"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_leven_7bb5_8be3_9oo",
+        "n": "Levenfish 6.f4 Nc6 7.Bb5 (8.Be3 Bg7 9.O-O Ng4!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Bb5 Bd7 8.Be3 Bg7 9.O-O Ng4 10.Nxc6 bxc6 11.Bxc6 Nxe3 12.Bxd7+ Qxd7 13.Qd3 Nxf1 14.Rxf1 Qb7 15.b3 O-O",
+        "i": "Punish careless 9.O-O? with 9...Ng4! hitting Be3; after 10.Nxc6 bxc6 11.Bxc6 Nxe3 12.Bxd7+ Qxd7, you win the f1 rook and emerge ahead.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Tactical Trap",
+          "g": "Exploit the undefended e3 bishop and f1 rook via 9...Ng4! winning the exchange.",
+          "b": "Direct piece tactics rather than pawn breaks.",
+          "r": "Ng4 forks e3 and forces ...Nxe3-xf1 winning material.",
+          "w": "White tries Bxc6 winning a pawn back, leaving Black cleanly up the exchange.",
+          "a": [
+            "b:f6-g4",
+            "b:g4-e3",
+            "r:e3"
+          ]
+        },
+        "c": {
+          "11": "Sidesteps 6...Bg7 7.e5! and immediately challenges d4."
+        }
+      },
+      {
+        "id": "dr_6bc4_8h3_nxd4",
+        "n": "6.Bc4 7.O-O 8.h3 (9.Be3 Nxd4)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Bc4 Bg7 7.O-O O-O 8.h3 Nc6 9.Be3 Nxd4 10.Bxd4 Be6 11.Bb3 Qa5 12.Re1 Rfd8 13.Nd5 Bxd5 14.exd5 Rd7 15.c4 a6 16.Bc3 Qc7 17.Rc1 Rc8",
+        "i": "Against solid 6.Bc4 O-O 8.h3, trade off 9...Nxd4 10.Bxd4 Be6, activate ...Qa5 and ...Rfd8, then lock down with ...a6, ...Qc7, and ...Rc8.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Neutralize White's light-squared bishop via ...Be6 and build smooth pressure along the c-file.",
+          "b": "...a6/...b5 queenside expansion once the rooks connect.",
+          "r": "Qa5 eyeing c3/a2, Rd7-Qc7 doubling on the c-file with Rc8.",
+          "w": "White gets a protected d5 pawn if allowed to trade on e6/d5 carelessly.",
+          "a": [
+            "b:c8-e6",
+            "b:d8-a5",
+            "g:a8-c8",
+            "r:d5"
+          ]
+        }
+      },
+      {
+        "id": "dr_6g3_6nc6_nde2",
+        "n": "Fianchetto 6.g3 Nc6 (7.Nde2 Bg7 9...Bd7)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.g3 Nc6 7.Nde2 Bg7 8.Bg2 O-O 9.O-O Bd7 10.h3 Rc8 11.Be3 Ne5 12.b3 Qa5 13.f4 Nc6 14.g4 Rfd8 15.Qd2 b5 16.a3 Be8 17.Rad1 e6",
+        "i": "In the Fianchetto Dragon, play 6...Nc6! forcing a knight choice; against 7.Nde2, coordinate ...Bg7, ...Bd7, ...Rc8, ...Qa5, and launch ...b5!.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Expand actively on the queenside with ...Rc8, ...Ne5, ...Qa5, and ...b5.",
+          "b": "...b5 kicking into White's queenside pawn structure.",
+          "r": "Rc8, Qa5 hitting c3/a2, Ne5-c6 rerouting, Rfd8.",
+          "w": "White plays f4 and g4 aiming for a kingside pawn clamp.",
+          "a": [
+            "g:a8-c8",
+            "b:c6-e5",
+            "g:b7-b5",
+            "r:g4"
+          ]
+        }
+      },
+      {
+        "id": "dr_6bg5_7qd2_nc6",
+        "n": "6.Bg5 7.Qd2 Nc6 (15...Qb6!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Bg5 Bg7 7.Qd2 Nc6 8.O-O-O O-O 9.Nb3 Be6 10.f3 a5 11.Bb5 Ne5 12.Nd4 Bc4 13.Bxc4 Nxc4 14.Qe2 Rc8 15.Kb1 Qb6 16.Ndb5 Rc5 17.a4 Rfc8",
+        "i": "Against the Richter-Rauzer style 6.Bg5, jump ...Ne5, trade on c4 via ...Bc4, then slam down 15...Qb6! targeting b2 and White's queenside castling.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Seize queenside initiative with ...a5, ...Rc8, ...Qb6, and ...Rc5/...Rfc8 crushing b2 and b5.",
+          "b": "...a5 disrupting Bb5/Nb3 and opening routes to c5/b6.",
+          "r": "Bc4 eliminating White's light-squared bishop, Qb6 hitting b2, doubled rooks on the c-file.",
+          "w": "White wants Ndb5-a4 trying to stall the c-file attack.",
+          "a": [
+            "b:e5-c4",
+            "b:d8-b6",
+            "g:c8-c5",
+            "r:b2"
+          ]
+        },
+        "c": {
+          "29": "Targets b2 and pressures White's queenside castling."
+        }
+      },
+      {
+        "id": "dr_4qxd4_nf6_5e5",
+        "n": "4.Qxd4 Nf6! (5.e5 Nc6 6.Bb5 Qa5+!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Qxd4 Nf6 5.e5 Nc6 6.Bb5 Qa5+ 7.Nc3 Qxb5 8.Nxb5 Nxd4 9.Nfxd4 dxe5 10.Nc7+ Kd7 11.Nxa8 exd4 12.Bf4 e5 13.Bxe5 Bd6 14.Bxd6 Re8+ 15.Kf1 Kxd6",
+        "i": "Sidestep 4...Nc6 tricks with 4...Nf6!; meet 5.e5 with 5...Nc6 6.Bb5 Qa5+! sacrificing the a8 rook for a central pawn avalanche and exposed king.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Refute White's premature 5.e5 push by winning huge central compensation and stranding White's king.",
+          "b": "...dxe5 and ...exd4 smashing the center while opening the e-file.",
+          "r": "Qa5+ picking up b5, Bd6 harassing d6, Re8+ driving the king to f1.",
+          "w": "White grabs a8 with Nc7+/Nxa8, leaving the knight trapped and king uncastled.",
+          "a": [
+            "b:d8-a5",
+            "g:e5-d4",
+            "g:h8-e8",
+            "r:a8"
+          ]
+        }
+      },
+      {
+        "id": "dr_4qxd4_nf6_8bg5",
+        "n": "4.Qxd4 Nf6! (5.Nc3 8.Bg5 16...Bxb2+!)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Qxd4 Nf6 5.Nc3 Nc6 6.Bb5 Bd7 7.Qd3 g6 8.Bg5 Bg7 9.O-O-O h6 10.Bh4 g5 11.Bg3 Nh5 12.Nd5 a6 13.Bxc6 bxc6 14.Nxe7 Nxg3 15.Nxc6 Qb6 16.fxg3 Bxb2+",
+        "i": "Against 5.Nc3 Nc6 6.Bb5 Bd7 7.Qd3 g6 8.Bg5, expand boldly with ...h6, ...g5, and ...Nh5; after 15.Nxc6 Qb6 16.fxg3, cash in with 16...Bxb2+!.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Opposite Castling",
+          "g": "Gain the bishop pair and tear open White's queenside king along the b-file and long diagonal.",
+          "b": "...g5 pushing Bg5 away and opening the h5 outpost.",
+          "r": "Nh5 capturing g3, Qb6 targeting b2/f2, and Bxb2+ cracking the king.",
+          "w": "White tries Nd5 and Nxe7 to complicate before you castle.",
+          "a": [
+            "g:h6-g5",
+            "b:f6-h5",
+            "b:g7-b2",
+            "r:b2"
+          ]
+        }
+      },
+      {
+        "id": "dr_4qxd4_nf6_8h3",
+        "n": "4.Qxd4 Nf6! (5.Nc3 8.h3 Bg7)",
+        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Qxd4 Nf6 5.Nc3 Nc6 6.Bb5 Bd7 7.Qd3 g6 8.h3 Bg7",
+        "i": "When White plays the quiet 8.h3 against 4.Qxd4 Nf6!, simply fianchetto 8...Bg7 into a harmonious Dragon where White's queen is already misplaced on d3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Dragon Center",
+          "g": "Develop harmoniously with ...Bg7, ...O-O, and ...Rac8/Qa5 exploiting White's slow h3 and awkward Qd3.",
+          "b": "...d5 or ...a6/...b5 queenside expansion once castled.",
+          "r": "Bg7 firing down the long diagonal, Rc8 down the c-file.",
+          "w": "Watch for Qd3 central battery moves or Be3/Rd1.",
+          "a": [
+            "g:g7-b2",
+            "g:a8-c8"
+          ]
         }
       },
       {
@@ -8495,29 +9336,6 @@ window.DATA = [
         }
       },
       {
-        "id": "dr_yug_9bc4_10bb3",
-        "n": "Yugoslav 9.Bc4 10.Bb3",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.Bb3 Rc8 11.O-O-O Ne5 12.h4 h5 13.Bg5 Rc5",
-        "i": "When White retreats 10.Bb3 early, transpose into the exact same Soltis ...Rc8, ...Ne5, ...h5! setup.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
-          "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:h5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Puts the rook on the c-file right away.",
-          "23": "Lock the kingside with 12...h5! before jumping to c4 — skipping it allows 13.Bxc4 Rxc4 14.h5! Nxh5 15.g4 ripping open the h-file."
-        }
-      },
-      {
         "id": "dr_yug_9bc4_10g4",
         "n": "Yugoslav 9.Bc4 10.g4",
         "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.g4 Rc8 11.Bb3 Ne5 12.O-O-O Nc4 13.Bxc4 Rxc4",
@@ -8537,150 +9355,6 @@ window.DATA = [
         "t": "core",
         "c": {
           "19": "Develops with tempo threatening ...Nxd4 and ...Rxc4."
-        }
-      },
-      {
-        "id": "dr_yug_9bc4_12g4",
-        "n": "Yugoslav 9.Bc4 12.g4",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.Bc4 Bd7 10.O-O-O Rc8 11.Bb3 Ne5 12.g4 Nc4 13.Bxc4 Rxc4 14.h4 h5",
-        "i": "Against 12.g4 (without h4 yet), execute ...Nc4 and ...Rxc4, then launch ...b5 immediately.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Attack White’s castled king down the c-file and Bg7 diagonal.",
-          "b": "...b7-b5 and ...d6-d5.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "White’s h4-h5 + Bh6 attack.",
-          "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:c2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "23": "Without h4 on the board, jump straight to c4 to strip White’s attacking bishop.",
-          "27": "Clamps h5 cold now that White committed both g4 and h4!"
-        }
-      },
-      {
-        "id": "dr_yug_8bc4",
-        "n": "Yugoslav 8.Bc4 move order (Soltis)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Bc4 Nc6 9.Qd2 Bd7 10.O-O-O Rc8 11.Bb3 Ne5 12.h4 h5 13.Bg5 Rc5",
-        "i": "If White plays 8.Bc4 before Qd2, keep the exact same Soltis move order: ...Nc6, ...Bd7, ...Rc8, ...Ne5, ...h5!.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Clamp h4-h5 with ...h5 so White must sacrifice to open the h-file.",
-          "b": "...b7-b5 and ...e7-e6/...d6-d5 counterplay.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "g4 break sacrificing the h-file.",
-          "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:h5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "15": "Develops normally into the main Soltis setup.",
-          "23": "Lock the kingside with 12...h5! before jumping to c4 — skipping it allows 13.Bxc4 Rxc4 14.h5! Nxh5 15.g4 ripping open the h-file."
-        }
-      },
-      {
-        "id": "dr_yug_9ooo",
-        "n": "Yugoslav 9.O-O-O (...d5! main)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.exd5 Nxd5 11.Nxc6 bxc6 12.Bd4 e5 13.Bc5 Be6 14.Ne4 Re8 15.h4 h6 16.g4 Qc7 17.g5 h5 18.Bc4 Red8",
-        "i": "Punishes White for skipping Bc4: smash the center with 9...d5! and offer the f8-rook for dark-square domination.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Strike the center early with ...d5! and open files against White’s king.",
-          "b": "...d6-d5 and ...e7-e5.",
-          "r": "Rc8/Qa5 after queenside pressure; Bg7 stays active.",
-          "w": "White’s Bh6 trade and h4-h5 attack.",
-          "a": [
-            "g:d6-d5",
-            "g:e7-e5",
-            "r:d2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "17": "Punishes White for skipping Bc4—central counterblow equalizes immediately.",
-          "21": "Opens the b-file and maintains central mass.",
-          "23": "Kicks the strong d4 bishop with tempo.",
-          "25": "Offers the f8 rook for overwhelming dark-square control (if Bxf8? ...Rxf8/...Kxf8 gives huge play).",
-          "27": "Saves the rook cleanly to e8 while keeping queenside counterplay.",
-          "33": "Locks the kingside so White’s pawn storm stalls.",
-          "35": "Plan: ...Rab8 and ...Nf4!"
-        }
-      },
-      {
-        "id": "dr_yug_9ooo_10nxc6",
-        "n": "Yugoslav 9.O-O-O d5 10.Nxc6",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Nxc6 bxc6 11.Bh6 Bxh6 12.Qxh6 Qd6",
-        "i": "If White trades knights before exd5, recapture ...bxc6 and activate with ...Qd6 (or ...Rb8) eyeing the kingside and center.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Strike the center early with ...d5! and open files against White’s king.",
-          "b": "...d6-d5 and ...e7-e5.",
-          "r": "Rc8/Qa5 after queenside pressure; Bg7 stays active.",
-          "w": "White’s Bh6 trade and h4-h5 attack.",
-          "a": [
-            "g:d6-d5",
-            "g:e7-e5",
-            "r:d2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Opens the b-file immediately.",
-          "23": "Guards c6/f8 while unpinning the e-file and eyeing b4/f4."
-        }
-      },
-      {
-        "id": "dr_yug_9ooo_10kb1",
-        "n": "Yugoslav 9.O-O-O d5 10.Kb1",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Kb1 e6 11.Nxc6 bxc6 12.exd5 cxd5 13.Bh6 Bxh6 14.Qxh6 Rb8",
-        "i": "When White plays 10.Kb1, solidify d5 with 10...e6! and open the b-file with ...bxc6 and ...Rb8 against White’s king.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Strike the center early with ...d5! and open files against White’s king.",
-          "b": "...d6-d5 and ...e7-e5.",
-          "r": "Rc8/Qa5 after queenside pressure; Bg7 stays active.",
-          "w": "White’s Bh6 trade and h4-h5 attack.",
-          "a": [
-            "g:d6-d5",
-            "g:e7-e5",
-            "r:d2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Solidifies d5 solidly so 11.Nxc6 bxc6 leaves you with a huge center.",
-          "27": "Targets b2 directly down the half-open b-file!"
-        }
-      },
-      {
-        "id": "dr_yug_9ooo_10qe1",
-        "n": "Yugoslav 9.O-O-O d5 10.Qe1",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.f3 O-O 8.Qd2 Nc6 9.O-O-O d5 10.Qe1 e5 11.Nxc6 bxc6 12.exd5 cxd5",
-        "i": "Against the quiet 10.Qe1 dodge, claim the full center with ...e5! and recapture ...cxd5.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Strike the center early with ...d5! and open files against White’s king.",
-          "b": "...d6-d5 and ...e7-e5.",
-          "r": "Rc8/Qa5 after queenside pressure; Bg7 stays active.",
-          "w": "White’s Bh6 trade and h4-h5 attack.",
-          "a": [
-            "g:d6-d5",
-            "g:e7-e5",
-            "r:d2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Takes space immediately since White retreated the queen.",
-          "23": "Builds a mobile d5+e5 central duo."
         }
       },
       {
@@ -8851,30 +9525,6 @@ window.DATA = [
         }
       },
       {
-        "id": "dr_class_be2",
-        "n": "Classical 6.Be2 (9.Nb3 Be6 10.f4 Na5)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Be3 Nc6 9.Nb3 Be6 10.f4 Na5 11.Nxa5 Qxa5 12.Qd2 Rfc8 13.Rad1 Bc4 14.Bxc4 Rxc4 15.Qd3 Rac8 16.Bd4 Nd7 17.Bxg7 Kxg7",
-        "i": "Classical Dragon: challenge c4 and open the c-file with 10...Na5!, then double rooks and trade down with ...Bc4 and ...Nd7.",
-        "p": {
-          "st": "Classic Dragon",
-          "g": "Equalize actively with ...d5! or queenside ...b5-b4 / ...Rc8 pressure.",
-          "b": "...d6-d5 and ...b7-b5.",
-          "r": "Be6, Rc8, Na5-c4 or Ne5.",
-          "w": "White’s f4-f5 kingside expansion.",
-          "a": [
-            "g:d6-d5",
-            "b:c6-a5",
-            "r:c4"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Challenges c4 and opens the c-file immediately.",
-          "25": "Forces the trade of White’s light-squared bishop and anchors the rook on c4.",
-          "31": "Opens the g7 Dragon bishop and prepares ...Nc5 or ...Rxc3!"
-        }
-      },
-      {
         "id": "dr_class_9qd2",
         "n": "Classical 6.Be2 8.Be3 Nc6 9.Qd2 d5!",
         "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Be3 Nc6 9.Qd2 d5 10.exd5 Nxd5 11.Nxd5 Qxd5 12.Bf3 Qd6",
@@ -8916,28 +9566,6 @@ window.DATA = [
         "t": "core",
         "c": {
           "17": "Clever fork: threatens ...Nxe4 and hits b2 while pinning d4!"
-        }
-      },
-      {
-        "id": "dr_class_8nb3",
-        "n": "Classical 6.Be2 8.Nb3",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be2 Bg7 7.O-O O-O 8.Nb3 Nc6 9.Be3 Be6 10.f4 Na5",
-        "i": "If White retreats 8.Nb3 early, transpose straight into the 10...Na5! Classical line.",
-        "p": {
-          "st": "Classic Dragon",
-          "g": "Equalize actively with ...d5! or queenside ...b5-b4 / ...Rc8 pressure.",
-          "b": "...d6-d5 and ...b7-b5.",
-          "r": "Be6, Rc8, Na5-c4 or Ne5.",
-          "w": "White’s f4-f5 kingside expansion.",
-          "a": [
-            "g:d6-d5",
-            "b:c6-a5",
-            "r:c4"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Challenges c4 and opens the c-file immediately."
         }
       },
       {
@@ -8986,54 +9614,6 @@ window.DATA = [
         }
       },
       {
-        "id": "dr_6be3_7be2",
-        "n": "6.Be3 Bg7 7.Be2 (delayed Classical)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Be3 Bg7 7.Be2 O-O 8.O-O Nc6 9.Nb3 Be6 10.f4 Na5",
-        "i": "If White mixes Be3 with Be2, it transposes straight into the Classical Dragon.",
-        "p": {
-          "st": "Classic Dragon",
-          "g": "Equalize actively with ...d5! or queenside ...b5-b4 / ...Rc8 pressure.",
-          "b": "...d6-d5 and ...b7-b5.",
-          "r": "Be6, Rc8, Na5-c4 or Ne5.",
-          "w": "White’s f4-f5 kingside expansion.",
-          "a": [
-            "g:d6-d5",
-            "b:c6-a5",
-            "r:c4"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "11": "Always play 6...Bg7 first! Avoid 6...Ng4?? — 7.Bb5+! wins a piece (7...Bd7 8.Qxg4; 7...Nc6 8.Nxc6 bxc6 9.Bxc6+ wins the rook).",
-          "19": "Challenges c4 and opens the c-file immediately."
-        }
-      },
-      {
-        "id": "dr_levenfish_f4",
-        "n": "Levenfish 6.f4 (8.e5 Nd7)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Nxc6 bxc6 8.e5 Nd7 9.exd6 exd6 10.Be3 Be7 11.Qd2 O-O 12.O-O-O d5 13.h4 Nf6 14.Be2 Re8 15.Bf3 Bg4 16.Bd4 Bxf3 17.gxf3 Nh5",
-        "i": "Mandatory 6...Nc6! against Levenfish 6.f4—avoids 6...Bg7? 7.e5!—then develop solidly and target White’s kingside with ...Nh5.",
-        "p": {
-          "st": "Sharp Open",
-          "g": "Exploit White’s loosened e4/e5 center and active Bg7 diagonal.",
-          "b": "...d6-d5 or ...e7-e6 and ...dxe5.",
-          "r": "Nd7-b6 or Qb6; castling safely.",
-          "w": "White’s e5-e6 wedge or f5 attack.",
-          "a": [
-            "g:d6-d5",
-            "b:f6-d7",
-            "r:e5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "11": "Mandatory! Avoid 6...Bg7?? — 7.e5! dxe5 8.fxe5 Ng4 9.Bb5+! wins a piece (9...Kf8 10.Ne6+! wins the queen).",
-          "15": "Calmly sidesteps e5 and keeps ...d5/...Nf6 ready.",
-          "23": "Secures a strong center with tempo ideas.",
-          "33": "Plan: ...Bf6 or ...Ng3 harassing White’s weak f-pawns."
-        }
-      },
-      {
         "id": "dr_leven_7bb5",
         "n": "Levenfish 6.f4 Nc6 7.Bb5",
         "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.f4 Nc6 7.Bb5 Bd7 8.e5 dxe5 9.fxe5 Nxe5",
@@ -9079,50 +9659,6 @@ window.DATA = [
         }
       },
       {
-        "id": "dr_fianchetto_g3",
-        "n": "Fianchetto 6.g3 (9.Nde2)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.g3 Bg7 7.Bg2 O-O 8.O-O Nc6 9.Nde2 Rb8 10.a4 a6 11.h3 b5",
-        "i": "Against the quiet Fianchetto 6.g3, expand cleanly on the queenside with ...Rb8, ...a6, and ...b5.",
-        "p": {
-          "st": "Symmetrical Fianchetto",
-          "g": "Contest the center with ...d5 and activate the c8-bishop and c-file.",
-          "b": "...a7-a6, ...b7-b5 or ...d6-d5.",
-          "r": "Bd7/Be6, Rc8, Ne5-c4.",
-          "w": "White’s Nd5 outpost and kingside f4 push.",
-          "a": [
-            "g:b7-b5",
-            "b:a8-c8",
-            "r:d5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "17": "Gets off the long h1-a8 diagonal and prepares ...b5 expansion."
-        }
-      },
-      {
-        "id": "dr_fian_9nxc6",
-        "n": "Fianchetto 6.g3 9.Nxc6",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.g3 Bg7 7.Bg2 O-O 8.O-O Nc6 9.Nxc6 bxc6 10.e5 dxe5 11.Qxd8 Rxd8 12.Bxc6 Rb8",
-        "i": "Against 9.Nxc6 and 10.e5, trade queens calmly—your active rooks on d8 and b8 give Black easy equality.",
-        "p": {
-          "st": "Symmetrical Fianchetto",
-          "g": "Contest the center with ...d5 and activate the c8-bishop and c-file.",
-          "b": "...a7-a6, ...b7-b5 or ...d6-d5.",
-          "r": "Bd7/Be6, Rc8, Ne5-c4.",
-          "w": "White’s Nd5 outpost and kingside f4 push.",
-          "a": [
-            "g:b7-b5",
-            "b:a8-c8",
-            "r:d5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "23": "Attacks b2 and takes over the b-file immediately."
-        }
-      },
-      {
         "id": "dr_6bc4",
         "n": "6.Bc4 (Early Bishop / O-O Setup)",
         "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Bc4 Bg7 7.O-O O-O 8.Bb3 Nc6 9.Be3 Bd7 10.f3 Rc8 11.Qd2 Ne5 12.Rad1 Nc4 13.Bxc4 Rxc4 14.Nde2 Qa5 15.b3 Rc7 16.Bd4 Rfc8",
@@ -9143,30 +9679,6 @@ window.DATA = [
         "c": {
           "23": "Eliminates White’s strong light-squared bishop!",
           "31": "Complete control of the c-file with doubled rooks."
-        }
-      },
-      {
-        "id": "dr_6bg5",
-        "n": "6.Bg5 (Richter-Rauzer Style)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Nxd4 Nf6 5.Nc3 g6 6.Bg5 Bg7 7.Qd2 O-O 8.O-O-O Nc6 9.Nxc6 bxc6 10.Bc4 Qa5 11.Rhe1 Rb8 12.Bb3 Be6 13.Kb1 Bxb3 14.axb3 Rfc8 15.Bh6 Bxh6 16.Qxh6 c5",
-        "i": "Against 6.Bg5, castle early, swing ...Qa5 and ...Rb8, then plan ...Rc6-a6 and ...c4 to crack open the b-file.",
-        "p": {
-          "st": "Opposite Castling",
-          "g": "Attack White’s castled king down the c-file and Bg7 diagonal.",
-          "b": "...b7-b5 and ...d6-d5.",
-          "r": "Nc6-e5-c4; Rc8; Qa5.",
-          "w": "White’s h4-h5 + Bh6 attack.",
-          "a": [
-            "b:e5-c4",
-            "g:b7-b5",
-            "r:c2"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "19": "Swings the queen toward White’s king and clears d8.",
-          "21": "Immediately targets b2 down the open b-file.",
-          "31": "Plan: ...Rc6-a6 and ...c4 to crack open the b-file!"
         }
       },
       {
@@ -9742,28 +10254,6 @@ window.DATA = [
         "c": {
           "5": "Wait before ...d5 because White’s queen pins the e6 pawn to your king!",
           "11": "Safe maneuver preparing ...Be7 and ...O-O (followed by ...d5)."
-        }
-      },
-      {
-        "id": "dr_4qxd4",
-        "n": "4.Qxd4 (early queen recapture)",
-        "m": "1.e4 c5 2.Nf3 d6 3.d4 cxd4 4.Qxd4 Nc6 5.Bb5 Bd7 6.Bxc6 Bxc6 7.Nc3 Nf6 8.Bg5 e6 9.O-O-O Be7",
-        "i": "Punish early 4.Qxd4 by gaining tempo with ...Nc6 and landing the bishop pair on c6.",
-        "p": {
-          "st": "Tempo Gain",
-          "g": "Win tempi off White’s early queen and build a strong Dragon setup.",
-          "b": "...d6-d5 or ...b7-b5.",
-          "r": "Nc6, Nf6, g6, Bg7, O-O.",
-          "w": "Avoid hanging e5/d6 tactics.",
-          "a": [
-            "g:b7-b5",
-            "b:f8-g7",
-            "r:d5"
-          ]
-        },
-        "t": "core",
-        "c": {
-          "7": "Develops with tempo hitting the queen."
         }
       },
       {
