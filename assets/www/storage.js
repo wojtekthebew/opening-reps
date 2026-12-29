@@ -41,6 +41,18 @@ function beep(type){
     } else if(type === 'tick') playTone(880, 0.035, 0.045, 'triangle');
   }catch(e){}
 }
+function unlockAudioCtx(){
+  try{
+    if(typeof window === 'undefined') return;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if(!Ctx) return;
+    if(!audioCtx) audioCtx = new Ctx();
+    if(audioCtx && audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function'){
+      const p = audioCtx.resume();
+      if(p && typeof p.catch === 'function') p.catch(()=>{});
+    }
+  }catch(e){}
+}
 
 // ======================= PROFILES & STORAGE (v15) =======================
 const PROFILES_KEY = 'reps.profiles.v1';
@@ -184,6 +196,52 @@ function sanitizeBlitzRec(raw){
   const bst = finiteNonNeg(raw.bestStreak);
   if(bs !== null) out.bestScore = bs;
   if(bst !== null) out.bestStreak = bst;
+  return out;
+}
+const WORKOUT_REC_DEFAULTS = {
+  v: 1,
+  lastDay: '', totalRuns: 0, totalCleared: 0,
+  // Phase 1 (M2): pressure, cram, gauntlet
+  prBulletBest: 0, prBlitzBest: 0, prRapidBest: 0, prStreakBest: 0, prFastMs: 0,
+  crRuns: 0, crClearedBest: 0, crCleanPctBest: 0,
+  gaRuns: 0, gaCleanBest: 0, gaHubsCleared: 0,
+  // Phase 2 (M3 - reserved now, zero migration)
+  trRuns: 0, trStreakBest: 0, trColdBest: 0,
+  pqRuns: 0, pqPctBest: 0, pqStreakBest: 0,
+  shRuns: 0, sh2Best: 0, sh4Best: 0, shBlindBest: 0,
+  // Phase 3 (M4 - reserved now, zero migration)
+  cbRuns: 0, cbHeldBest: 0, cbBestCp: 0,
+  wuRuns: 0, wuBestSec: 0, wuStreak: 0, wuLastDay: ''
+};
+function defaultWorkoutRec(){
+  return Object.assign({}, WORKOUT_REC_DEFAULTS);
+}
+function sanitizeWorkoutRec(raw){
+  const out = defaultWorkoutRec();
+  if(!isPlainObj(raw)) return out;
+  const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+  const keys = Object.keys(WORKOUT_REC_DEFAULTS);
+  for(let i = 0; i < keys.length; i++){
+    const k = keys[i];
+    if(k === 'v'){ out.v = 1; continue; }
+    if(!hasOwn(raw, k)) continue;
+    const val = raw[k];
+    if(k === 'lastDay' || k === 'wuLastDay'){
+      out[k] = (typeof val === 'string' && dayRe.test(val)) ? val : '';
+    } else if(k === 'crCleanPctBest' || k === 'pqPctBest'){
+      out[k] = (typeof val === 'number' && Number.isFinite(val))
+        ? (Math.max(0, Math.min(100, Math.floor(val))) || 0)
+        : 0;
+    } else if(k === 'cbBestCp'){
+      out[k] = (typeof val === 'number' && Number.isFinite(val))
+        ? (Math.max(-9999, Math.min(9999, Math.floor(val))) || 0)
+        : 0;
+    } else {
+      out[k] = (typeof val === 'number' && Number.isFinite(val))
+        ? (Math.max(0, Math.min(99999999, Math.floor(val))) || 0)
+        : 0;
+    }
+  }
   return out;
 }
 function sanitizeRevlog(arr){
@@ -452,6 +510,7 @@ function initProfiles(){
 initProfiles();
 
 let ST={}, NOTES={}, BLITZ_REC={bestScore:0,bestStreak:0};
+let WORKOUT_REC = defaultWorkoutRec();
 let STUDY_TIME={totalSec:0,days:{}}, sessionSec=0;
 let sessionLastActiveAt=Date.now(), sessionDayKey='';
 function maybeResetSession(now){
@@ -801,7 +860,7 @@ function loadStorage(){
     if(typeof console !== 'undefined' && console.warn) console.warn(warnMsg);
     notifyStoragePersistError(warnMsg);
   }
-  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; STUDY_TIME={totalSec:0,days:{}};
+  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; WORKOUT_REC=defaultWorkoutRec(); STUDY_TIME={totalSec:0,days:{}};
   PATCHES={added:[], updated:{}, removed:[], groups:[]};
   POS_ERR={}; POS_M={}; ST={};
   DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
@@ -811,6 +870,7 @@ function loadStorage(){
   REVLOG=[];
   try{ NOTES=sanitizeStringMap(JSON.parse(localStorage.getItem(pKey('notes'))||'{}')); }catch(e){ NOTES={}; }
   try{ BLITZ_REC=sanitizeBlitzRec(JSON.parse(localStorage.getItem(pKey('blitz'))||'{}')); }catch(e){ BLITZ_REC={bestScore:0,bestStreak:0}; }
+  try{ WORKOUT_REC=sanitizeWorkoutRec(JSON.parse(localStorage.getItem(pKey('workoutRec'))||'{}')); }catch(e){ WORKOUT_REC=defaultWorkoutRec(); }
   try{ STUDY_TIME=sanitizeStudyTime(JSON.parse(localStorage.getItem(pKey('time'))||'{}')); }catch(e){ STUDY_TIME={totalSec:0,days:{}}; }
   try{ POS_ERR=sanitizePosErrMap(JSON.parse(localStorage.getItem(pKey('posErr'))||'{}')); }catch(e){ POS_ERR={}; }
   try{ POS_M=sanitizePosMMap(JSON.parse(localStorage.getItem(pKey('posM'))||'{}')); }catch(e){ POS_M={}; }
@@ -994,6 +1054,7 @@ function flushDirtyStorageNow(){
     notes:     () => [pKey('notes'), JSON.stringify(NOTES)],
     patches:   () => [pKey('patches'), JSON.stringify(PATCHES)],
     blitz:     () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
+    workoutRec:() => [pKey('workoutRec'), JSON.stringify(WORKOUT_REC)],
     time:      () => [pKey('time'), JSON.stringify(STUDY_TIME)],
     posErr:    () => [pKey('posErr'), JSON.stringify(POS_ERR)],
     posM:      () => [pKey('posM'), JSON.stringify(POS_M)],
@@ -1106,6 +1167,7 @@ const save = () => markStoreDirty('st');
 const saveNotes = () => markStoreDirty('notes');
 const savePatches = () => markStoreDirty('patches');
 const saveBlitz = () => markStoreDirty('blitz');
+const saveWorkoutRec = () => markStoreDirty('workoutRec');
 const saveStudyTime = () => markStoreDirty('time');
 function savePosErr(){ markStoreDirty('posErr'); }
 function savePosM(){ markStoreDirty('posM'); }
@@ -1321,7 +1383,8 @@ let S={
   theme:0,
   retryQ:[], runsSinceRetry:0, recentGids:[],
   sandbox:false, sbSpar:false, sbBasePos:null, sbBasePly:0, sbHist:[], sbPly:0, sbSelSq:-1, sbEngineOn:true, flipped:false, altBranch:null,
-  blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false}
+  blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false},
+  workout:null
 };
 
 function serializePrefs(){

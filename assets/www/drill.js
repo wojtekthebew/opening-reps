@@ -21,13 +21,18 @@ function dismissPromoModal(){
 
 const userTurn=()=>{
   if(S.sandbox) return true;
+  if(S.workout){
+    if(S.workout.over || S.workout.msgTimerId) return false;
+    const endP = S.workout.endPly || (S.line ? S.line.moves.length : 0);
+    return !!(S.line && !S.done && !S.graded && S.ply < endP && ((S.ply%2===0)?'w':'b')===S.line.side);
+  }
   if(S.ply < S.autoTo) return false;
   if(S.mode==='blitz' && (!S.blitz.active || S.blitz.over)) return false;
   return S.line&&!S.done&&!S.graded&&S.ply<S.line.moves.length&&((S.ply%2===0)?'w':'b')===S.line.side;
 };
 
 function penalizeIfDirty(){
-  if(S.spotDrill || S.ungradedReplay) return;
+  if(S.workout || S.spotDrill || S.ungradedReplay) return;
   if(S.mode==='drill'&&S.line&&!S.graded&&!S.intro&&!S.extIntro&&(S.mistakes>0||S.usedHint)){
     if(S.spotOnly.has(S.line.id) && S.isFromRetry){
       S.spotOnly.delete(S.line.id); delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
@@ -63,7 +68,7 @@ function penalizeIfDirty(){
   }
 }
 function snapshotRunUndo(kind, key){
-  if(!S.runUndo || S.graded || S.mode!=='drill' || S.spotDrill || S.intro || S.extIntro || !S.line) return;
+  if(!S.runUndo || S.graded || S.mode!=='drill' || S.spotDrill || S.intro || S.extIntro || S.workout || !S.line) return;
   if(kind==='posM'){
     if(!S.runUndo.posM.has(key)) S.runUndo.posM.set(key, POS_M[key] ? JSON.parse(JSON.stringify(POS_M[key])) : null);
   } else if(kind==='posErr'){
@@ -120,7 +125,7 @@ function clearMisclickUndo(noRender){
 function isMisclickUndoActive(){
   return !!(S.misclickSnap && S.line && S.misclickSnap.lineId === S.line.id &&
     S.misclickSnap.ply === S.ply && Date.now() < S.misclickSnap.expiresAt &&
-    !S.done && !S.sandbox && S.mode === 'drill');
+    !S.done && !S.sandbox && !S.workout && S.mode === 'drill');
 }
 function applyMisclickUndo(){
   if(!isMisclickUndoActive()) return;
@@ -186,18 +191,59 @@ function disarmRestartConfirm(noRender){
   S.restartArmedFull = false;
   if(wasArmed && !noRender) render();
 }
+function resetDrillTransientState(opts){
+  dismissPromoModal();
+  cancelAutoNext();
+  clearMisclickUndo(true);
+  disarmRestartConfirm(true);
+  S.altBranch = null;
+  S.tacDiff = '';
+  S.lastWrong = null;
+  S.firstWrong = null;
+  S.startReason = '';
+  S.selSq = -1;
+  S.flash = -1;
+  S.hint = 0;
+  S.usedHint = false;
+  S.mistakes = 0;
+  S.plyMissed = new Set();
+  S.plyHinted = new Set();
+  S.plyFailCnt = {};
+  S.plyHintLevel = {};
+  S.moveTimes = [];
+  S.plyTimeRecorded = new Set();
+  S.moveT0 = 0;
+  S.movePausedMs = 0;
+  S.moveHiddenAt = 0;
+  S.linePausedMs = 0;
+  S.lineHiddenAt = 0;
+  S.runUndo = null;
+  S.isFromRetry = false;
+  S.ungradedReplay = false;
+  S.spot = false;
+  S.intro = false;
+  S.extIntro = false;
+  if(opts && opts.clearRetries){
+    S.retryQ = [];
+    S.retryPly = {};
+    S.retryLeft = {};
+    S.spotOnly = new Set();
+  }
+}
 function firstUserPlyOf(){
   if(!S.line) return 0;
   const a = S.autoTo || 0;
   return ((a % 2 === 0 ? 'w' : 'b') !== S.line.side) ? (a + 1) : a;
 }
 function needsRestartConfirm(){
+  if(S.workout) return false;
   if(!S.line || S.done || S.sandbox) return false;
   if(S.mode === 'blitz') return false;
   return (S.ply > firstUserPlyOf()) || (S.mistakes > 0) || !!S.usedHint;
 }
 function requestRestartLine(forceFull){
   if(!S.line || S.sandbox) return;
+  if(S.workout){ restartWorkoutCard(); return; }
   if(S.spotDrill && S.done){ startLine(true); return; }
   const now = Date.now();
   const isArmed = !!(S.restartArmedUntil && now < S.restartArmedUntil);
@@ -345,6 +391,7 @@ function pickBlitzLine(){
   return chosen;
 }
 function startBlitzRun(){
+  if(S.workout) exitWorkout(true);
   exitSandbox(true);
   stopBlitzTimer();
   S.isFromRetry = false;
@@ -520,6 +567,7 @@ function toggleSpotDrill(forceOn, scopeOpt){
     }
     render(); return;
   }
+  if(S.workout) exitWorkout(true);
   penalizeIfDirty();
   exitSandbox(true); cancelBlitzRun();
   S.mode = 'drill';
@@ -878,7 +926,7 @@ function isDrillUiPaused(){
   if(typeof document !== 'undefined' && document.visibilityState === 'hidden') return true;
   if(S && S.sandbox) return true;
   if(typeof document !== 'undefined' && document.querySelector && document.querySelector('.drawer.open')) return true;
-  const ids = ['repModal','helpModal','profileModal','promoModal','statsPanel','treePanel','filterPanel'];
+  const ids = ['repModal','helpModal','profileModal','workoutSheet','promoModal','statsPanel','treePanel','filterPanel'];
   for(let i = 0; i < ids.length; i++){
     const el = (typeof $ === 'function') ? $(ids[i]) : null;
     if(el && el.style && el.style.display && el.style.display !== 'none') return true;
@@ -891,14 +939,17 @@ function syncDrillPauseState(forcePause){
   if(paused){
     if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = now;
     if(S.lineT0 && !S.lineHiddenAt) S.lineHiddenAt = now;
+    if(S.workout) pauseWorkoutClock();
   } else {
     if(S.moveHiddenAt){ S.movePausedMs = (S.movePausedMs || 0) + Math.max(0, now - S.moveHiddenAt); S.moveHiddenAt = 0; }
     if(S.lineHiddenAt){ S.linePausedMs = (S.linePausedMs || 0) + Math.max(0, now - S.lineHiddenAt); S.lineHiddenAt = 0; }
+    if(S.workout) resumeWorkoutClock();
   }
   return paused;
 }
 
 function advanceNextLine(){
+  if(S.workout){ advanceWorkoutCard(); return; }
   cancelAutoNext();
   penalizeIfDirty();
   if(!S.spotDrill && S.mode === 'drill' && S.intro && !S.done && S.sel === 'random' && S.line && isQueueLine(S.line) && S.line.id !== (S.newRot && S.newRot.lastLineId)){
@@ -948,6 +999,7 @@ function captureRunPreSnapshots(line, now, minPly, opts){
 }
 
 function startLine(fresh){
+  if(S.workout){ exitWorkout(true); }
   dismissPromoModal();
   cancelAutoNext();
   clearMisclickUndo(true);
@@ -1124,22 +1176,52 @@ function startLine(fresh){
 }
 
 function step(){
+  if(S.workout){
+    if(S.workout.over) return;
+    const endP = S.workout.endPly || (S.line ? S.line.moves.length : 0);
+    if(!S.line || S.ply >= endP){ finish(); return; }
+  }
   if(S.spotDrill && S.spotCur && S.ply >= S.spotEndPly){ finish(); return; }
   if(S.ply>=S.line.moves.length){ finish(); return; }
   if(S.ply < S.autoTo){
-    if(S.ply===0 && !S.spotDrill) setMsg('⏩ Skipping moves you already know…','info');
+    if(S.ply===0 && !S.spotDrill && !S.workout) setMsg('⏩ Skipping moves you already know…','info');
     render();
     const tk=S.token;
-    setTimeout(()=>{ if(tk!==S.token) return; play(S.line.moves[S.ply], false); }, S.ply===0?200:75);
+    setTimeout(()=>{ if(tk!==S.token || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, S.ply===0?200:75);
     return;
   }
   if(userTurn()){
-    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
+    if(S.workout){
+      const w = S.workout;
+      const card = w.cur;
+      if(isWorkoutClocked(w)){
+        startPressureClock();
+      } else {
+        w.cardStartMs = Date.now();
+        updateShotClockUi();
+      }
+      if(S.msgCls !== 'bad'){
+        if(w.kind === 'pressure'){
+          const lbl = w.sub === 'bullet' ? 'Bullet' : (w.sub === 'rapid' ? 'Rapid' : 'Blitz');
+          setMsg('⏱️ ' + lbl + ' ' + w.tempoSec + 's · Card ' + (w.idx + 1) + '/' + w.queue.length + ' — find your move', 'info');
+        } else if(w.kind === 'cram'){
+          const lbl = w.sub === 'expiring' ? 'Expiring Auto' : (w.sub === 'horizon' ? 'Horizon Edge' : (w.sub === 'leech' ? 'Leech Rescue' : 'Traps & Slow'));
+          const hitTxt = (card && card.needHits > 1) ? (' · hit ' + (card.hits || 0) + '/' + card.needHits) : '';
+          setMsg('🎯 Cram · ' + lbl + hitTxt + ' — find your move', 'info');
+        } else if(w.kind === 'gauntlet'){
+          const oppSan = (S.last && S.ply > 0 && S.line.sans[S.ply - 1]) ? S.line.sans[S.ply - 1] : '';
+          setMsg('⚔️ Gauntlet · ' + (w.idx + 1) + '/' + w.queue.length + (oppSan ? (' · reply to ' + oppSan) : '') + ' — find your move', 'info');
+        }
+      }
+      render();
+      return;
+    }
+    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.workout && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
       S.moveT0 = Date.now(); S.movePausedMs = 0; S.moveHiddenAt = isDrillUiPaused() ? S.moveT0 : 0;
     }
     if(S.mode==='learn'){
       S.hint=2; setMsg('Play: '+S.line.sans[S.ply],'');
-      if(S.ply>=2 && S.line && !isNew(S.line)){
+      if(S.ply>=2 && S.line && !isNew(S.line) && !S.workout){
         const r=ST[S.line.id];
         if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
       }
@@ -1186,11 +1268,18 @@ function step(){
   } else {
     render();
     const tk=S.token;
-    const delay = S.mode==='blitz' ? 220 : (S.ply===0?450:320);
-    setTimeout(()=>{ if(tk!==S.token) return; play(S.line.moves[S.ply], false); }, delay);
+    const delay = S.workout ? (S.workout.kind==='gauntlet' ? 260 : 220) : (S.mode==='blitz' ? 220 : (S.ply===0?450:320));
+    setTimeout(()=>{ if(tk!==S.token || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, delay);
   }
 }
 function play(m, byUser){
+  if(S.workout){
+    const quietW = !byUser && S.ply < S.autoTo - 1;
+    S.pos=makeMove(S.pos,m); S.last=m; S.ply++; S.selSq=-1; S.hint=0;
+    if(!quietW) beep('move');
+    step();
+    return;
+  }
   if(byUser && (S.mode==='drill'||S.mode==='blitz') && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay){
     const pk=S.line.keys[S.ply];
     if(pk && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
@@ -1261,6 +1350,7 @@ function play(m, byUser){
   step();
 }
 function jumpToPly(targetPly){
+  if(S.workout) return;
   dismissPromoModal();
   exitSandbox(true); S.altBranch=null;
   S.token++;
@@ -1269,7 +1359,7 @@ function jumpToPly(targetPly){
   for(let k=0;k<targetPly;k++){
     const m=S.line.moves[k]; S.pos=makeMove(S.pos,m); S.last=m; S.ply++;
   }
-  if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line)){
+  if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line) && !S.workout){
     const r=ST[S.line.id];
     if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
   }
@@ -1286,6 +1376,7 @@ function getUserTurnPlies(line){
   return out;
 }
 function finish(){
+  if(S.workout){ finishWorkoutCard(); return; }
   if(S.done && S.graded) return;
   S.done=true;
   const nowFinish = Date.now();
@@ -1556,7 +1647,7 @@ function finish(){
       const tk = S.token;
       S.autoNextTimer = setTimeout(()=>{
         S.autoNextTimer = 0;
-        if(tk===S.token && !S.sandbox && !(typeof isDrillUiPaused==='function' && isDrillUiPaused()) && S.mode==='drill' && S.done && !(S.lastFinish && S.lastFinish.overridden)) advanceNextLine();
+        if(tk===S.token && !S.sandbox && !S.workout && !(typeof isDrillUiPaused==='function' && isDrillUiPaused()) && S.mode==='drill' && S.done && !(S.lastFinish && S.lastFinish.overridden)) advanceNextLine();
       }, 1600);
     }
   }
@@ -1595,7 +1686,7 @@ function altLine(m){
 }
 
 function recordMoveThinkTime(ply){
-  if(S.mode !== 'drill' || S.intro || S.extIntro || S.spotDrill) return;
+  if(S.workout || S.mode !== 'drill' || S.intro || S.extIntro || S.spotDrill) return;
   if(!S.moveT0 || !S.plyTimeRecorded || S.plyTimeRecorded.has(ply)) return;
   const now = Date.now();
   const extraPaused = S.moveHiddenAt ? Math.max(0, now - S.moveHiddenAt) : 0;
@@ -1626,10 +1717,17 @@ function promptPromotionChoice(side, onPick){
     b.textContent=GLYPH[code];
     b.className=side==='w'?'pw':'pb';
     b.style.cssText='font-size:32px;width:52px;height:52px;border-radius:10px;border:1px solid #3a424d;background:#16181c;cursor:pointer';
-    b.onclick=()=>{ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); if(tk!==S.token) return; onPick(code); };
+    b.onclick=()=>{
+      if(typeof document !== 'undefined' && document.getElementById && document.getElementById('promoModal') === wrap){
+        dismissPromoModal();
+        if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+      }
+      if(tk!==S.token) return;
+      onPick(code);
+    };
     box.appendChild(b);
   });
-  wrap.onclick=e=>{ if(e.target===wrap){ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
+  wrap.onclick=e=>{ if(e.target===wrap && typeof document !== 'undefined' && document.getElementById && document.getElementById('promoModal') === wrap){ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   wrap.appendChild(box);
   document.body.appendChild(wrap);
   if(typeof syncDrillPauseState==='function') syncDrillPauseState(true);
@@ -1652,6 +1750,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
     sbPlayMove(m);
     return;
   }
+  if(S.workout){ attemptWorkoutMove(fromSq, toSq, chosenPromo); return; }
   if(!userTurn()) return;
   if(!chosenPromo && typeof needsPromoChoice==='function' && needsPromoChoice(S.pos, fromSq, toSq)){
     if((S.mode==='learn' || S.intro || S.extIntro) && S.line && S.line.moves[S.ply] && S.line.moves[S.ply].from===fromSq && S.line.moves[S.ply].to===toSq){
@@ -1692,8 +1791,8 @@ function attemptMove(fromSq, toSq, chosenPromo){
       }
       const altRec = recOf(alt.line);
       const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
-      const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now()));
+      const canAutoSwitch = !S.workout && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
+        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
       if(canAutoSwitch){
         dismissPromoModal();
         S.token++;
@@ -1867,4 +1966,810 @@ function cleanupDrag(){
   DRAG = null;
 }
 
+// ======================= TRAINING STUDIO WORKOUT ENGINE (PHASE 1) =======================
+function shuffleWorkoutArr(arr){
+  const out = Array.isArray(arr) ? arr.slice() : [];
+  for(let i = out.length - 1; i > 0; i--){
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+  }
+  return out;
+}
+function isWorkoutClocked(w){
+  return !!(w && !w.over && (w.kind === 'pressure' || (w.kind === 'cram' && w.cfg && w.cfg.clock === true)));
+}
+function calcPressureTempoSec(sub, ply){
+  const base = sub === 'bullet' ? 2.5 : (sub === 'rapid' ? 10 : 5);
+  return base + (ply >= 16 ? 1 : 0);
+}
+function stopWorkoutIntervalOnly(w){
+  if(w && w.timerId){ clearInterval(w.timerId); w.timerId = 0; }
+}
+function clearWorkoutTimer(){
+  const w = S.workout;
+  if(w){
+    if(w.timerId){ clearInterval(w.timerId); w.timerId = 0; }
+    if(w.msgTimerId){ clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+    w.deadlineAt = 0;
+    w.pausedRemMs = 0;
+  }
+  updateShotClockUi();
+}
+function updateShotClockUi(remMsOpt){
+  if(typeof document === 'undefined' || !document.getElementById) return;
+  const track = document.getElementById('shotClockTrack');
+  const fill = document.getElementById('shotClockFill');
+  if(!track || !fill) return;
+  const w = S.workout;
+  if(!isWorkoutClocked(w) || !(w.tempoSec > 0)){
+    track.classList.remove('on');
+    fill.classList.remove('amber', 'red');
+    fill.style.transform = 'scaleX(0)';
+    fill.style.opacity = '0';
+    return;
+  }
+  const totalMs = Math.max(100, w.tempoSec * 1000);
+  let remMs;
+  if(typeof remMsOpt === 'number' && Number.isFinite(remMsOpt)) remMs = remMsOpt;
+  else if(w.deadlineAt > 0) remMs = w.deadlineAt - Date.now();
+  else if(w.pausedRemMs > 0) remMs = w.pausedRemMs;
+  else remMs = 0;
+  const frac = Math.max(0, Math.min(1, remMs / totalMs));
+  track.classList.add('on');
+  fill.style.opacity = frac > 0 ? '1' : '0';
+  fill.style.transform = 'scaleX(' + frac.toFixed(4) + ')';
+  fill.classList.toggle('amber', frac <= 0.40 && frac > 0.20);
+  fill.classList.toggle('red', frac <= 0.20);
+}
+function handlePressureTimeout(){
+  const w = S.workout;
+  if(!w || !isWorkoutClocked(w) || !w.cur) return;
+  stopWorkoutIntervalOnly(w);
+  w.deadlineAt = 0;
+  w.pausedRemMs = 0;
+  updateShotClockUi(0);
+  const card = w.cur;
+  const exp = (S.line && S.line.moves) ? S.line.moves[S.ply] : null;
+  S.flash = exp ? exp.from : -1;
+  S.hint = 2;
+  S.selSq = -1;
+  S.tacDiff = '';
+  card.missed = true;
+  card.hits = 0;
+  w.fails++;
+  w.streak = 0;
+  const san = (S.line && S.line.sans && S.line.sans[S.ply]) || '';
+  w.results.push({
+    lineId: S.line ? S.line.id : '',
+    pk: card.pk || '',
+    ply: S.ply,
+    san,
+    ok: false,
+    reason: 'timeout',
+    ms: Math.round(w.tempoSec * 1000)
+  });
+  const nextRequeue = (card.requeueCnt || 0) + 1;
+  if(nextRequeue <= 2){
+    w.queue.splice(Math.min(w.idx + 4, w.queue.length), 0, Object.assign({}, card, { hits: 0, missed: false, requeueCnt: nextRequeue, requeued: true }));
+  }
+  haptic([30, 25, 30]);
+  beep('bad');
+  setMsg('⏱️ Time! Rep move: ' + san + (nextRequeue <= 2 ? ' — re-queued 3 ahead.' : ''), 'bad');
+  if(typeof render === 'function') render();
+  const tk = S.token;
+  if(w.msgTimerId) clearTimeout(w.msgTimerId);
+  w.msgTimerId = setTimeout(()=>{
+    if(S.workout !== w || w.over || tk !== S.token) return;
+    w.msgTimerId = 0;
+    S.flash = -1;
+    advanceWorkoutCard();
+  }, 1100);
+}
+function startPressureInterval(){
+  const w = S.workout;
+  if(!isWorkoutClocked(w)) return;
+  stopWorkoutIntervalOnly(w);
+  w.timerId = setInterval(()=>{
+    if(S.workout !== w || !isWorkoutClocked(w)){ stopWorkoutIntervalOnly(w); return; }
+    if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+      pauseWorkoutClock();
+      return;
+    }
+    if(!(w.deadlineAt > 0)){ stopWorkoutIntervalOnly(w); return; }
+    const remMs = w.deadlineAt - Date.now();
+    updateShotClockUi(remMs);
+    if(remMs <= 0){ handlePressureTimeout(); return; }
+    if(remMs <= 2000 && remMs > 0){
+      const sec = Math.ceil(remMs / 1000);
+      if(sec <= 2 && sec >= 1 && sec < w.lastTickSec){
+        w.lastTickSec = sec;
+        beep('tick');
+        haptic(12);
+      }
+    }
+  }, 60);
+}
+function pauseWorkoutClock(){
+  const w = S.workout;
+  if(!w || !isWorkoutClocked(w)) return;
+  if(!w.timerId && !(w.deadlineAt > 0)) return;
+  const rem = w.deadlineAt > 0 ? Math.max(0, w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
+  stopWorkoutIntervalOnly(w);
+  w.pausedRemMs = rem;
+  w.deadlineAt = 0;
+  updateShotClockUi(rem);
+}
+function resumeWorkoutClock(){
+  const w = S.workout;
+  if(!w || !isWorkoutClocked(w)) return;
+  if(w.timerId || w.msgTimerId || !(w.pausedRemMs > 0)) return;
+  if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+  if(!userTurn()) return;
+  w.deadlineAt = Date.now() + w.pausedRemMs;
+  w.pausedRemMs = 0;
+  startPressureInterval();
+  updateShotClockUi();
+}
+function startPressureClock(){
+  const w = S.workout;
+  if(!w || !isWorkoutClocked(w)) return;
+  stopWorkoutIntervalOnly(w);
+  w.tempoSec = w.kind === 'pressure' ? calcPressureTempoSec(w.sub, S.ply) : calcPressureTempoSec('blitz', S.ply);
+  const totalMs = Math.round(w.tempoSec * 1000);
+  w.lastTickSec = 3;
+  w.cardStartMs = Date.now();
+  if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+    w.pausedRemMs = totalMs;
+    w.deadlineAt = 0;
+    updateShotClockUi(totalMs);
+    return;
+  }
+  w.deadlineAt = Date.now() + totalMs;
+  w.pausedRemMs = 0;
+  startPressureInterval();
+  updateShotClockUi(totalMs);
+}
+function pickKeyUserPly(l, now){
+  if(!l || !Array.isArray(l.moves) || !l.moves.length) return -1;
+  const wt = l.side === 'w' ? 0 : 1;
+  const uPlies = [];
+  for(let k = wt; k < l.moves.length; k += 2) uPlies.push(k);
+  if(!uPlies.length) return -1;
+  let bestErrPly = -1, bestErrW = 0;
+  if(Array.isArray(l.keys) && typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object'){
+    for(let i = 0; i < uPlies.length; i++){
+      const k = uPlies[i], pk = l.keys[k];
+      if(!pk || !Object.prototype.hasOwnProperty.call(POS_ERR, pk)) continue;
+      const st = posErrStatus(POS_ERR[pk], now);
+      if(st && st.tier !== 'fixed' && st.weight > bestErrW){ bestErrW = st.weight; bestErrPly = k; }
+    }
+  }
+  if(bestErrPly >= 0) return bestErrPly;
+  if(l.k === 'p' || tierOf(l) === 'trap') return uPlies[uPlies.length - 1];
+  const bp = Math.max(0, l.bp || 0);
+  const bpNonAuto = uPlies.find(k => k >= bp && Array.isArray(l.keys) && l.keys[k] && !isAutoPos(l.keys[k], now, l.moves[k]));
+  if(bpNonAuto !== undefined) return bpNonAuto;
+  const bpFirst = uPlies.find(k => k >= bp);
+  return bpFirst !== undefined ? bpFirst : uPlies[uPlies.length - 1];
+}
+function makeWorkoutCard(line, startPly, targetPly, endPly, opts){
+  const o = opts || {};
+  const len = (line && Array.isArray(line.moves)) ? line.moves.length : 0;
+  const tp = Math.max(0, Math.min(targetPly, len - 1));
+  const sp = Math.max(0, Math.min(startPly, tp));
+  const ep = Math.max(tp + 1, Math.min(endPly || (tp + 1), len));
+  return {
+    line,
+    pk: (line.keys && line.keys[tp]) || '',
+    startPly: sp,
+    targetPly: tp,
+    endPly: ep,
+    needHits: o.needHits || 1,
+    hits: 0,
+    missed: false,
+    requeueCnt: 0,
+    requeued: false,
+    tag: o.tag || ''
+  };
+}
+function dedupWorkoutCards(cards, limit){
+  const maxN = limit || 20;
+  const seen = new Set();
+  const out = [];
+  for(let i = 0; i < cards.length; i++){
+    const c = cards[i];
+    if(!c || !c.line || !c.line.id) continue;
+    const dk = c.line.id + ':' + c.targetPly;
+    if(seen.has(dk)) continue;
+    seen.add(dk);
+    out.push(c);
+    if(out.length >= maxN) break;
+  }
+  return out;
+}
+function mineCramDeck(sub, nowOpt, opts){
+  const t = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const o = opts || {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const needHits = o.clock === true ? 1 : 2;
+  const cap = 20;
+  const activeLines = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && (!gidFilter || l.gid === gidFilter) && Array.isArray(l.moves) && l.moves.length > 0);
+  const coreFirst = activeLines.slice().sort((a, b) => (tierOf(a) === 'core' ? 0 : 1) - (tierOf(b) === 'core' ? 0 : 1));
 
+  if(sub === 'expiring'){
+    const out = [], seenPk = new Set();
+    const pmMap = (typeof POS_M !== 'undefined' && POS_M && typeof POS_M === 'object' && !Array.isArray(POS_M)) ? POS_M : null;
+    const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : null;
+    if(!pmMap) return [];
+    for(let i = 0; i < coreFirst.length; i++){
+      const l = coreFirst[i];
+      if(!Array.isArray(l.keys)) continue;
+      const wt = l.side === 'w' ? 0 : 1;
+      for(let k = wt; k < l.moves.length; k += 2){
+        const pk = l.keys[k];
+        if(typeof pk !== 'string' || !pk || pk.startsWith('_') || seenPk.has(pk)) continue;
+        if(!Object.prototype.hasOwnProperty.call(pmMap, pk)) continue;
+        const e = pmMap[pk];
+        if(!e || typeof e !== 'object' || Array.isArray(e)) continue;
+        const expKey = moveKeyOf(l.moves[k]);
+        if(!expKey) continue;
+        if(typeof e.ok !== 'number' || !Number.isFinite(e.ok) || e.ok < 3) continue;
+        if(typeof e.last !== 'number' || !Number.isFinite(e.last) || e.last <= 0) continue;
+        if(e.S !== undefined && (typeof e.S !== 'number' || !Number.isFinite(e.S) || e.S < 0)) continue;
+        if(e.bad !== undefined && (typeof e.bad !== 'number' || !Number.isFinite(e.bad) || e.bad < 0 || (e.bad > 0 && e.bad >= e.last))) continue;
+        if(e.mv !== expKey) continue;
+        if(peMap && Object.prototype.hasOwnProperty.call(peMap, pk)){
+          const st = posErrStatus(peMap[pk], t);
+          if(st && st.tier !== 'fixed' && st.weight >= 1.5) continue;
+        }
+        const rVal = posR(e, t);
+        if(rVal < 0.85 || rVal > 0.94) continue;
+        seenPk.add(pk);
+        out.push({ card: makeWorkoutCard(l, k, k, k + 1, { needHits, tag: 'expiring' }), rVal });
+      }
+    }
+    out.sort((a, b) => a.rVal - b.rVal);
+    return dedupWorkoutCards(out.map(x => x.card), cap);
+  }
+
+  if(sub === 'horizon'){
+    const out = [], seenPk = new Set();
+    const groups = (typeof allGroups === 'function' ? allGroups() : []).filter(g => {
+      if(!g || !Array.isArray(g.ok) || !g.ok.length) return false;
+      if(gidFilter) return g.id === gidFilter;
+      return !S.activeGids || !S.activeGids.length || S.activeGids.includes(g.id);
+    });
+    for(let i = 0; i < groups.length; i++){
+      const g = groups[i];
+      if(typeof computeOpeningHorizon !== 'function') break;
+      const hz = computeOpeningHorizon(g, t);
+      if(!hz || typeof hz.safeTo !== 'number' || hz.safeTo >= 12) continue;
+      const safeTo = Math.max(0, Math.floor(hz.safeTo));
+      const targetPly = g.side === 'w' ? (safeTo * 2) : (safeTo * 2 + 1);
+      const coreLines = g.ok.filter(l => l && tierOf(l) === 'core' && Array.isArray(l.moves) && targetPly < l.moves.length);
+      for(let j = 0; j < coreLines.length; j++){
+        const l = coreLines[j];
+        const pk = (l.keys && l.keys[targetPly]) || '';
+        if(!pk || seenPk.has(pk)) continue;
+        if(isAutoPos(pk, t, l.moves[targetPly])){
+          const pe = (typeof POS_ERR !== 'undefined' && POS_ERR && Object.prototype.hasOwnProperty.call(POS_ERR, pk)) ? POS_ERR[pk] : null;
+          const st = pe ? posErrStatus(pe, t) : null;
+          if(!st || st.tier === 'fixed') continue;
+        }
+        seenPk.add(pk);
+        out.push(makeWorkoutCard(l, targetPly, targetPly, targetPly + 1, { needHits, tag: 'horizon' }));
+      }
+    }
+    return dedupWorkoutCards(out, cap);
+  }
+
+  if(sub === 'traps'){
+    const out = [];
+    const byId = new Map(activeLines.map(l => [l.id, l]));
+    if(typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+      for(let i = REVLOG.length - 1; i >= 0; i--){
+        const re = REVLOG[i];
+        if(!re || typeof re.id !== 'string') continue;
+        const slowHit = typeof re.maxSec === 'number' && Number.isFinite(re.maxSec) && re.maxSec >= 8;
+        const trapHit = re.zone === 'trap_punchline';
+        if(!slowHit && !trapHit) continue;
+        const l = byId.get(re.id);
+        if(!l) continue;
+        const tp = pickKeyUserPly(l, t);
+        if(tp >= 0) out.push(makeWorkoutCard(l, tp, tp, tp + 1, { needHits, tag: trapHit ? 'trap' : 'slow' }));
+      }
+    }
+    for(let i = 0; i < coreFirst.length; i++){
+      const l = coreFirst[i];
+      if(l.k !== 'p' && tierOf(l) !== 'trap') continue;
+      const tp = pickKeyUserPly(l, t);
+      if(tp >= 0) out.push(makeWorkoutCard(l, tp, tp, tp + 1, { needHits, tag: 'trap' }));
+    }
+    return dedupWorkoutCards(out, cap);
+  }
+
+  if(sub === 'leech'){
+    const out = [];
+    const revlogGf2Ids = new Set();
+    if(typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+      for(let i = 0; i < REVLOG.length; i++){
+        const re = REVLOG[i];
+        if(re && typeof re.id === 'string' && typeof re.gf === 'number' && Number.isFinite(re.gf) && re.gf >= 2){
+          revlogGf2Ids.add(re.id);
+        }
+      }
+    }
+    const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
+    for(let i = 0; i < coreFirst.length; i++){
+      const l = coreFirst[i];
+      const isLeech = !!(stMap && Object.prototype.hasOwnProperty.call(stMap, l.id) && stMap[l.id] && stMap[l.id].leech === 1);
+      if(!isLeech && !revlogGf2Ids.has(l.id)) continue;
+      const tp = pickKeyUserPly(l, t);
+      if(tp < 0) continue;
+      let sp = Math.max(0, tp - 2);
+      const wantParity = l.side === 'w' ? 0 : 1;
+      if((sp % 2) !== wantParity) sp = sp > 0 ? (sp - 1) : (wantParity < l.moves.length ? wantParity : 0);
+      out.push(makeWorkoutCard(l, sp, tp, tp + 1, { needHits, tag: 'leech' }));
+    }
+    return dedupWorkoutCards(out, cap);
+  }
+
+  return [];
+}
+function getCramDeckCounts(nowOpt, opts){
+  const t = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  return {
+    expiring: mineCramDeck('expiring', t, opts).length,
+    horizon: mineCramDeck('horizon', t, opts).length,
+    traps: mineCramDeck('traps', t, opts).length,
+    leech: mineCramDeck('leech', t, opts).length
+  };
+}
+function buildRepliesForGauntletHub(side, hubPk, gidFilter){
+  const idxMap = (typeof ACTIVE_POS_INDEX !== 'undefined' && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side]) ? ACTIVE_POS_INDEX[side] : null;
+  if(!idxMap || !hubPk) return [];
+  const arr = idxMap.get(hubPk);
+  if(!Array.isArray(arr) || !arr.length) return [];
+  const tierRank = l => { const tr = tierOf(l); return tr === 'core' ? 0 : (tr === 'extra' ? 1 : (tr === 'alt' ? 2 : 3)); };
+  const byMv = new Map();
+  for(let i = 0; i < arr.length; i++){
+    const entry = arr[i];
+    if(!entry || !entry.move || !Array.isArray(entry.lines)) continue;
+    const mk = moveKeyOf(entry.move);
+    if(!mk) continue;
+    const valid = entry.lines.filter(item => {
+      if(!item || !item.l || !Array.isArray(item.l.moves)) return false;
+      if(!isActiveLine(item.l) || tierOf(item.l) === 'off') return false;
+      if(gidFilter && item.l.gid !== gidFilter) return false;
+      if(typeof item.nextPly !== 'number' || item.nextPly < 1 || item.nextPly >= item.l.moves.length) return false;
+      const oppTurn = ((item.nextPly - 1) % 2 === 0) ? 'w' : 'b';
+      return oppTurn !== side;
+    });
+    if(!valid.length) continue;
+    valid.sort((a, b) => tierRank(a.l) - tierRank(b.l));
+    if(!byMv.has(mk)){
+      byMv.set(mk, { mk, san: entry.san || '', move: entry.move, line: valid[0].l, nextPly: valid[0].nextPly });
+    }
+  }
+  return [...byMv.values()];
+}
+function collectGauntletHubs(opts){
+  const o = opts || {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  if(o.hubPk){
+    const sides = (o.side === 'w' || o.side === 'b') ? [o.side] : ['w', 'b'];
+    for(let i = 0; i < sides.length; i++){
+      const side = sides[i];
+      let replies = buildRepliesForGauntletHub(side, o.hubPk, gidFilter);
+      if(replies.length < 2 && gidFilter) replies = buildRepliesForGauntletHub(side, o.hubPk, '');
+      if(replies.length >= 2){
+        const r0 = replies[0];
+        const prefixSans = Array.isArray(o.prefixSans) && o.prefixSans.length
+          ? o.prefixSans.slice()
+          : (r0.line && Array.isArray(r0.line.sans) ? r0.line.sans.slice(0, r0.nextPly - 1) : []);
+        const gid = gidFilter || (r0.line ? r0.line.gid : '');
+        return [{ hubPk: o.hubPk, side, gid, prefixSans, replies: replies.slice(0, 6) }];
+      }
+    }
+    return [];
+  }
+  const now = Date.now();
+  const hubs = [];
+  ['w', 'b'].forEach(side => {
+    const idxMap = (typeof ACTIVE_POS_INDEX !== 'undefined' && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side]) ? ACTIVE_POS_INDEX[side] : null;
+    if(!idxMap) return;
+    idxMap.forEach((_arr, hubPk) => {
+      const replies = buildRepliesForGauntletHub(side, hubPk, gidFilter);
+      if(replies.length < 2 || replies.length > 6) return;
+      const r0 = replies[0];
+      const depth = r0.nextPly - 1;
+      const coreCnt = replies.filter(r => tierOf(r.line) === 'core').length;
+      const weakCnt = replies.filter(r => {
+        const pk = r.line.keys && r.line.keys[r.nextPly];
+        return pk && !isAutoPos(pk, now, r.line.moves[r.nextPly]);
+      }).length;
+      const depthScore = (depth >= 2 && depth <= 10) ? 2 : 0;
+      const sizeScore = (replies.length >= 3 && replies.length <= 5) ? 2 : 1;
+      const score = coreCnt * 3 + weakCnt * 2 + depthScore + sizeScore;
+      const gid = replies.every(r => r.line.gid === r0.line.gid) ? r0.line.gid : (gidFilter || r0.line.gid || '');
+      const prefixSans = Array.isArray(r0.line.sans) ? r0.line.sans.slice(0, depth) : [];
+      hubs.push({ hubPk, side, gid, prefixSans, replies, score });
+    });
+  });
+  hubs.sort((a, b) => b.score - a.score || b.replies.length - a.replies.length);
+  const lim = Math.max(1, Math.min(50, o.limit || 20));
+  return hubs.slice(0, lim);
+}
+function buildPressureQueue(opts){
+  const o = opts || {};
+  const now = Date.now();
+  const limit = Math.max(1, Math.min(30, o.limit || 12));
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const cards = [];
+  const seenPk = new Set();
+  const pushCard = (l, ply) => {
+    if(!l || !Array.isArray(l.moves) || ply < 0 || ply >= l.moves.length) return false;
+    const pk = (l.keys && l.keys[ply]) || '';
+    if(pk && seenPk.has(pk)) return false;
+    if(pk) seenPk.add(pk);
+    cards.push(makeWorkoutCard(l, ply, ply, ply + 1, { needHits: 1, tag: 'pressure' }));
+    return true;
+  };
+  if(o.focusLine && Array.isArray(o.focusLine.moves)){
+    let fp = -1;
+    if(o.focusPk && Array.isArray(o.focusLine.keys)) fp = o.focusLine.keys.indexOf(o.focusPk);
+    if(fp < 0) fp = pickKeyUserPly(o.focusLine, now);
+    if(fp >= 0) pushCard(o.focusLine, fp);
+  }
+  const active = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && (!gidFilter || l.gid === gidFilter) && Array.isArray(l.moves) && l.moves.length > 0);
+  if(o.focusPk && !cards.length){
+    for(let i = 0; i < active.length; i++){
+      const l = active[i];
+      if(!Array.isArray(l.keys)) continue;
+      const idx = l.keys.indexOf(o.focusPk);
+      if(idx >= 0){ pushCard(l, idx); break; }
+    }
+  }
+  const corePool = active.filter(l => tierOf(l) === 'core');
+  const otherPool = active.filter(l => tierOf(l) !== 'core');
+  const rankedCore = corePool.slice().sort((a, b) => {
+    const wa = (typeof weakScore === 'function' ? weakScore(a) : 0) + (isNew(a) ? 0 : 1);
+    const wb = (typeof weakScore === 'function' ? weakScore(b) : 0) + (isNew(b) ? 0 : 1);
+    return wb - wa;
+  });
+  const pools = [rankedCore, shuffleWorkoutArr(otherPool)];
+  for(let p = 0; p < pools.length && cards.length < limit; p++){
+    const pool = pools[p];
+    for(let i = 0; i < pool.length && cards.length < limit; i++){
+      const l = pool[i];
+      const tp = pickKeyUserPly(l, now);
+      if(tp >= 0) pushCard(l, tp);
+    }
+  }
+  if(cards.length < limit){
+    for(let i = 0; i < corePool.length && cards.length < limit; i++){
+      const l = corePool[i];
+      const uPlies = getUserTurnPlies(l);
+      for(let j = uPlies.length - 1; j >= 0 && cards.length < limit; j--){
+        pushCard(l, uPlies[j]);
+      }
+    }
+  }
+  return dedupWorkoutCards(cards, limit);
+}
+function loadWorkoutCard(){
+  const w = S.workout;
+  if(!w || w.over) return;
+  if(w.idx >= w.queue.length){ completeWorkoutRun(); return; }
+  clearWorkoutTimer();
+  resetDrillTransientState({ clearRetries: false });
+  const card = w.queue[w.idx];
+  w.cur = card;
+  S.line = card.line;
+  S.lastId = card.line.id;
+  S.token++;
+  S.pos = startPos();
+  S.last = null;
+  S.ply = 0;
+  const sp = Math.max(0, Math.min(card.startPly || 0, Math.max(0, card.line.moves.length - 1)));
+  for(let k = 0; k < sp; k++){
+    const mv = card.line.moves[k];
+    S.pos = makeMove(S.pos, mv);
+    S.last = mv;
+    S.ply++;
+  }
+  S.autoTo = sp;
+  S.done = false;
+  S.graded = false;
+  S.planRevealed = false;
+  S.planOpen = false;
+  S.planCollapsed = false;
+  w.endPly = Math.max(sp + 1, Math.min(card.endPly || card.line.moves.length, card.line.moves.length));
+  setMsg('', '');
+  step();
+}
+function startWorkout(kind, cfg){
+  const k = String(kind || '');
+  if(k !== 'pressure' && k !== 'cram' && k !== 'gauntlet'){
+    setMsg('Unknown workout mode.', 'info');
+    if(typeof render === 'function') render();
+    return false;
+  }
+  const c = (cfg && typeof cfg === 'object') ? Object.assign({}, cfg) : {};
+  let sub = '';
+  let queue = [];
+  let handoff = null;
+  const now = Date.now();
+  if(k === 'pressure'){
+    sub = (c.sub === 'bullet' || c.sub === 'rapid' || c.sub === 'blitz') ? c.sub : 'blitz';
+    queue = buildPressureQueue(c);
+    if(!queue.length){
+      setMsg('No active positions available for Pressure yet.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+  } else if(k === 'cram'){
+    sub = (c.sub === 'expiring' || c.sub === 'horizon' || c.sub === 'traps' || c.sub === 'leech') ? c.sub : 'horizon';
+    queue = mineCramDeck(sub, now, c);
+    if(!queue.length){
+      const label = sub === 'expiring' ? 'Expiring Auto' : (sub === 'horizon' ? 'Horizon Edge' : (sub === 'leech' ? 'Leech Rescue' : 'Traps & Slow'));
+      setMsg('No cards in ' + label + ' right now — try Horizon Edge or Traps & Slow.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+  } else if(k === 'gauntlet'){
+    const hubs = collectGauntletHubs(c);
+    if(!hubs.length){
+      setMsg('No branching hubs (2-6 replies) found for Gauntlet.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+    const pickHub = c.hubPk ? hubs[0] : hubs[Math.min(hubs.length - 1, Math.floor(Math.random() * Math.min(5, hubs.length)))];
+    const replies = shuffleWorkoutArr(pickHub.replies.slice(0, 6));
+    queue = replies.map(r => makeWorkoutCard(r.line, Math.max(0, r.nextPly - 1), r.nextPly, Math.min(r.line.moves.length, r.nextPly + 1), { needHits: 1, tag: 'gauntlet' }));
+    handoff = {
+      hubPk: pickHub.hubPk,
+      side: pickHub.side,
+      prefixSans: (pickHub.prefixSans || []).slice(),
+      gid: pickHub.gid || '',
+      line: (pickHub.replies[0] && pickHub.replies[0].line) || null
+    };
+    sub = 'hub';
+  }
+  const prevLine = S.workout ? S.workout.prevLine : S.line;
+  if(!S.workout) penalizeIfDirty();
+  exitSandbox(true);
+  cancelBlitzRun();
+  if(S.mode === 'blitz'){
+    S.mode = 'drill';
+    if(document.querySelectorAll){
+      document.querySelectorAll('#modeSeg button').forEach(x=>{
+        x.classList.toggle('on', x.dataset.mode === 'drill');
+        x.classList.remove('blitz-on');
+      });
+    }
+    if($('blitzHud')) $('blitzHud').style.display = 'none';
+  }
+  exitSpotDrill();
+  if(S.workout) exitWorkout(true);
+  S.workout = {
+    kind: k,
+    sub,
+    queue,
+    cur: null,
+    idx: 0,
+    total: queue.length,
+    cleared: 0,
+    fails: 0,
+    streak: 0,
+    bestStreak: 0,
+    fastMs: 0,
+    results: [],
+    tempoSec: k === 'pressure' ? calcPressureTempoSec(sub, queue[0].targetPly) : ((k === 'cram' && c.clock === true) ? 5 : 0),
+    deadlineAt: 0,
+    pausedRemMs: 0,
+    timerId: 0,
+    lastTickSec: 3,
+    blindPlies: 0,
+    evalBefore: null,
+    cfg: c,
+    hideName: k === 'gauntlet',
+    over: false,
+    endPly: 0,
+    handoff,
+    side: handoff ? handoff.side : '',
+    gid: handoff ? handoff.gid : '',
+    prefixSans: handoff ? handoff.prefixSans.slice() : [],
+    pbNew: false,
+    cardStartMs: 0,
+    msgTimerId: 0,
+    prevLine: prevLine || null
+  };
+  loadWorkoutCard();
+  return true;
+}
+function exitWorkout(silent){
+  const was = S.workout;
+  if(!was) return false;
+  clearWorkoutTimer();
+  S.token++;
+  S.workout = null;
+  resetDrillTransientState({ clearRetries: false });
+  S.done = false;
+  S.graded = false;
+  updateShotClockUi();
+  if(silent) return true;
+  const restored = (was.prevLine && ALL.includes(was.prevLine)) ? was.prevLine : null;
+  S.line = restored;
+  setMsg('Exited workout.', '');
+  if(S.mode === 'blitz'){
+    if(typeof render === 'function') render();
+  } else {
+    startLine(!restored);
+  }
+  return true;
+}
+function restartWorkoutCard(){
+  const w = S.workout;
+  if(!w || w.over || !w.cur) return;
+  loadWorkoutCard();
+}
+function advanceWorkoutCard(){
+  const w = S.workout;
+  if(!w || w.over) return;
+  if(w.msgTimerId){ clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+  w.idx++;
+  if(w.idx >= w.queue.length){ completeWorkoutRun(); return; }
+  loadWorkoutCard();
+}
+function attemptWorkoutMove(fromSq, toSq, chosenPromo){
+  const w = S.workout;
+  if(!w || w.over || w.msgTimerId || !userTurn()) return;
+  if(!chosenPromo && typeof needsPromoChoice === 'function' && needsPromoChoice(S.pos, fromSq, toSq)){
+    promptPromotionChoice(S.pos.turn, pr => attemptWorkoutMove(fromSq, toSq, pr));
+    return;
+  }
+  const m = userMove(S.pos, fromSq, toSq, chosenPromo);
+  if(!m){
+    S.flash = toSq; S.selSq = -1; beep('bad');
+    if(typeof render === 'function') render();
+    const tk = S.token;
+    setTimeout(()=>{ if(tk === S.token){ S.flash = -1; if(typeof render === 'function') render(); } }, 260);
+    return;
+  }
+  const exp = (S.line && S.line.moves) ? S.line.moves[S.ply] : null;
+  if(!exp) return;
+  if(m.from === exp.from && m.to === exp.to && (m.promo || 'Q') === (exp.promo || 'Q')){
+    if(isWorkoutClocked(w)){
+      const remMs = w.deadlineAt > 0 ? Math.max(0, w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
+      stopWorkoutIntervalOnly(w);
+      w.deadlineAt = 0;
+      w.pausedRemMs = 0;
+      w._lastPlyMs = Math.max(1, Math.round((w.tempoSec * 1000) - remMs));
+      updateShotClockUi(remMs);
+    } else {
+      w._lastPlyMs = w.cardStartMs > 0 ? Math.max(1, Date.now() - w.cardStartMs) : 1;
+    }
+    S.lastWrong = null;
+    S.tacDiff = '';
+    setMsg('✅ ' + S.line.sans[S.ply], 'ok');
+    play(exp, true);
+  } else {
+    const badSan = moveToSAN(S.pos, m);
+    if(w.cur) w.cur.missed = true;
+    S.mistakes++;
+    if(S.plyMissed) S.plyMissed.add(S.ply);
+    w.fails++;
+    w.streak = 0;
+    const activePos = (w.kind === 'shadow' && w.virtualPos) ? w.virtualPos : S.pos;
+    const wrongObj = { ply: S.ply, pos: clonePos(activePos), move: m, badSan, expectedSan: S.line.sans[S.ply] };
+    S.lastWrong = wrongObj;
+    if(!S.firstWrong) S.firstWrong = wrongObj;
+    S.tacDiff = (w.kind !== 'pressure' && typeof diagnoseTacticalSlip === 'function')
+      ? diagnoseTacticalSlip(activePos, m, exp)
+      : '';
+    S.flash = toSq; S.selSq = -1; beep('bad'); haptic(18);
+    if(w.kind !== 'pressure' && S.mistakes >= 2){
+      S.hint = Math.min(2, S.mistakes - 1);
+    }
+    setMsg('❌ ' + badSan + ' is not the rep move.' + (S.hint === 1 ? ' (green square = piece)' : (S.hint === 2 ? ' (move shown)' : ' Try again')), 'bad');
+    if(typeof render === 'function') render();
+    const tk = S.token;
+    setTimeout(()=>{ if(tk !== S.token) return; S.flash = -1; if(typeof render === 'function') render(); }, 450);
+  }
+}
+function finishWorkoutCard(){
+  const w = S.workout;
+  if(!w || w.over) return;
+  clearWorkoutTimer();
+  const card = w.cur;
+  const clean = !!(card && !card.missed && S.mistakes === 0);
+  const ms = Math.max(1, w._lastPlyMs || (w.cardStartMs > 0 ? Date.now() - w.cardStartMs : 1));
+  w._lastPlyMs = 0;
+  w.results.push({
+    lineId: S.line ? S.line.id : '',
+    pk: (card && card.pk) || '',
+    ply: card ? card.targetPly : S.ply,
+    san: (S.line && card && S.line.sans && S.line.sans[card.targetPly]) || '',
+    ok: clean,
+    reason: clean ? 'clean' : 'retry',
+    ms
+  });
+  let msg = '';
+  let cls = 'ok';
+  if(clean){
+    w.streak++;
+    if(w.streak > w.bestStreak) w.bestStreak = w.streak;
+    if(w.kind === 'pressure' && (w.fastMs === 0 || ms < w.fastMs)) w.fastMs = ms;
+    const nextHits = ((card && card.hits) || 0) + 1;
+    const needHits = (card && card.needHits) || 1;
+    if(w.kind === 'cram' && nextHits < needHits){
+      w.queue.splice(Math.min(w.idx + 4, w.queue.length), 0, Object.assign({}, card, { hits: nextHits, missed: false }));
+      msg = '✅ Clean hit ' + nextHits + '/' + needHits + ' — queued 3 ahead.';
+    } else {
+      w.cleared++;
+      msg = w.kind === 'pressure' ? ('✅ ' + (ms / 1000).toFixed(1) + 's!') : '✅ Cleared!';
+    }
+    beep('ok'); haptic(16);
+  } else {
+    w.streak = 0;
+    const nextRequeue = ((card && card.requeueCnt) || 0) + 1;
+    if((w.kind === 'pressure' || w.kind === 'cram') && card && nextRequeue <= 2){
+      w.queue.splice(Math.min(w.idx + 4, w.queue.length), 0, Object.assign({}, card, { hits: 0, missed: false, requeueCnt: nextRequeue, requeued: true }));
+      msg = 'Missed — re-queued 3 ahead.';
+    } else {
+      msg = 'Next card…';
+    }
+    cls = 'info';
+  }
+  S.done = true;
+  setMsg(msg, cls);
+  if(w.idx + 1 >= w.queue.length){
+    completeWorkoutRun();
+    return;
+  }
+  if(typeof render === 'function') render();
+  const tk = S.token;
+  w.msgTimerId = setTimeout(()=>{
+    if(S.workout !== w || w.over || tk !== S.token) return;
+    w.msgTimerId = 0;
+    advanceWorkoutCard();
+  }, 450);
+}
+function completeWorkoutRun(){
+  const w = S.workout;
+  if(!w || w.over) return;
+  clearWorkoutTimer();
+  w.over = true;
+  S.done = true;
+  S.token++;
+  updateShotClockUi();
+  if(w.total > 0 && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
+    let pbNew = false;
+    WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
+    WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
+    if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
+    if(w.kind === 'pressure'){
+      if(w.sub === 'bullet' && w.cleared > (WORKOUT_REC.prBulletBest || 0)){ WORKOUT_REC.prBulletBest = w.cleared; pbNew = true; }
+      else if(w.sub === 'blitz' && w.cleared > (WORKOUT_REC.prBlitzBest || 0)){ WORKOUT_REC.prBlitzBest = w.cleared; pbNew = true; }
+      else if(w.sub === 'rapid' && w.cleared > (WORKOUT_REC.prRapidBest || 0)){ WORKOUT_REC.prRapidBest = w.cleared; pbNew = true; }
+      if(w.bestStreak > (WORKOUT_REC.prStreakBest || 0)){ WORKOUT_REC.prStreakBest = w.bestStreak; pbNew = true; }
+      if(w.fastMs > 0 && (!(WORKOUT_REC.prFastMs > 0) || w.fastMs < WORKOUT_REC.prFastMs)){ WORKOUT_REC.prFastMs = w.fastMs; pbNew = true; }
+    } else if(w.kind === 'cram'){
+      WORKOUT_REC.crRuns = (WORKOUT_REC.crRuns || 0) + 1;
+      if(w.cleared > (WORKOUT_REC.crClearedBest || 0)){ WORKOUT_REC.crClearedBest = w.cleared; pbNew = true; }
+      const okCnt = w.results.filter(r => r && r.ok).length;
+      const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
+      if(pct > (WORKOUT_REC.crCleanPctBest || 0)){ WORKOUT_REC.crCleanPctBest = pct; pbNew = true; }
+    } else if(w.kind === 'gauntlet'){
+      WORKOUT_REC.gaRuns = (WORKOUT_REC.gaRuns || 0) + 1;
+      if(w.cleared > (WORKOUT_REC.gaCleanBest || 0)){ WORKOUT_REC.gaCleanBest = w.cleared; pbNew = true; }
+      if(w.total >= 2 && w.cleared === w.total) WORKOUT_REC.gaHubsCleared = (WORKOUT_REC.gaHubsCleared || 0) + 1;
+    }
+    w.pbNew = pbNew;
+    if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
+  }
+  beep('ok'); haptic(20);
+  setMsg('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!', 'ok');
+  if(typeof render === 'function') render();
+}

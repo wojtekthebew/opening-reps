@@ -35,6 +35,7 @@
   <div class="row ctl-row">
     <button id="startModeBtn" class="pillTog" title="Start point in Drill: Smart / Full / Branch">Start: Smart</button>
     <button id="spotDrillBtn" class="pillTog" title="Drill only your recurring wrong moves">⚡ Spot Drill</button>
+    <button id="workoutBtn" type="button" class="pillTog" title="Training Studio workouts">Workout</button>
     <button id="sandboxBtn" class="pillTog" title="Free-play both sides offline from the current position">Sandbox</button>
     <button id="treeTogBtn" class="pillTog" title="Browse opening move tree">Tree</button>
     <button id="statsTogBtn" class="pillTog" title="Progress, wrong moves &amp; settings">Stats</button>
@@ -128,6 +129,7 @@
       <div id="board"></div>
       <svg id="planSvg" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
+    <div id="shotClockTrack" class="sc-track" aria-hidden="true"><div id="shotClockFill" class="sc-fill"></div></div>
     <div class="btns" id="drillBtns">
       <button id="hintBtn">Hint</button>
       <button id="checkWrongBtn" style="display:none" title="Inspect your wrong move with offline Stockfish">Check</button>
@@ -361,6 +363,46 @@
   </div>
 
   <div id="milestoneToast" class="m-toast" aria-live="polite"></div>
+</div>
+
+<!-- Training Studio Workout Launcher Modal -->
+<div id="workoutSheet" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="workoutSheetTitle" style="display:none">
+  <div class="modal-card wo-card">
+    <div class="modal-hd"><span id="workoutSheetTitle">Training Studio</span><button id="woCloseBtn" type="button" class="iconBtn" aria-label="Close">✕</button></div>
+    <div class="wo-sub">Zero-SRS tactical sprints to sharpen recall speed, horizon edges &amp; branching hubs.</div>
+    <div id="woEmptyMsg" class="wo-empty" role="status" aria-live="polite" style="display:none"></div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Pressure</span><span class="wo-sec-tag">Shot-clock reps</span></div>
+      <div class="wo-sec-desc">Rapid-fire repertoire moves on a strict per-move clock (+1s past move 8).</div>
+      <div class="wo-chips" role="group" aria-label="Pressure tempo">
+        <button type="button" class="wo-chip" data-wo-tempo="bullet" aria-pressed="false">Bullet 2.5s</button>
+        <button type="button" class="wo-chip on" data-wo-tempo="blitz" aria-pressed="true">Blitz 5s</button>
+        <button type="button" class="wo-chip" data-wo-tempo="rapid" aria-pressed="false">Rapid 10s</button>
+      </div>
+      <button id="woStartPressureBtn" type="button" class="wo-btn pri">Start Pressure</button>
+    </div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Cram</span><span class="wo-sec-tag">Targeted sprints</span></div>
+      <div class="wo-sec-desc">Clear 10-20 micro-cards by hitting 2 clean reps (1 with Blitz clock).</div>
+      <div class="wo-decks" role="group" aria-label="Cram deck">
+        <button type="button" class="wo-chip wo-deck" data-wo-cram="expiring" aria-pressed="false"><span>Expiring Auto</span><span id="woCntExpiring" class="wo-cnt">0</span></button>
+        <button type="button" class="wo-chip wo-deck on" data-wo-cram="horizon" aria-pressed="true"><span>Horizon Edge</span><span id="woCntHorizon" class="wo-cnt">0</span></button>
+        <button type="button" class="wo-chip wo-deck" data-wo-cram="traps" aria-pressed="false"><span>Traps &amp; Slow</span><span id="woCntTraps" class="wo-cnt">0</span></button>
+        <button type="button" class="wo-chip wo-deck" data-wo-cram="leech" aria-pressed="false"><span>Leech Rescue</span><span id="woCntLeech" class="wo-cnt">0</span></button>
+      </div>
+      <label class="wo-chk" for="woCramClock"><input type="checkbox" id="woCramClock"> Blitz 5s clock (1 hit)</label>
+      <button id="woStartCramBtn" type="button" class="wo-btn pri">Start Cram</button>
+    </div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Gauntlet</span><span class="wo-sec-tag">Hub discrimination</span></div>
+      <div class="wo-sec-desc">Face every sibling opponent reply at a branching hub back-to-back with line names hidden.</div>
+      <div id="woGauntletInfo" class="wo-info"></div>
+      <button id="woStartGauntletBtn" type="button" class="wo-btn pri">Start Gauntlet</button>
+    </div>
+  </div>
 </div>
 
 <script src="repertoire.js"></script>

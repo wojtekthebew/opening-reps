@@ -722,6 +722,7 @@ function easyPreviewIvl(before, now, cfg){
 
 function overrideLastGrade(mode, opts){
   cancelAutoNext();
+  if(S.workout) return;
   const lf = S.lastFinish;
   if(!lf || lf.mode !== 'drill' || !lf.line || !lf.before) return;
   if(mode === 'shaky' && (lf.q === 'again' || (lf.res && lf.res.grade === 'again'))) return;

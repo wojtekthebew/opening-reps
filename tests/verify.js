@@ -241,7 +241,7 @@ function createAppEnv(opts = {}) {
   const getEl = (id) => {
     if (!els.has(id)) {
       const e = makeEl(id);
-      if (id === 'filterPanel' || id === 'treePanel' || id === 'statsPanel' || id === 'repModal' || id === 'profileModal' || id === 'helpModal' || id === 'promoModal' || id === 'syncBox' || id === 'aiOutWrap') {
+      if (id === 'filterPanel' || id === 'treePanel' || id === 'statsPanel' || id === 'repModal' || id === 'profileModal' || id === 'helpModal' || id === 'promoModal' || id === 'workoutSheet' || id === 'syncBox' || id === 'aiOutWrap') {
         e.style.display = 'none';
       }
       if (id === 'aiIncBp' || id === 'aiIncCoach') e.checked = true;
@@ -8597,6 +8597,1076 @@ test('M1 cherry-picks create-2..6: nonCoreHits/blindSpots, loadBalancedFuzzIvl, 
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 create-2..6 failed: ' + k));
   const srsSrc = fs.readFileSync(path.join(WWW, 'srs.js'), 'utf8');
   assert.strictEqual((srsSrc.match(/loadBalancedFuzzIvl\(/g) || []).length, 6, 'srs.js must define and wire loadBalancedFuzzIvl at all 5 gradeAnki() sites');
+});
+
+console.log('\n=== 8. Milestone 2 Training Studio Phase 1 MVP (S.workout, WORKOUT_REC, pressure, cram, gauntlet) ===');
+
+test('M2 non-SRS isolation: ST/POS_M/POS_ERR/DAILY_STAT/REVLOG/PATCHES byte-identical across pressure, cram, gauntlet & SRS guards', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    // Seed rich non-empty SRS state across all 6 stores so any accidental mutation is caught
+    const scCore = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && l.moves.length >= 6);
+    const scTrap = ALL.find(l => l.gid === 'sc' && (l.k === 'p' || tierOf(l) === 'trap')) || scCore;
+    ST[scCore.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 5 * DAY, lapses: 1, s: 2, seen: 1, leech: 1 };
+    const expPk = scCore.keys[2];
+    const expMk = moveKeyOf(scCore.moves[2]);
+    $('profileModal').style.display = 'none'; SHOW_FIRST_LAUNCH = false;
+    // posR = 0.88 exact FSRS inverse for expiring cram
+    const expAge = ((5 / FSRS_FACTOR) * (Math.pow(0.88, -2) - 1)) * DAY;
+    POS_M[expPk] = { ok: 4, S: 5, last: now - expAge, bad: 0, mv: expMk };
+    POS_ERR[scCore.keys[4]] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 2, last: now - 3600000, first: now - 7200000 } } };
+    DAILY_STAT.streak = 3;
+    DAILY_STAT.lastGoalDay = localDayKey(new Date(now));
+    REVLOG.push({ id: scCore.id, ts: now - DAY, st: 'review', q: 'good', maxSec: 11, gf: 2, zone: 'trap_punchline' });
+    PATCHES = { groups: [], added: [], updated: { [scCore.id]: { n: scCore.n } }, removed: [] };
+    S.lastFinish = { mode: 'drill', line: scCore, q: 'good', before: Object.assign({}, ST[scCore.id]), res: Object.assign({}, ST[scCore.id]), highlights: [], newAuto: 0, overridden: null };
+
+    const snap = () => ({
+      ST: JSON.stringify(ST),
+      POS_M: JSON.stringify(POS_M),
+      POS_ERR: JSON.stringify(POS_ERR),
+      DAILY_STAT: JSON.stringify(DAILY_STAT),
+      REVLOG: JSON.stringify(REVLOG),
+      PATCHES: JSON.stringify(PATCHES),
+    });
+    const same = (a, b) => Object.keys(a).every(k => a[k] === b[k]);
+    const before = snap();
+
+    // Helper: run current active card cleanly or with a wrong move / timeout
+    const playRight = () => {
+      const mv = S.line.moves[S.ply];
+      attemptMove(mv.from, mv.to, mv.promo);
+    };
+    const playWrong = () => {
+      for (let f = 0; f < 64; f++) {
+        const pc = S.pos.b[f];
+        if (!pc || colorOf(pc) !== S.pos.turn) continue;
+        for (let t = 0; t < 64; t++) {
+          if (f === t) continue;
+          const m = userMove(S.pos, f, t);
+          if (!m) continue;
+          const exp = S.line.moves[S.ply];
+          if (m.from !== exp.from || m.to !== exp.to || (m.promo || 'Q') !== (exp.promo || 'Q')) {
+            attemptMove(f, t, m.promo);
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    const driveUntilDone = (maxSteps) => {
+      let guard = 0;
+      while (S.workout && !S.workout.over && guard++ < (maxSteps || 120)) {
+        if (userTurn()) playRight();
+        if (S.workout && S.workout.msgTimerId) {
+          const fn = clearPendingMsg();
+          if (fn) fn();
+        }
+      }
+    };
+
+    // Track timeouts cleanly for deterministic stepping
+    const origSetTimeout = window.setTimeout;
+    const origClearTimeout = window.clearTimeout;
+    const pendingTo = new Map();
+    let seq = 1;
+    window.setTimeout = (fn, ms) => { const id = seq++; pendingTo.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { pendingTo.delete(id); };
+    const drainNext = () => {
+      const first = pendingTo.entries().next();
+      if (first.done) return false;
+      const [id, item] = first.value;
+      pendingTo.delete(id);
+      item.fn();
+      return true;
+    };
+    const clearPendingMsg = () => {
+      if (S.workout && S.workout.msgTimerId && pendingTo.has(S.workout.msgTimerId)) {
+        const id = S.workout.msgTimerId;
+        const item = pendingTo.get(id);
+        pendingTo.delete(id);
+        return item.fn;
+      }
+      return null;
+    };
+
+    let guardsOk = false;
+    let pressureOk = false;
+    let cramAllOk = true;
+    let gauntletOk = false;
+    let restartNoGradeOk = false;
+
+    try {
+      // 1. Pressure: hit, wrong move, timeout + re-queue, and completion
+      const pStarted = startWorkout('pressure', { sub: 'blitz', limit: 3 });
+      // Drain opponent auto-plays if any
+      while (S.workout && !userTurn() && !S.workout.over && drainNext()) {}
+      // Direct SRS guard checks during S.workout
+      overrideLastGrade('easy');
+      overrideLastGrade('shaky');
+      const dirtyBefore = JSON.stringify(ST);
+      S.mistakes = 2; S.usedHint = true; S.ply = 2; S.autoTo = 0; S.done = false; S.graded = false;
+      penalizeIfDirty();
+      S.moveT0 = Date.now() - 12000;
+      recordMoveThinkTime();
+      const dirtyAfter = JSON.stringify(ST);
+      // Reset card cleanly via requestRestartLine() without grading
+      const tok0 = S.token;
+      const idx0 = S.workout.idx;
+      requestRestartLine();
+      restartNoGradeOk = S.token !== tok0 && S.workout.idx === idx0 && !S.graded && S.mistakes === 0 && !S.restartArmed;
+      while (S.workout && !userTurn() && !S.workout.over && drainNext()) {}
+
+      // Direct play() during S.workout performs zero POS_M / POS_ERR writes
+      const pmBeforePlay = JSON.stringify(POS_M);
+      const peBeforePlay = JSON.stringify(POS_ERR);
+      const autoPksBefore = S.todayNewAutoPks ? S.todayNewAutoPks.size : 0;
+      const expMv0 = S.line.moves[S.ply];
+      play(expMv0, true);
+      const playClean = JSON.stringify(POS_M) === pmBeforePlay && JSON.stringify(POS_ERR) === peBeforePlay && ((S.todayNewAutoPks ? S.todayNewAutoPks.size : 0) === autoPksBefore);
+      // Reload card cleanly and exercise hit -> wrong -> timeout -> complete
+      requestRestartLine();
+      while (S.workout && !userTurn() && !S.workout.over && drainNext()) {}
+      // First card: wrong move then right move (re-queued)
+      const playedWrong = playWrong();
+      playRight();
+      while (S.workout && !S.workout.over) {
+        if (pendingTo.size) { drainNext(); continue; }
+        if (userTurn()) {
+          if (S.workout.fails === 1 && S.workout.idx === 1) {
+            handlePressureTimeout();
+          } else {
+            playRight();
+          }
+        } else {
+          break;
+        }
+      }
+      pressureOk = pStarted && playedWrong && !!S.workout && S.workout.over === true && S.workout.total === 3 && S.workout.fails >= 2;
+      guardsOk = dirtyBefore === dirtyAfter && playClean && same(before, snap());
+      exitWorkout(true);
+      pendingTo.clear();
+
+      // 2. Cram: all 4 decks, clocked & unclocked
+      const decks = ['expiring', 'horizon', 'traps', 'leech'];
+      for (const sub of decks) {
+        for (const clock of [false, true]) {
+          const ok = startWorkout('cram', { sub, clock });
+          if (!ok) { cramAllOk = false; continue; }
+          let steps = 0;
+          while (S.workout && !S.workout.over && steps++ < 500) {
+            if (pendingTo.size) { drainNext(); continue; }
+            if (userTurn()) playRight();
+            else break;
+          }
+          if (!S.workout || !S.workout.over) cramAllOk = false;
+          exitWorkout(true);
+          pendingTo.clear();
+        }
+      }
+
+      // 3. Gauntlet: sibling replies + completion
+      const gOk = startWorkout('gauntlet', {});
+      let gSteps = 0;
+      while (S.workout && !S.workout.over && gSteps++ < 200) {
+        if (pendingTo.size) { drainNext(); continue; }
+        if (userTurn()) playRight();
+        else break;
+      }
+      gauntletOk = gOk && !!S.workout && S.workout.over === true && S.workout.cleared === S.workout.total && S.workout.total >= 2;
+      exitWorkout(true);
+      pendingTo.clear();
+    } finally {
+      window.setTimeout = origSetTimeout;
+      window.clearTimeout = origClearTimeout;
+    }
+
+    const after = snap();
+    return {
+      byteIdentical: same(before, after),
+      guardsOk,
+      pressureOk,
+      cramAllOk,
+      gauntletOk,
+      restartNoGradeOk,
+      diffKeys: Object.keys(before).filter(k => before[k] !== after[k]),
+    };
+  })()`);
+  assert.strictEqual(res.byteIdentical, true, 'SRS stores mutated during workout: ' + res.diffKeys.join(','));
+  assert.strictEqual(res.guardsOk, true, 'SRS guards failed during S.workout');
+  assert.strictEqual(res.pressureOk, true, 'pressure hit/wrong/timeout/complete flow failed');
+  assert.strictEqual(res.cramAllOk, true, 'cram all-4-deck clocked+unclocked run failed');
+  assert.strictEqual(res.gauntletOk, true, 'gauntlet completion flow failed');
+  assert.strictEqual(res.restartNoGradeOk, true, 'requestRestartLine() did not restart cleanly without grading');
+  // Explicit source guard check: attemptMove must gate canAutoSwitch with !S.workout
+  const drillSrc = fs.readFileSync(path.join(WWW, 'drill.js'), 'utf8');
+  assert(/const\s+canAutoSwitch\s*=\s*!S\.workout\s*&&/.test(drillSrc), 'canAutoSwitch must be guarded with !S.workout');
+});
+
+test('M2 WORKOUT_REC: 32-key schema, <=2048B clamped size, backup/disk exclusion, native snapshot, DIRTY_PENDING_BY_PROFILE, reset & empty-run guard', async () => {
+  const diskBodies = [];
+  const env = createAppEnv({
+    fetch: async (url, opts) => {
+      if (String(url).includes('/api/progress') && opts && opts.body) diskBodies.push(String(opts.body));
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+  });
+  const res = await env.eval(`(async () => {
+    const expectedKeys = [
+      'v', 'lastDay', 'totalRuns', 'totalCleared',
+      'prBulletBest', 'prBlitzBest', 'prRapidBest', 'prStreakBest', 'prFastMs',
+      'crRuns', 'crClearedBest', 'crCleanPctBest',
+      'gaRuns', 'gaCleanBest', 'gaHubsCleared',
+      'trRuns', 'trStreakBest', 'trColdBest',
+      'pqRuns', 'pqPctBest', 'pqStreakBest',
+      'shRuns', 'sh2Best', 'sh4Best', 'shBlindBest',
+      'cbRuns', 'cbHeldBest', 'cbBestCp',
+      'wuRuns', 'wuBestSec', 'wuStreak', 'wuLastDay'
+    ];
+    const defKeys = Object.keys(WORKOUT_REC_DEFAULTS);
+    const schema32Ok = defKeys.length === 32 && expectedKeys.every(k => defKeys.includes(k));
+
+    // Worst-case clamped sanitization (drops unknown keys, clamps pct/cp/max/dates, normalizes -0)
+    const rawMax = { evilExtra: 'drop', v: 99, lastDay: '2099-12-31', wuLastDay: 'bad-date', crCleanPctBest: 150, pqPctBest: -5, cbBestCp: -50000, totalRuns: 999999999, totalCleared: -0, prFastMs: NaN };
+    defKeys.forEach(k => { if (!(k in rawMax)) rawMax[k] = 999999999; });
+    const sanitized = sanitizeWorkoutRec(rawMax);
+    const serializedMax = JSON.stringify(sanitized);
+    const clampOk = !('evilExtra' in sanitized) && sanitized.v === 1 && sanitized.lastDay === '2099-12-31' &&
+      sanitized.wuLastDay === '' && sanitized.crCleanPctBest === 100 && sanitized.pqPctBest === 0 &&
+      sanitized.cbBestCp === -9999 && sanitized.totalRuns === 99999999 && Object.is(sanitized.totalCleared, 0) &&
+      sanitized.prFastMs === 0;
+
+    // Seed non-default WORKOUT_REC
+    WORKOUT_REC = sanitizeWorkoutRec({ lastDay: '2026-12-29', totalRuns: 5, totalCleared: 19, prBlitzBest: 8, prStreakBest: 6, crRuns: 2, gaRuns: 1 });
+    S.workout = { kind: 'pressure', sub: 'blitz', total: 0, cleared: 0, over: false, queue: [], results: [] };
+    completeWorkoutRun();
+    const emptyNoUpdate = WORKOUT_REC.totalRuns === 5 && WORKOUT_REC.totalCleared === 19;
+    exitWorkout(true);
+
+    // Excluded from encodeSave() / REPS_V4
+    const encoded = encodeSave();
+    const decodedV4 = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
+    const encExcludes = !('workoutRec' in decodedV4) && !('workout' in decodedV4) && !('WORKOUT_REC' in decodedV4);
+
+    // Excluded from exportJsonBtn download payload
+    let exportRaw = '';
+    const origDl = window.downloadFile;
+    window.downloadFile = async (_fn, txt) => { exportRaw = txt; return true; };
+    try {
+      $('exportJsonBtn').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      window.downloadFile = origDl;
+    }
+    const exportObj = exportRaw ? JSON.parse(exportRaw) : {};
+    const exportExcludes = !!exportRaw && !('workoutRec' in exportObj) && !('workout' in exportObj) && !('WORKOUT_REC' in exportObj);
+
+    // Disk save exclusion: flushDirtyStorageNow after saveWorkoutRec must NOT trigger /api/progress
+    DISK_MODE = true;
+    saveWorkoutRec();
+    flushDirtyStorageNow();
+    const storedLocal = localStorage.getItem(pKey('workoutRec'));
+    const nativeSnap = JSON.parse(buildNativeSnapshotPayload());
+    const nativeMirrors = !!(nativeSnap && nativeSnap.kv && nativeSnap.kv[pKey('workoutRec')]);
+
+    // scheduleDiskSave body must not contain workoutRec even if called directly
+    scheduleDiskSave();
+
+    // Failed write retained in DIRTY_PENDING_BY_PROFILE across switchProfile()
+    const origSet = localStorage.setItem;
+    let retainedAcrossSwitch = false;
+    let flushedAfterRetry = false;
+    try {
+      WORKOUT_REC.prBlitzBest = 12;
+      localStorage.setItem = (k, v) => {
+        if (k === 'reps.p.nara.workoutRec') throw new Error('QuotaExceededError');
+        return origSet.call(localStorage, k, v);
+      };
+      saveWorkoutRec();
+      flushDirtyStorageNow();
+      const swBlockedOrKept = DIRTY_PENDING_BY_PROFILE.has('nara') && DIRTY_PENDING_BY_PROFILE.get('nara').has('workoutRec');
+      // Force profile switch to simulate cross-profile pending retention
+      const prevPid = PROFILE_ID;
+      PROFILE_ID = 'yatta';
+      loadStorage();
+      retainedAcrossSwitch = swBlockedOrKept && DIRTY_PENDING_BY_PROFILE.has('nara') && DIRTY_PENDING_BY_PROFILE.get('nara').has('workoutRec');
+      // Restore writer and flush while on yatta -> nara workoutRec must still flush cleanly
+      localStorage.setItem = origSet;
+      flushDirtyStorageNow();
+      const naraAfter = JSON.parse(localStorage.getItem('reps.p.nara.workoutRec') || '{}');
+      flushedAfterRetry = naraAfter.prBlitzBest === 12;
+      PROFILE_ID = prevPid;
+      loadStorage();
+    } finally {
+      localStorage.setItem = origSet;
+    }
+
+    // Cleared on resetAllSrsData()
+    WORKOUT_REC.prBlitzBest = 15;
+    WORKOUT_REC.totalRuns = 9;
+    saveWorkoutRec();
+    flushDirtyStorageNow();
+    resetAllSrsData();
+    flushDirtyStorageNow();
+    const savedReset = JSON.parse(localStorage.getItem(pKey('workoutRec')) || '{}');
+    const resetCleared = WORKOUT_REC.totalRuns === 0 && WORKOUT_REC.prBlitzBest === 0 && savedReset.totalRuns === 0 && savedReset.prBlitzBest === 0;
+
+    // Genuine completed run (w.total > 0) DOES update WORKOUT_REC
+    S.workout = { kind: 'pressure', sub: 'blitz', total: 2, cleared: 2, fails: 0, streak: 2, bestStreak: 2, fastMs: 900, results: [{ ok: true }, { ok: true }], over: false, queue: [], tempoSec: 5 };
+    completeWorkoutRun();
+    flushDirtyStorageNow();
+    const updatedOnReal = WORKOUT_REC.totalRuns === 1 && WORKOUT_REC.totalCleared === 2 && WORKOUT_REC.prBlitzBest === 2 && WORKOUT_REC.prFastMs === 900 && WORKOUT_REC.prStreakBest === 2;
+    exitWorkout(true);
+
+    return {
+      schema32Ok,
+      clampOk,
+      serializedMax,
+      emptyNoUpdate,
+      encExcludes,
+      exportExcludes,
+      hasStoredLocal: !!storedLocal,
+      nativeMirrors,
+      retainedAcrossSwitch,
+      flushedAfterRetry,
+      resetCleared,
+      updatedOnReal,
+    };
+  })()`);
+  env.flushAllTimers();
+  await new Promise(r => setTimeout(r, 15));
+  const maxUtf8Bytes = Buffer.byteLength(res.serializedMax, 'utf8');
+  assert.strictEqual(res.schema32Ok, true, 'WORKOUT_REC_DEFAULTS must have exact 32 keys');
+  assert.strictEqual(res.clampOk, true, 'sanitizeWorkoutRec clamping/validation failed');
+  assert(maxUtf8Bytes <= 2048, 'WORKOUT_REC max UTF-8 size exceeds 2048 bytes: ' + maxUtf8Bytes);
+  assert.strictEqual(res.emptyNoUpdate, true, 'empty workout (total===0) must not update WORKOUT_REC');
+  assert.strictEqual(res.encExcludes, true, 'encodeSave()/REPS_V4 must exclude workoutRec/workout');
+  assert.strictEqual(res.exportExcludes, true, 'exportJsonBtn must exclude workoutRec/workout');
+  assert.strictEqual(res.hasStoredLocal, true, 'WORKOUT_REC must persist locally');
+  assert.strictEqual(res.nativeMirrors, true, 'buildNativeSnapshotPayload must mirror workoutRec locally');
+  assert.strictEqual(res.retainedAcrossSwitch, true, 'failed workoutRec write must be retained in DIRTY_PENDING_BY_PROFILE across switchProfile');
+  assert.strictEqual(res.flushedAfterRetry, true, 'retained workoutRec write must flush on retry');
+  assert.strictEqual(res.resetCleared, true, 'resetAllSrsData must clear WORKOUT_REC');
+  assert.strictEqual(res.updatedOnReal, true, 'genuine completed workout must update WORKOUT_REC');
+  assert(diskBodies.length >= 1, 'expected scheduleDiskSave fetch capture');
+  for (const b of diskBodies) {
+    assert(!b.includes('workoutRec') && !b.includes('WORKOUT_REC'), 'scheduleDiskSave body must exclude workoutRec');
+  }
+});
+
+test('M2 pressure: tempo math (+1s at ply>=16), final-2s tick/haptic pause & hidden suppression, timeout re-queue, pause/resume & safe unlockAudioCtx', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const tempoOk =
+      calcPressureTempoSec('bullet', 0) === 2.5 &&
+      calcPressureTempoSec('bullet', 15) === 2.5 &&
+      calcPressureTempoSec('bullet', 16) === 3.5 &&
+      calcPressureTempoSec('blitz', 15) === 5 &&
+      calcPressureTempoSec('blitz', 16) === 6 &&
+      calcPressureTempoSec('rapid', 15) === 10 &&
+      calcPressureTempoSec('rapid', 16) === 11;
+
+    // Deterministic interval manager + audio/haptic spies
+    const origSI = window.setInterval, origCI = window.clearInterval;
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const origVib = navigator.vibrate;
+    const origBeep = beep;
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const ivs = new Map();
+    let ivSeq = 1;
+    const beeps = [];
+    const vibs = [];
+    let visState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visState });
+    window.setInterval = (fn) => { const id = ivSeq++; ivs.set(id, fn); return id; };
+    window.clearInterval = (id) => { ivs.delete(id); };
+    window.setTimeout = () => 9999;
+    window.clearTimeout = () => {};
+    navigator.vibrate = (p) => { vibs.push(p); return true; };
+    beep = (t) => { beeps.push(t); };
+    S.haptics = true;
+    S.muted = false;
+
+    const tickAll = () => { [...ivs.values()].forEach(fn => fn()); };
+
+    let tickVisibleOk = false;
+    let pausedSuppressOk = false;
+    let hiddenSuppressOk = false;
+    let pauseResumeRemOk = false;
+    let timeoutRequeueOk = false;
+
+    try {
+      // Force visible, unpaused workout card at user's turn
+      $('profileModal').style.display = 'none'; SHOW_FIRST_LAUNCH = false;
+      $('workoutSheet').style.display = 'none';
+      const ok = startWorkout('pressure', { sub: 'blitz', limit: 6 });
+      const w = S.workout;
+      // Ensure user turn & fresh 5s clock
+      w.cur = w.queue[0]; S.line = w.cur.line; S.ply = w.cur.targetPly;
+      w.endPly = S.ply + 1; S.done = false;
+      startPressureClock();
+      const totalMs = Math.round(w.tempoSec * 1000);
+
+      // Pause/resume preserves remaining ms cleanly
+      w.deadlineAt = Date.now() + 2400;
+      pauseWorkoutClock();
+      const pausedRem = w.pausedRemMs;
+      const stoppedOnPause = w.timerId === 0 && w.deadlineAt === 0;
+      // Resume restores deadlineAt = now + pausedRem
+      resumeWorkoutClock();
+      const remAfterResume = w.deadlineAt - Date.now();
+      pauseResumeRemOk = ok && stoppedOnPause && Math.abs(pausedRem - 2400) <= 50 && Math.abs(remAfterResume - pausedRem) <= 50;
+
+      // Final 2s visible & unpaused fires beep('tick') + scalar haptic(12) twice (sec=2, sec=1)
+      beeps.length = 0; vibs.length = 0;
+      w.lastTickSec = 3;
+      w.deadlineAt = Date.now() + 1800;
+      tickAll();
+      w.deadlineAt = Date.now() + 900;
+      tickAll();
+      tickVisibleOk = beeps.filter(b => b === 'tick').length === 2 &&
+        vibs.filter(v => v === 12).length === 2;
+
+      // Paused via #workoutSheet open suppresses tick & haptic and pauses clock
+      beeps.length = 0; vibs.length = 0;
+      w.lastTickSec = 3;
+      w.deadlineAt = Date.now() + 1500;
+      $('workoutSheet').style.display = 'flex';
+      tickAll();
+      pausedSuppressOk = beeps.length === 0 && vibs.length === 0 && w.timerId === 0 && w.pausedRemMs > 0;
+      $('workoutSheet').style.display = 'none';
+      resumeWorkoutClock();
+
+      // Hidden tab (visibilityState === 'hidden') suppresses tick & haptic and pauses clock
+      beeps.length = 0; vibs.length = 0;
+      w.lastTickSec = 3;
+      w.deadlineAt = Date.now() + 1500;
+      visState = 'hidden';
+      tickAll();
+      hiddenSuppressOk = beeps.length === 0 && vibs.length === 0 && w.timerId === 0 && w.pausedRemMs > 0;
+      visState = 'visible';
+      resumeWorkoutClock();
+
+      // Timeout fires haptic([30,25,30]) and re-queues card at idx + 4
+      beeps.length = 0; vibs.length = 0;
+      const timedCardId = w.cur.line.id + ':' + w.cur.targetPly;
+      const qLenBefore = w.queue.length;
+      const targetPos = Math.min(w.idx + 4, qLenBefore);
+      handlePressureTimeout();
+      const requeued = w.queue[targetPos];
+      timeoutRequeueOk = vibs.some(v => Array.isArray(v) && v.length === 3 && v[0] === 30 && v[1] === 25 && v[2] === 30) &&
+        w.queue.length === qLenBefore + 1 &&
+        !!requeued && (requeued.line.id + ':' + requeued.targetPly) === timedCardId &&
+        requeued.requeued === true && requeued.requeueCnt === 1 &&
+        w.fails === 1 && w.streak === 0 && S.hint === 2 && S.flash >= 0 && totalMs >= 5000;
+
+      exitWorkout(true);
+    } finally {
+      window.setInterval = origSI; window.clearInterval = origCI;
+      window.setTimeout = origST; window.clearTimeout = origCT;
+      navigator.vibrate = origVib;
+      beep = origBeep;
+      if (origVisDesc) Object.defineProperty(document, 'visibilityState', origVisDesc);
+      else delete document.visibilityState;
+      $('workoutSheet').style.display = 'none';
+    }
+
+    // Safe unlockAudioCtx() under missing, suspended (incl. rejected resume), and throwing AudioContext
+    const origAC = window.AudioContext, origWAC = window.webkitAudioContext;
+    let unlockOk = false;
+    try {
+      delete window.AudioContext; delete window.webkitAudioContext;
+      audioCtx = null;
+      unlockAudioCtx();
+      const missingOk = audioCtx === null;
+
+      let resumed = 0;
+      window.AudioContext = function() {
+        this.state = 'suspended';
+        this.resume = () => { resumed++; return Promise.reject(new Error('blocked')); };
+      };
+      audioCtx = null;
+      unlockAudioCtx();
+      const suspOk = resumed === 1;
+
+      window.AudioContext = function() { throw new Error('AudioContext denied'); };
+      audioCtx = null;
+      unlockAudioCtx();
+      const throwOk = audioCtx === null;
+
+      unlockOk = missingOk && suspOk && throwOk;
+    } finally {
+      if (origAC !== undefined) window.AudioContext = origAC; else delete window.AudioContext;
+      if (origWAC !== undefined) window.webkitAudioContext = origWAC; else delete window.webkitAudioContext;
+      audioCtx = null;
+    }
+
+    return { tempoOk, pauseResumeRemOk, tickVisibleOk, pausedSuppressOk, hiddenSuppressOk, timeoutRequeueOk, unlockOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 pressure check failed: ' + k));
+});
+
+test('M2 cram: Day-1 fresh profile, Expiring Auto strict bounds, Horizon gid filter, Traps & Slow, Leech parity, needHits 2 vs 1 clocked', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    // 1. Fresh Day-1 profile
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+    const day1 = getCramDeckCounts(now);
+    const expFalse = startWorkout('cram', { sub: 'expiring' });
+    const leechFalse = startWorkout('cram', { sub: 'leech' });
+    const hzCards = mineCramDeck('horizon', now);
+    const day1Ok = day1.expiring === 0 && expFalse === false &&
+      day1.leech === 0 && leechFalse === false &&
+      day1.horizon > 0 && hzCards.every(c => c.targetPly === (c.line.side === 'w' ? 0 : 1)) &&
+      day1.traps > 0;
+
+    // 2. Expiring Auto strict posR & preconditions
+    // posR(e, now) = Math.pow(0.5, elapsedDays / S) -> 0.5^(t/S)
+    // For S = 10: r=0.88 -> t = -10 * log2(0.88) days; r=0.80 -> -10*log2(0.80); r=0.98 -> -10*log2(0.98)
+    const scLines = ALL.filter(l => l.gid === 'sc' && tierOf(l) === 'core' && l.keys && l.keys.length >= 16);
+    const seen = new Set();
+    const pickUnique = () => {
+      for (const l of scLines) {
+        for (const k of getUserTurnPlies(l)) {
+          const pk = l.keys[k];
+          if (pk && !seen.has(pk) && k >= 2) { seen.add(pk); return { l, k, pk, mk: moveKeyOf(l.moves[k]) }; }
+        }
+      }
+      return null;
+    };
+    const pInc = pickUnique();
+    const pLow = pickUnique();
+    const pHigh = pickUnique();
+    const pBadMv = pickUnique();
+    const pNoMv = pickUnique();
+    const pLowOk = pickUnique();
+    const pBadGeLast = pickUnique();
+    const pBlocked = pickUnique();
+    const ageForR = (targetR, Sval) => ((Sval / FSRS_FACTOR) * (Math.pow(targetR, -2) - 1)) * DAY;
+
+    POS_M[pInc.pk]       = { ok: 3, S: 10, last: now - ageForR(0.88, 10), bad: 0, mv: pInc.mk };
+    POS_M[pLow.pk]       = { ok: 4, S: 10, last: now - ageForR(0.80, 10), bad: 0, mv: pLow.mk };
+    POS_M[pHigh.pk]      = { ok: 4, S: 10, last: now - ageForR(0.98, 10), bad: 0, mv: pHigh.mk };
+    POS_M[pBadMv.pk]     = { ok: 4, S: 10, last: now - ageForR(0.88, 10), bad: 0, mv: 'a2-a3' };
+    POS_M[pNoMv.pk]      = { ok: 4, S: 10, last: now - ageForR(0.88, 10), bad: 0 };
+    POS_M[pLowOk.pk]     = { ok: 2, S: 10, last: now - ageForR(0.88, 10), bad: 0, mv: pLowOk.mk };
+    const tBadLast = now - ageForR(0.88, 10);
+    POS_M[pBadGeLast.pk] = { ok: 4, S: 10, last: tBadLast, bad: tBadLast, mv: pBadGeLast.mk };
+    POS_M[pBlocked.pk]   = { ok: 4, S: 10, last: now - ageForR(0.88, 10), bad: 0, mv: pBlocked.mk };
+    POS_ERR[pBlocked.pk] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 3, last: now - 1000, first: now - 2000 } } };
+
+    const expDeck = mineCramDeck('expiring', now);
+    const expPks = expDeck.map(c => c.pk);
+    const expOk = expPks.includes(pInc.pk) &&
+      !expPks.includes(pLow.pk) &&
+      !expPks.includes(pHigh.pk) &&
+      !expPks.includes(pBadMv.pk) &&
+      !expPks.includes(pNoMv.pk) &&
+      !expPks.includes(pLowOk.pk) &&
+      !expPks.includes(pBadGeLast.pk) &&
+      !expPks.includes(pBlocked.pk);
+
+    // 3. Horizon Edge respects gid
+    const hzSc = mineCramDeck('horizon', now, { gid: 'sc' });
+    const hzDr = mineCramDeck('horizon', now, { gid: 'dr' });
+    const hzGidOk = hzSc.length > 0 && hzSc.every(c => c.line.gid === 'sc') &&
+      hzDr.length > 0 && hzDr.every(c => c.line.gid === 'dr');
+
+    // 4. Traps & Slow: maxSec >= 8, trap_punchline, active k==='p' || tierOf==='trap'
+    const slowLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.k !== 'p');
+    const punchLine = ALL.filter(l => isActiveLine(l) && tierOf(l) === 'core' && l.k !== 'p' && l.id !== slowLine.id)[0];
+    REVLOG = [
+      { id: slowLine.id, ts: now - 1000, st: 'review', q: 'good', maxSec: 8 },
+      { id: punchLine.id, ts: now - 2000, st: 'review', q: 'again', maxSec: 3, zone: 'trap_punchline' }
+    ];
+    const trapsDeck = mineCramDeck('traps', now);
+    const trapIds = new Set(trapsDeck.map(c => c.line.id));
+    const hasActiveTrap = trapsDeck.some(c => c.line.k === 'p' || tierOf(c.line) === 'trap');
+    const trapsOk = trapIds.has(slowLine.id) && trapIds.has(punchLine.id) && hasActiveTrap;
+
+    // 5. Leech Rescue: ST.leech===1 and REVLOG.gf>=2, parity-safe startPly
+    const wLeech = ALL.find(l => isActiveLine(l) && l.side === 'w' && tierOf(l) === 'core' && l.moves.length >= 6);
+    const bLeech = ALL.find(l => isActiveLine(l) && l.side === 'b' && tierOf(l) === 'core' && l.moves.length >= 6);
+    ST[wLeech.id] = { state: 'review', reps: 3, ivl: 2, S: 2, D: 8, lapses: 4, leech: 1, due: now + DAY };
+    REVLOG.push({ id: bLeech.id, ts: now - 3000, st: 'review', q: 'again', gf: 2 });
+    const leechDeck = mineCramDeck('leech', now);
+    const wCard = leechDeck.find(c => c.line.id === wLeech.id);
+    const bCard = leechDeck.find(c => c.line.id === bLeech.id);
+    const leechOk = !!wCard && wCard.startPly % 2 === 0 && wCard.startPly === Math.max(0, wCard.targetPly - 2) &&
+      !!bCard && bCard.startPly % 2 === 1 && bCard.startPly === Math.max(1, bCard.targetPly - 2);
+
+    // 6. needHits: 2 unclocked vs 1 clocked Blitz 5s + runtime re-queue proof
+    const needUnclocked = mineCramDeck('traps', now, { clock: false })[0].needHits;
+    const needClocked = mineCramDeck('traps', now, { clock: true })[0].needHits;
+    const origST = window.setTimeout;
+    window.setTimeout = () => 9999;
+    let runtimeNeedOk = false;
+    try {
+      startWorkout('cram', { sub: 'expiring', clock: false });
+      const qLen0 = S.workout.queue.length;
+      S.mistakes = 0; S.workout.cur = S.workout.queue[0]; S.workout.cur.hits = 0; S.workout.cur.needHits = 2;
+      finishWorkoutCard();
+      const requeuedAfter1 = S.workout.queue.length === qLen0 + 1 && S.workout.cleared === 0;
+      exitWorkout(true);
+
+      startWorkout('cram', { sub: 'expiring', clock: true });
+      const isBlitzClock = S.workout.tempoSec === 5;
+      S.mistakes = 0; S.workout.cur = S.workout.queue[0];
+      finishWorkoutCard();
+      const clearedAfter1 = S.workout.cleared === 1;
+      exitWorkout(true);
+      runtimeNeedOk = needUnclocked === 2 && needClocked === 1 && requeuedAfter1 && isBlitzClock && clearedAfter1;
+    } finally {
+      window.setTimeout = origST;
+    }
+
+    return { day1Ok, expOk, hzGidOk, trapsOk, leechOk, runtimeNeedOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 cram check failed: ' + k));
+});
+
+test('M2 gauntlet: collectGauntletHubs (2..6 promo-aware, non-terminal), hideName isolation & handoff finish card exits S.workout', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const hubs = collectGauntletHubs({});
+    const hubsOk = hubs.length > 0 && hubs.every(h => {
+      if (h.replies.length < 2 || h.replies.length > 6) return false;
+      const mks = new Set(h.replies.map(r => r.mk));
+      return mks.size === h.replies.length && h.replies.every(r => r.nextPly < r.line.moves.length);
+    });
+
+    // Promo-aware reply dedupe + terminal reply exclusion check on ACTIVE_POS_INDEX
+    const origIdx = ACTIVE_POS_INDEX.w;
+    let promoHubOk = false;
+    try {
+      const dummyLine = ALL.find(l => l.side === 'w' && isActiveLine(l) && tierOf(l) === 'core' && l.moves.length >= 4);
+      const mockMap = new Map();
+      mockMap.set('SYN_PROMO_HUB', [
+        { san: 'a8=Q', move: { from: sqi('a7'), to: sqi('a8'), promo: 'Q' }, lines: [{ l: dummyLine, nextPly: 2 }] },
+        { san: 'a8=N', move: { from: sqi('a7'), to: sqi('a8'), promo: 'N' }, lines: [{ l: dummyLine, nextPly: 2 }] },
+        // Terminal move (nextPly >= moves.length) must be excluded
+        { san: 'h8=Q', move: { from: sqi('h7'), to: sqi('h8'), promo: 'Q' }, lines: [{ l: dummyLine, nextPly: dummyLine.moves.length }] },
+      ]);
+      ACTIVE_POS_INDEX.w = mockMap;
+      const synHubs = collectGauntletHubs({ hubPk: 'SYN_PROMO_HUB', side: 'w' });
+      promoHubOk = synHubs.length === 1 && synHubs[0].replies.length === 2 &&
+        synHubs[0].replies.some(r => r.mk.endsWith('Q')) &&
+        synHubs[0].replies.some(r => r.mk.endsWith('N'));
+    } finally {
+      ACTIVE_POS_INDEX.w = origIdx;
+    }
+
+    // hideName: true on S.workout without mutating user's S.hideName
+    S.hideName = false;
+    const origST = window.setTimeout;
+    window.setTimeout = () => 9999;
+    let hideNameOk = false;
+    let handoffOk = false;
+    try {
+      const started = startWorkout('gauntlet', {});
+      hideNameOk = started && S.workout.hideName === true && S.hideName === false;
+      const titleDuring = $('title').textContent;
+      const subDuring = $('submeta').textContent;
+      hideNameOk = hideNameOk && titleDuring.includes('[Name Hidden]') && subDuring.includes('Blind Recall');
+
+      // Complete run and check finish card handoff buttons exit S.workout cleanly before launching
+      completeWorkoutRun();
+      const ideaHtml = $('idea').innerHTML;
+      const hasBtns = ideaHtml.includes('woFinSpotBtn') && ideaHtml.includes('woFinLearnBtn') && (S.workout.handoff.prefixSans.length === 0 || ideaHtml.includes('woFinSubBtn'));
+      const savedHo = S.workout.handoff;
+
+      // Test Spot Drill handoff
+      $('woFinSpotBtn').onclick();
+      const spotOk = S.workout === null && S.spotDrill === true && S.spotScopeLabel === 'Gauntlet' && S.spotQueue.length >= 1;
+      toggleSpotDrill(false);
+
+      // Test Learn handoff
+      startWorkout('gauntlet', { hubPk: savedHo.hubPk, side: savedHo.side, prefixSans: savedHo.prefixSans, gid: savedHo.gid });
+      completeWorkoutRun();
+      $('woFinLearnBtn').onclick();
+      const learnOk = S.workout === null && S.mode === 'learn' && !!S.line;
+
+      // Test Drill Subtree handoff (using a hub with non-empty prefixSans)
+      const subHub = hubs.find(h => h.prefixSans && h.prefixSans.length >= 2) || hubs[0];
+      startWorkout('gauntlet', { hubPk: subHub.hubPk, side: subHub.side, prefixSans: subHub.prefixSans, gid: subHub.gid });
+      completeWorkoutRun();
+      let subOk = true;
+      if (subHub.prefixSans.length > 0) {
+        $('woFinSubBtn').onclick();
+        subOk = S.workout === null && !!S.subtreeFilter && S.subtreeFilter.path.length === subHub.prefixSans.length;
+        clearSubtreeFilter();
+      }
+      handoffOk = hasBtns && spotOk && learnOk && subOk;
+    } finally {
+      window.setTimeout = origST;
+      exitWorkout(true);
+    }
+
+    return { hubsOk, promoHubOk, hideNameOk, handoffOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 gauntlet check failed: ' + k));
+});
+
+test('M2 gauntlet launched from Learn mode masks #title/#submeta, hides #learnBtns/#mvNoteBox & suppresses future #moves', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout;
+    window.setTimeout = () => 9999;
+    try {
+      S.mode = 'learn';
+      S.hideName = false;
+      S.sandbox = false;
+      const started = startWorkout('gauntlet', {});
+      if (!started || !S.workout) return { started: false };
+      const statePreserved = S.workout.hideName === true && S.mode === 'learn' && S.hideName === false;
+      const titleMasked = $('title').textContent.includes('[Name Hidden]');
+      const subMasked = $('submeta').textContent.includes('Blind Recall');
+      const learnBtnsHidden = $('learnBtns').style.display === 'none';
+      const mvHtml = $('moves').innerHTML || '';
+      const futureMovesHidden = !mvHtml.includes('data-k="' + S.ply + '"') && !mvHtml.includes('fut">') || (mvHtml.includes('fut">…') && !mvHtml.includes('data-k="' + S.ply + '"'));
+      // Verify mvNoteBox stays hidden even if current line has a move comment on S.ply or S.ply-1
+      const origC = S.line.c;
+      S.line.c = Object.assign({}, origC || {}, { [S.ply]: 'SECRET_LEARN_NOTE', [Math.max(0, S.ply - 1)]: 'SECRET_PREV_NOTE' });
+      render();
+      const noteHidden = $('mvNoteBox').style.display === 'none' && !$('mvNoteBox').textContent.includes('SECRET_');
+      S.line.c = origC;
+      completeWorkoutRun();
+      const unmaskedOnFinish = !$('title').textContent.includes('[Name Hidden]') && S.mode === 'learn' && S.hideName === false;
+      return { started, statePreserved, titleMasked, subMasked, learnBtnsHidden, futureMovesHidden, noteHidden, unmaskedOnFinish };
+    } finally {
+      window.setTimeout = origST;
+      exitWorkout(true);
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 gauntlet Learn-mode masking failed: ' + k));
+});
+
+test('M2 lifecycle & M1 Wave 3 L5: isDrillUiPaused, __handleAndroidBack precedence, data-hpress, .st-hz-cram stopPropagation, #trGauntletBtn, #switchBranchBtn guard & stale promoModal', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout;
+    window.setTimeout = () => 9999;
+    try {
+      // 1. isDrillUiPaused includes workoutSheet
+      $('profileModal').style.display = 'none'; SHOW_FIRST_LAUNCH = false;
+      $('workoutSheet').style.display = 'none';
+      const unpaused = !isDrillUiPaused();
+      $('workoutSheet').style.display = 'flex';
+      const pausedSheet = isDrillUiPaused();
+      // __handleAndroidBack closes #workoutSheet first
+      const backSheet = window.__handleAndroidBack() === true && $('workoutSheet').style.display === 'none';
+
+      // 2. __handleAndroidBack pops S.workout ABOVE S.sandbox
+      const origExitWo = exitWorkout, origExitSb = exitSandbox;
+      const backCalls = [];
+      let backWo = false;
+      try {
+        exitWorkout = (...a) => { backCalls.push('exitWorkout'); return origExitWo(...a); };
+        exitSandbox = (...a) => { backCalls.push(a[0] === true ? 'exitSandbox:silent' : 'exitSandbox'); return origExitSb(...a); };
+        startWorkout('pressure', { sub: 'blitz', limit: 3 });
+        backCalls.length = 0;
+        S.sandbox = true;
+        const backRet = window.__handleAndroidBack();
+        backWo = backRet === true && backCalls[0] === 'exitWorkout' && !backCalls.includes('exitSandbox') && S.workout === null;
+      } finally {
+        exitWorkout = origExitWo;
+        exitSandbox = origExitSb;
+        S.sandbox = false;
+      }
+
+      // 3. data-hpress closes drawer, calls unlockAudioCtx, starts focused Pressure
+      const scLine = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && l.keys && l.keys.length >= 6);
+      const hesPk = scLine.keys[2];
+      const origScan = GAME_SCAN;
+      const origOutQsa = $('gmOut').querySelectorAll;
+      const origDocQsa = document.querySelectorAll;
+      const origAC = window.AudioContext;
+      let acCreated = 0;
+      let drawerClosed = false;
+      const mockHpress = document.createElement('button');
+      mockHpress.dataset = { hpress: '0' };
+      const mockDrawer = { classList: { remove(c) { if (c === 'open') drawerClosed = true; } } };
+      try {
+        window.AudioContext = function() { acCreated++; this.state = 'suspended'; this.resume = () => Promise.resolve(); };
+        audioCtx = null;
+        GAME_SCAN = {
+          source: 'raw', games: 1, filteredOut: 0,
+          lapses: new Map(), unseenHits: new Map(), gaps: new Map(), transpositions: new Map(),
+          hesitations: new Map([['w|hp', { pk: hesPk, line: scLine, ply: 2, san: scLine.sans[2], count: 1, speed: 'blitz', maxThink: 25, avgThink: 25, maxPct: 12, resolved: false }]]),
+          horizons: new Map(), strugglingHorizons: new Map(), blindSpots: new Map(), nonCoreHits: new Map(),
+          lapsePks: new Set(), hesPks: new Set([hesPk]), hubGapPks: new Map(), unseenByLineId: new Map(), lapseByLineId: new Map()
+        };
+        $('gmOut').querySelectorAll = (sel) => sel === '[data-hpress]' ? [mockHpress] : [];
+        document.querySelectorAll = (sel) => sel === '.drawer.open' ? [mockDrawer] : [];
+        renderGameScan('hp');
+        mockHpress.click();
+      } finally {
+        GAME_SCAN = origScan;
+        $('gmOut').querySelectorAll = origOutQsa;
+        document.querySelectorAll = origDocQsa;
+        if (origAC !== undefined) window.AudioContext = origAC; else delete window.AudioContext;
+        audioCtx = null;
+      }
+      const hpressOk = drawerClosed && acCreated === 1 && !!S.workout && S.workout.kind === 'pressure' && S.workout.cur.pk === hesPk;
+      exitWorkout(true);
+
+      // 4. .st-hz-cram calls stopPropagation so parent [data-st-gid] does NOT fire
+      const sp = $('statsPanel');
+      const origSpQsa = sp.querySelectorAll;
+      const mockCramBtn = document.createElement('button');
+      mockCramBtn.dataset = { hzCram: 'sc' };
+      const mockGidRow = document.createElement('div');
+      mockGidRow.dataset = { stGid: 'sc' };
+      let gidRowFired = false;
+      let stopped = false;
+      try {
+        sp.querySelectorAll = (sel) => {
+          if (sel === '[data-hz-cram]') return [mockCramBtn];
+          if (sel === '[data-st-gid]') return [mockGidRow];
+          return [];
+        };
+        sp.style.display = 'none';
+        $('statsTogBtn').click(); // opens & binds handlers
+        const origGidClick = mockGidRow.onclick;
+        mockGidRow.onclick = (e) => { gidRowFired = true; if (origGidClick) origGidClick(e); };
+        const ev = { stopPropagation() { stopped = true; }, preventDefault() {} };
+        mockCramBtn.onclick(ev);
+        if (!stopped && mockGidRow.onclick) mockGidRow.onclick(ev);
+      } finally {
+        sp.querySelectorAll = origSpQsa;
+        sp.style.display = 'none';
+      }
+      const hzCramOk = stopped && !gidRowFired && !!S.workout && S.workout.kind === 'cram' && S.workout.sub === 'horizon' && S.workout.cfg.gid === 'sc';
+      exitWorkout(true);
+
+      // 5. #trGauntletBtn launches matching hub
+      const hub = collectGauntletHubs({}).find(h => h.prefixSans && h.prefixSans.length >= 2);
+      const savedTab = S.tab, savedFilt = S.filt, savedStruct = S.struct;
+      S.tab = TABS.findIndex(t => t.gid === hub.gid);
+      if (S.tab < 0) S.tab = TABS.length - 1;
+      S.filt = 'all'; S.struct = 'all';
+      S.treePath = hub.prefixSans.slice();
+      $('treePanel').style.display = 'block';
+      window.renderTreePanel();
+      const trBtn = $('trGauntletBtn');
+      const hadTrBtn = !!trBtn && typeof trBtn.onclick === 'function';
+      if (hadTrBtn) trBtn.onclick();
+      const trGauntletOk = hadTrBtn && !!S.workout && S.workout.kind === 'gauntlet' && S.workout.handoff.hubPk === hub.hubPk;
+      exitWorkout(true);
+      S.tab = savedTab; S.filt = savedFilt; S.struct = savedStruct;
+      $('treePanel').style.display = 'none';
+
+      // 6. M1 Wave 3 L5: #switchBranchBtn.onclick double-click guard (no throw)
+      const altTarget = ALL.find(l => l.gid === 'sc' && l.moves.length >= 4);
+      S.sandbox = false; S.workout = null; S.mode = 'drill'; S.hideName = false;
+      S.pos = makeMove(makeMove(startPos(), altTarget.moves[0]), altTarget.moves[1]);
+      S.ply = 2; S.autoTo = 0; S.done = false; S.graded = false;
+      S.altBranch = { line: altTarget, nextPly: 3, move: altTarget.moves[2], transposed: false };
+      render();
+      const sbBtn = $('switchBranchBtn');
+      let dblClickOk = false;
+      if (sbBtn && typeof sbBtn.onclick === 'function') {
+        sbBtn.onclick();
+        sbBtn.onclick();
+        dblClickOk = S.altBranch === null && S.line && S.line.id === altTarget.id;
+      }
+
+      // 7. M1 Wave 3 L5: stale promoModal button click does NOT dismiss/unpause a newer #promoModal
+      const origBodyAppend = document.body.appendChild;
+      const origGetById = document.getElementById;
+      let activeModal = null;
+      const modals = [];
+      let staleGuardOk = false;
+      try {
+        document.body.appendChild = (el) => {
+          if (el.id === 'promoModal') {
+            el.remove = () => { if (activeModal === el) activeModal = null; };
+            activeModal = el;
+            modals.push(el);
+          }
+          return el;
+        };
+        document.getElementById = (id) => id === 'promoModal' ? activeModal : origGetById.call(document, id);
+        promptPromotionChoice('w', () => {});
+        const modal1 = modals[0];
+        const staleBtn = modal1.children[0].children[1]; // Q button inside box
+        // Open newer modal replacing #promoModal
+        promptPromotionChoice('b', () => {});
+        const modal2 = modals[1];
+        // Click stale modal1 button -> must NOT clear modal2 or unpause
+        staleBtn.onclick();
+        const keptModal2 = activeModal === modal2 && isDrillUiPaused() === true;
+        // Clicking modal2 button DOES dismiss modal2
+        modal2.children[0].children[1].onclick();
+        const closedModal2 = activeModal === null;
+        staleGuardOk = keptModal2 && closedModal2;
+      } finally {
+        document.body.appendChild = origBodyAppend;
+        document.getElementById = origGetById;
+      }
+
+      return { unpaused, pausedSheet, backSheet, backWo, hpressOk, hzCramOk, trGauntletOk, dblClickOk, staleGuardOk };
+    } finally {
+      window.setTimeout = origST;
+      exitWorkout(true);
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M2 lifecycle/L5 check failed: ' + k));
+});
+
+test('M2 Fix 2: workout nav guards (jumpToPly/arrows/swipe/#moves), blitz mode exit, flushSwitch saveWorkoutRec', () => {
+  const env = createAppEnv();
+  const fireKey = (key) => {
+    const fns = env.docListeners.get('keydown') || [];
+    let prevented = false;
+    const ev = { key, ctrlKey: false, metaKey: false, altKey: false, target: { tagName: 'BODY' }, preventDefault() { prevented = true; } };
+    fns.forEach(fn => fn(ev));
+    return prevented;
+  };
+  const pending = new Map();
+  let seq = 9000;
+  const origST = env.win.setTimeout;
+  const origCT = env.win.clearTimeout;
+  env.win.setTimeout = (fn, ms) => { const id = seq++; pending.set(id, { fn, ms }); return id; };
+  env.win.clearTimeout = (id) => { pending.delete(id); };
+
+  const fireNavAll = (targetPly) => {
+    const prevKey = fireKey('ArrowLeft');
+    const nextKey = fireKey('ArrowRight');
+    env.eval(`(() => {
+      jumpToPly(${targetPly});
+      const sqEl = { dataset: { i: '0' }, querySelector: () => null };
+      const pTarget = { closest: (sel) => sel === '.sq' ? sqEl : null };
+      $('board').dispatchEvent({ type: 'pointerdown', target: pTarget, button: 0, pointerId: 7, clientX: 220, clientY: 120 });
+      $('board').dispatchEvent({ type: 'pointerup', target: pTarget, button: 0, pointerId: 7, clientX: 90, clientY: 120 });
+      const mvEl = { dataset: { k: '0' }, closest: (sel) => sel === '.mv' ? mvEl : null };
+      $('moves').dispatchEvent({ type: 'click', target: mvEl });
+    })()`);
+    return { prevKey, nextKey };
+  };
+  const snapNav = () => env.eval(`({
+    ply: S.ply, token: S.token, done: S.done, hint: S.hint, msg: S.msg,
+    idx: S.workout ? S.workout.idx : -1,
+    over: S.workout ? S.workout.over : false,
+    msgTimerId: S.workout ? S.workout.msgTimerId : 0
+  })`);
+  const drainNonTimer = () => {
+    for (const [id, item] of [...pending.entries()]) {
+      if (env.eval(`S.workout ? S.workout.msgTimerId : 0`) === id) continue;
+      if (env.eval(`S.workout ? S.workout.timerId : 0`) === id) continue;
+      pending.delete(id);
+      item.fn();
+      return true;
+    }
+    return false;
+  };
+  const flushNonClock = () => { let n = 0; while (n++ < 40 && drainNonTimer()) {} };
+  const playExpected = () => env.eval(`(() => { const m = S.line.moves[S.ply]; if (!m) return false; attemptMove(m.from, m.to, m.promo); return true; })()`);
+
+  try {
+    // 1. P1-1a: Drill mode mid-msgTimerId transition
+    env.eval(`S.mode = 'drill'; startWorkout('pressure', { sub: 'rapid', limit: 2 });`);
+    flushNonClock();
+    assert.strictEqual(playExpected(), true, 'P1-1a failed to play expected move');
+    const midBefore = snapNav();
+    assert.strictEqual(midBefore.done, true, 'P1-1a expected S.done === true');
+    assert(midBefore.msgTimerId > 0 && pending.has(midBefore.msgTimerId), 'P1-1a expected pending msgTimerId');
+    const midKeys = fireNavAll(0);
+    const midAfter = snapNav();
+    assert.strictEqual(midKeys.prevKey || midKeys.nextKey, false, 'P1-1a Arrow keys should not preventDefault during S.workout');
+    assert.deepStrictEqual(midAfter, midBefore, 'P1-1a nav mutated mid-transition workout state');
+    assert(pending.has(midBefore.msgTimerId), 'P1-1a msgTimerId was cancelled');
+    const advItem = pending.get(midBefore.msgTimerId);
+    pending.delete(midBefore.msgTimerId);
+    advItem.fn();
+    flushNonClock();
+    assert.strictEqual(env.eval(`S.workout.idx`), 1, 'P1-1a msgTimerId did not advance to card 1');
+    env.eval(`exitWorkout(true);`);
+    pending.clear();
+
+    // 2. P1-1b: Learn-mode launch (no S.hint=2 or Next: <SAN> leak)
+    env.eval(`S.mode = 'learn'; startWorkout('gauntlet', {});`);
+    flushNonClock();
+    const lrnBefore = snapNav();
+    assert.strictEqual(lrnBefore.hint, 0, 'P1-1b expected S.hint === 0 in gauntlet');
+    fireNavAll(Math.max(0, lrnBefore.ply + 1));
+    const lrnAfter = snapNav();
+    assert.deepStrictEqual(lrnAfter, lrnBefore, 'P1-1b nav mutated learn-launched workout state');
+    assert(!/Next:/i.test(lrnAfter.msg), 'P1-1b leaked Next: SAN message');
+    env.eval(`exitWorkout(true);`);
+    pending.clear();
+
+    // 3. P1-1c: Finish card (S.workout.over === true)
+    env.eval(`S.mode = 'drill'; startWorkout('pressure', { sub: 'rapid', limit: 1 });`);
+    flushNonClock();
+    assert.strictEqual(playExpected(), true, 'P1-1c failed to solve card');
+    const finBefore = snapNav();
+    assert.strictEqual(finBefore.over, true, 'P1-1c expected S.workout.over === true');
+    assert.strictEqual(finBefore.done, true, 'P1-1c expected S.done === true');
+    fireNavAll(0);
+    const finAfter = snapNav();
+    assert.deepStrictEqual(finAfter, finBefore, 'P1-1c nav mutated finish card state');
+    assert(!/Next:/i.test(finAfter.msg), 'P1-1c leaked Next: SAN behind finish card');
+    env.eval(`exitWorkout(true);`);
+    pending.clear();
+
+    // 4. P1-2: startWorkout() launched while S.mode === 'blitz'
+    const blitzRes = env.eval(`(() => {
+      const origQsa = document.querySelectorAll;
+      const btns = ['drill', 'learn', 'blitz'].map(m => {
+        const b = document.createElement('button');
+        b.dataset = { mode: m };
+        if (m === 'blitz') { b.classList.add('on'); b.classList.add('blitz-on'); }
+        return b;
+      });
+      try {
+        document.querySelectorAll = (sel) => sel === '#modeSeg button' ? btns : origQsa.call(document, sel);
+        S.mode = 'blitz';
+        $('blitzHud').style.display = 'block';
+        $('drillBtns').style.display = 'none';
+        const started = startWorkout('pressure', { sub: 'blitz', limit: 2 });
+        render();
+        return {
+          started,
+          mode: S.mode,
+          hud: $('blitzHud').style.display,
+          drillBtns: $('drillBtns').style.display,
+          drillOn: btns[0].classList.contains('on'),
+          learnOn: btns[1].classList.contains('on'),
+          blitzOn: btns[2].classList.contains('on'),
+          anyBlitzCls: btns.some(b => b.classList.contains('blitz-on'))
+        };
+      } finally {
+        document.querySelectorAll = origQsa;
+        exitWorkout(true);
+      }
+    })()`);
+    assert.strictEqual(blitzRes.started, true, 'P1-2 startWorkout failed from blitz');
+    assert.strictEqual(blitzRes.mode, 'drill', 'P1-2 S.mode must switch to drill');
+    assert.strictEqual(blitzRes.hud, 'none', 'P1-2 #blitzHud must be hidden');
+    assert.strictEqual(blitzRes.drillBtns, 'flex', 'P1-2 #drillBtns must be shown');
+    assert.strictEqual(blitzRes.drillOn, true, 'P1-2 Drill button must have .on');
+    assert.strictEqual(blitzRes.learnOn, false, 'P1-2 Learn button must not have .on');
+    assert.strictEqual(blitzRes.blitzOn, false, 'P1-2 Blitz button must not have .on');
+    assert.strictEqual(blitzRes.anyBlitzCls, false, 'P1-2 no #modeSeg button may keep .blitz-on');
+
+    // 5. P1-3: flushSwitch() persists unsaved WORKOUT_REC.totalRuns
+    const flushRes = env.eval(`(() => {
+      WORKOUT_REC.totalRuns = 123;
+      const ok = flushSwitch();
+      const raw = localStorage.getItem('reps.p.' + PROFILE_ID + '.workoutRec');
+      const saved = raw ? JSON.parse(raw) : null;
+      return { ok, totalRuns: saved ? saved.totalRuns : -1 };
+    })()`);
+    assert.strictEqual(flushRes.ok, true, 'P1-3 flushSwitch returned false');
+    assert.strictEqual(flushRes.totalRuns, 123, 'P1-3 flushSwitch did not persist unsaved WORKOUT_REC.totalRuns');
+  } finally {
+    env.win.setTimeout = origST;
+    env.win.clearTimeout = origCT;
+  }
 });
 
 Promise.all(pendingTests).then(() => {

@@ -187,7 +187,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
 
     paused_defaults = page.evaluate(
         """() => {
-            const ids = ['repModal', 'helpModal', 'statsPanel', 'treePanel', 'filterPanel'];
+            const ids = ['repModal', 'helpModal', 'workoutSheet', 'statsPanel', 'treePanel', 'filterPanel'];
             const out = {};
             for (const id of ids) {
                 const el = document.getElementById(id);
@@ -197,7 +197,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         }"""
     )
     check(
-        "All 5 isDrillUiPaused() overlays default to display:none",
+        "All 6 isDrillUiPaused() overlays default to display:none",
         all(paused_defaults.values()),
         str(paused_defaults),
     )
@@ -1778,6 +1778,37 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     page.evaluate("() => { toggleSpotDrill(false); }")
     page.wait_for_timeout(120)
 
+    # M2 contextual launcher: From Games Sec 5 data-hpress closes drawer & launches focused Pressure
+    hp_btn = page.locator("#gmOut [data-hpress]").first
+    if hp_btn.count() > 0:
+        hp_btn.click()
+        page.wait_for_timeout(180)
+        hp_res = page.evaluate(
+            """() => ({
+                drawerClosed: document.querySelectorAll('.drawer.open').length === 0,
+                woKind: S.workout ? S.workout.kind : '',
+                woSub: S.workout ? S.workout.sub : '',
+                hasTrackOn: !!document.querySelector('#shotClockTrack.on'),
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            })"""
+        )
+        check(
+            "M2 From Games Sec 5 [data-hpress] closes drawer & starts focused Pressure",
+            hp_res["drawerClosed"]
+            and hp_res["woKind"] == "pressure"
+            and hp_res["woSub"] == "blitz"
+            and hp_res["hasTrackOn"]
+            and hp_res["sw"] <= hp_res["iw"] + 1,
+            str(hp_res),
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(120)
+        page.click('button[data-dr="games"]')
+        page.wait_for_timeout(120)
+    else:
+        check("M2 From Games Sec 5 [data-hpress] rendered for seeded Blitz hesitation", False, "no [data-hpress] button found")
+
     page.click("#gmClearBtn")
     page.wait_for_timeout(120)
     cleared = page.evaluate(
@@ -1923,7 +1954,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             // C) S.treePreviewArrows leaf-only preview + clear on close
             const scCoreAll = ALL.filter(l => l.gid === 'sc' && tierOf(l) === 'core' && l.sans && l.sans.length >= 4);
             const leafWithArrows = scCoreAll.find(l => l.p && Array.isArray(l.p.a) && l.p.a.length > 0 && !scCoreAll.some(o => o.id !== l.id && o.sans.length >= l.sans.length && l.sans.every((s, idx) => o.sans[idx] === s)));
-            const savedTab = S.tab, savedFilt = S.filt, savedStruct = S.struct, savedArrows = S.showArrows, savedSel = S.sel, savedLineC = S.line;
+            const savedTab = S.tab, savedFilt = S.filt, savedStruct = S.struct, savedArrows = S.showArrows, savedSel = S.sel, savedLineC = S.line, savedModeC = S.mode;
             S.tab = TABS.findIndex(t => t.gid === 'sc');
             if (S.tab < 0) S.tab = 0;
             S.filt = 'all'; S.struct = 'all'; S.showArrows = true; S.mode = 'learn';
@@ -1943,7 +1974,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             }
             if (window.__closeTree) window.__closeTree();
             const closedCleared = S.treePreviewArrows === null && tp.style.display === 'none';
-            S.tab = savedTab; S.filt = savedFilt; S.struct = savedStruct; S.showArrows = savedArrows; S.sel = savedSel; S.line = savedLineC;
+            S.tab = savedTab; S.filt = savedFilt; S.struct = savedStruct; S.showArrows = savedArrows; S.sel = savedSel; S.line = savedLineC; S.mode = savedModeC;
             buildTabs(); buildSel(); render();
 
             // D) f/F flip shortcut (blocked inside input & modal) + Escape closes #promoModal
@@ -2179,9 +2210,13 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             if (sb) { sb.textContent = 'Sandbox: ON'; sb.classList.add('on'); }
             db.style.display = 'inline-flex'; db.classList.add('on'); db.textContent = '💾 Disk Sync';
             const dbR = db.getBoundingClientRect();
+            const wb = document.getElementById('workoutBtn');
+            const wbR = wb ? wb.getBoundingClientRect() : null;
             const hbR = document.getElementById('helpBtn').getBoundingClientRect();
             const res = {
                 dbVisible: getComputedStyle(db).display !== 'none' && dbR.width > 20,
+                wbVisible: !!(wb && getComputedStyle(wb).display !== 'none' && wbR && wbR.width > 20),
+                wbRight: wbR ? wbR.right : 9999,
                 dbRight: dbR.right,
                 helpRight: hbR.right,
                 sw: document.documentElement.scrollWidth,
@@ -2195,8 +2230,10 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         }"""
     )
     check(
-        ".ctl-row worst-case (Tree •, Filter •, #diskBadge, Sandbox: ON) has 0 page overflow & unclipped #helpBtn",
+        ".ctl-row worst-case (Tree •, Filter •, #diskBadge, Sandbox: ON, #workoutBtn) has 0 page overflow & unclipped #helpBtn",
         ctl_stress["dbVisible"]
+        and ctl_stress["wbVisible"]
+        and ctl_stress["wbRight"] <= ctl_stress["iw"] + 1
         and ctl_stress["sw"] <= ctl_stress["iw"] + 1
         and ctl_stress["helpRight"] <= ctl_stress["iw"] + 1
         and (not is_phone_portrait or ctl_stress["dbRight"] <= ctl_stress["iw"] + 1),
@@ -2260,6 +2297,296 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"unpaused={saved_total_sec}->{ticked_sec}, filterOpen={paused_base}->{paused_after}",
     )
 
+    # 8f. Milestone 2 Training Studio Phase 1 MVP (placement, modal close, pressure zero-CLS, cram Day-1, gauntlet hideName, hz-cram stopPropagation, trGauntletBtn)
+    wo_place = page.evaluate(
+        """() => {
+            const ws = document.getElementById('workoutSheet');
+            const app = document.getElementById('app');
+            return {
+                exists: !!ws,
+                outsideApp: !!(ws && app && document.querySelector('#app #workoutSheet') === null && ws.parentElement !== app && ws.parentElement === document.body),
+                btnInCtlRow: !!document.querySelector('.ctl-row #workoutBtn'),
+                trackInBoardCol: !!document.querySelector('.col-board #shotClockTrack')
+            };
+        }"""
+    )
+    check(
+        "M2 #workoutSheet is direct child outside #app, #workoutBtn in .ctl-row & #shotClockTrack in .col-board",
+        all(wo_place.values()),
+        str(wo_place),
+    )
+
+    # Open/close #workoutSheet via #workoutBtn, #woCloseBtn, backdrop click, and Escape
+    page.click("#workoutBtn")
+    page.wait_for_timeout(120)
+    ws_open = page.evaluate(
+        """() => {
+            const ws = document.getElementById('workoutSheet');
+            const card = ws ? ws.querySelector('.wo-card') : null;
+            const cs = card ? getComputedStyle(card) : null;
+            const r = card ? card.getBoundingClientRect() : null;
+            let scrolledOk = true;
+            if (card && card.scrollHeight > card.clientHeight + 2) {
+                card.scrollTop = card.scrollHeight;
+                scrolledOk = card.scrollTop > 0;
+                card.scrollTop = 0;
+            }
+            return {
+                visible: !!(ws && ws.style.display !== 'none' && getComputedStyle(ws).display !== 'none'),
+                paused: isDrillUiPaused(),
+                ovfY: cs ? cs.overflowY : '',
+                fitsH: !!(r && r.height <= window.innerHeight + 1),
+                scrolledOk,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#woCloseBtn")
+    page.wait_for_timeout(100)
+    ws_close_btn = page.evaluate("() => document.getElementById('workoutSheet').style.display === 'none' && !isDrillUiPaused()")
+
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.mouse.click(4, 4)
+    page.wait_for_timeout(100)
+    ws_backdrop = page.evaluate("() => document.getElementById('workoutSheet').style.display === 'none' && !isDrillUiPaused()")
+
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    ws_esc = page.evaluate("() => document.getElementById('workoutSheet').style.display === 'none' && !isDrillUiPaused()")
+    check(
+        "M2 #workoutSheet opens/scrolls with 0 overflow and closes via #woCloseBtn, backdrop & Escape",
+        ws_open["visible"]
+        and ws_open["paused"]
+        and ws_open["ovfY"] == "auto"
+        and ws_open["fitsH"]
+        and ws_open["scrolledOk"]
+        and ws_open["sw"] <= ws_open["iw"] + 1
+        and ws_close_btn
+        and ws_backdrop
+        and ws_esc,
+        f"open={ws_open} closeBtn={ws_close_btn} backdrop={ws_backdrop} esc={ws_esc}",
+    )
+
+    # Pressure start -> active .sc-track.on -> tick -> stop with zero CLS and zero #boardWrap/#drillBtns shift
+    cls_res = page.evaluate(
+        """async () => {
+            // Prepare clean baseline with shot-clock idle
+            if (S.workout) exitWorkout(true);
+            let clsVal = 0;
+            let po = null;
+            if (typeof PerformanceObserver === 'function') {
+                try {
+                    po = new PerformanceObserver(list => {
+                        for (const entry of list.getEntries()) {
+                            if (!entry.hadRecentInput) clsVal += (entry.value || 0);
+                        }
+                    });
+                    po.observe({ type: 'layout-shift', buffered: false });
+                } catch (e) {}
+            }
+            const snapTops = () => ({
+                bw: document.getElementById('boardWrap').getBoundingClientRect().top,
+                db: document.getElementById('drillBtns').getBoundingClientRect().top
+            });
+            // Measure shot-clock idle -> start -> tick -> stop INSIDE active pressure state (zero DOM toggle above board)
+            openWorkoutSheet();
+            document.getElementById('woStartPressureBtn').click();
+            await new Promise(r => setTimeout(r, 320));
+            const activeOn = !!document.querySelector('#shotClockTrack.on');
+            const fill0 = (document.getElementById('shotClockFill') || {}).style?.transform || '';
+            const tStart = snapTops();
+            clsVal = 0;
+            await new Promise(r => setTimeout(r, 350));
+            const fill1 = (document.getElementById('shotClockFill') || {}).style?.transform || '';
+            const tTick = snapTops();
+            pauseWorkoutClock();
+            updateShotClockUi(0);
+            await new Promise(r => setTimeout(r, 80));
+            const tStop = snapTops();
+            if (po) po.disconnect();
+            const sw = document.documentElement.scrollWidth;
+            const iw = window.innerWidth;
+            return {
+                activeOn,
+                fillChanged: fill0 !== fill1,
+                clsVal,
+                bwStartTick: Math.abs(tTick.bw - tStart.bw),
+                bwStartStop: Math.abs(tStop.bw - tStart.bw),
+                dbStartTick: Math.abs(tTick.db - tStart.db),
+                dbStartStop: Math.abs(tStop.db - tStart.db),
+                sw,
+                iw
+            };
+        }"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    after_esc_wo = page.evaluate("() => ({ exited: S.workout === null, trackOff: !document.querySelector('#shotClockTrack.on') })")
+    check(
+        "M2 Pressure shot-clock active .sc-track.on, ticks, stops with 0 CLS, 0 #boardWrap/#drillBtns shift & Escape exits",
+        cls_res["activeOn"]
+        and after_esc_wo["trackOff"]
+        and cls_res["clsVal"] == 0
+        and cls_res["bwStartTick"] == 0
+        and cls_res["bwStartStop"] == 0
+        and cls_res["dbStartTick"] == 0
+        and cls_res["dbStartStop"] == 0
+        and cls_res["sw"] <= cls_res["iw"] + 1
+        and after_esc_wo["exited"],
+        f"{cls_res} afterEsc={after_esc_wo}",
+    )
+
+    # Cram Day-1 flows: expiring shows friendly #woEmptyMsg when 0 matches; horizon & traps launch cleanly
+    cram_res = page.evaluate(
+        """() => {
+            const savedPm = JSON.parse(JSON.stringify(POS_M));
+            const savedSt = JSON.parse(JSON.stringify(ST));
+            const savedPe = JSON.parse(JSON.stringify(POS_ERR));
+            const savedRl = JSON.parse(JSON.stringify(REVLOG));
+            POS_M = {}; ST = {}; POS_ERR = { _migrated: 1 }; REVLOG = [];
+            try {
+                openWorkoutSheet();
+                document.querySelector('[data-wo-cram="expiring"]').click();
+                document.getElementById('woStartCramBtn').click();
+                const em = document.getElementById('woEmptyMsg');
+                const expEmptyOk = !S.workout && em && em.style.display === 'block' && (em.textContent || '').includes('No Expiring Auto');
+                document.querySelector('[data-wo-cram="horizon"]').click();
+                document.getElementById('woStartCramBtn').click();
+                const hzOk = !!(S.workout && S.workout.kind === 'cram' && S.workout.sub === 'horizon');
+                const hzSw = document.documentElement.scrollWidth;
+                exitWorkout(true);
+                openWorkoutSheet();
+                document.querySelector('[data-wo-cram="traps"]').click();
+                document.getElementById('woStartCramBtn').click();
+                const trOk = !!(S.workout && S.workout.kind === 'cram' && S.workout.sub === 'traps');
+                exitWorkout(true);
+                return { expEmptyOk, hzOk, trOk, hzSw, iw: window.innerWidth };
+            } finally {
+                POS_M = savedPm; ST = savedSt; POS_ERR = savedPe; REVLOG = savedRl;
+                closeWorkoutSheet();
+                startLine(true);
+            }
+        }"""
+    )
+    check(
+        "M2 Cram Day-1 flows: Expiring shows #woEmptyMsg, Horizon & Traps launch cleanly with 0 overflow",
+        cram_res["expEmptyOk"] and cram_res["hzOk"] and cram_res["trOk"] and cram_res["hzSw"] <= cram_res["iw"] + 1,
+        str(cram_res),
+    )
+
+    # Gauntlet start (hideName hides title & submeta without mutating S.hideName) & Escape exit
+    prev_hide_name = page.evaluate("() => { const p = S.hideName; S.hideName = false; return p; }")
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.click("#woStartGauntletBtn")
+    page.wait_for_timeout(160)
+    ga_res = page.evaluate(
+        """() => ({
+            kind: S.workout ? S.workout.kind : '',
+            woHide: !!(S.workout && S.workout.hideName === true),
+            userHideKeptFalse: S.hideName === false,
+            titleHidden: (document.getElementById('title').textContent || '').includes('[Name Hidden]'),
+            subHidden: (document.getElementById('submeta').textContent || '').includes('Blind Recall'),
+            sw: document.documentElement.scrollWidth,
+            iw: window.innerWidth
+        })"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    ga_exited = page.evaluate("(p) => { const ok = S.workout === null; S.hideName = p; return ok; }", prev_hide_name)
+    check(
+        "M2 Gauntlet enables hideName (hides title/submeta, keeps S.hideName false) & Escape exits",
+        ga_res["kind"] == "gauntlet"
+        and ga_res["woHide"]
+        and ga_res["userHideKeptFalse"]
+        and ga_res["titleHidden"]
+        and ga_res["subHidden"]
+        and ga_res["sw"] <= ga_res["iw"] + 1
+        and ga_exited,
+        f"{ga_res} exited={ga_exited}",
+    )
+
+    # #statsPanel Horizon Cram button stops propagation (does NOT fire [data-st-gid] or switch tab)
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(150)
+    hz_tab_before = page.evaluate("() => S.tab")
+    hz_btn = page.locator("#statsPanel .st-hz-cram").first
+    hz_gid = hz_btn.get_attribute("data-hz-cram") if hz_btn.count() else ""
+    hz_btn.click()
+    page.wait_for_timeout(150)
+    hz_cram_res = page.evaluate(
+        """(expectedGid) => ({
+            kind: S.workout ? S.workout.kind : '',
+            sub: S.workout ? S.workout.sub : '',
+            gid: S.workout && S.workout.cfg ? S.workout.cfg.gid : '',
+            panelClosed: document.getElementById('statsPanel').style.display === 'none',
+            tabAfter: S.tab,
+            sw: document.documentElement.scrollWidth,
+            iw: window.innerWidth
+        })""",
+        hz_gid,
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    check(
+        "M2 #statsPanel .st-hz-cram stops propagation (starts Horizon Cram without firing [data-st-gid])",
+        hz_cram_res["kind"] == "cram"
+        and hz_cram_res["sub"] == "horizon"
+        and hz_cram_res["gid"] == hz_gid
+        and hz_cram_res["panelClosed"]
+        and hz_cram_res["tabAfter"] == hz_tab_before
+        and hz_cram_res["sw"] <= hz_cram_res["iw"] + 1,
+        f"expectedGid={hz_gid} tabBefore={hz_tab_before} res={hz_cram_res}",
+    )
+
+    # #treePanel #trGauntletBtn on a branching hub launches matching hub
+    tr_hub_setup = page.evaluate(
+        """() => {
+            const hub = collectGauntletHubs({}).find(h => h.prefixSans && h.prefixSans.length >= 2);
+            if (!hub) return null;
+            window.__e2eTrSaved = { tab: S.tab, filt: S.filt, struct: S.struct };
+            const ti = TABS.findIndex(t => t.gid === hub.gid);
+            S.tab = ti >= 0 ? ti : TABS.length - 1;
+            S.filt = 'all'; S.struct = 'all';
+            const tp = document.getElementById('treePanel');
+            if (tp.style.display === 'none') document.getElementById('treeTogBtn').click();
+            S.treePath = hub.prefixSans.slice();
+            window.renderTreePanel();
+            return { hubPk: hub.hubPk, hasBtn: !!document.getElementById('trGauntletBtn') };
+        }"""
+    )
+    tr_g_ok = False
+    tr_g_detail = str(tr_hub_setup)
+    if tr_hub_setup and tr_hub_setup["hasBtn"]:
+        page.click("#trGauntletBtn")
+        page.wait_for_timeout(150)
+        tr_g = page.evaluate(
+            """() => ({
+                kind: S.workout ? S.workout.kind : '',
+                hubPk: S.workout && S.workout.handoff ? S.workout.handoff.hubPk : '',
+                treeClosed: document.getElementById('treePanel').style.display === 'none'
+            })"""
+        )
+        tr_g_ok = tr_g["kind"] == "gauntlet" and tr_g["hubPk"] == tr_hub_setup["hubPk"] and tr_g["treeClosed"]
+        tr_g_detail = f"setup={tr_hub_setup} after={tr_g}"
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+    page.evaluate(
+        """() => {
+            if (window.__e2eTrSaved) {
+                S.tab = window.__e2eTrSaved.tab; S.filt = window.__e2eTrSaved.filt; S.struct = window.__e2eTrSaved.struct;
+                delete window.__e2eTrSaved;
+                buildTabs(); buildStructSel(); buildSel(); startLine(true);
+            }
+            if (window.__closeTree) window.__closeTree();
+        }"""
+    )
+    check("M2 #treePanel #trGauntletBtn launches matching branching hub", tr_g_ok, tr_g_detail)
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx, zero local requestfailed
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))
@@ -2303,8 +2630,81 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             return { coarse, bad, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
         }"""
     )
-    if not res["coarse"] or res["bad"] or res["sw"] > res["iw"] + 1 or errors or bad_http or console_errs or req_failed:
-        msg = f"FAIL [coarse 820x1180]: {res}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
+    # Also verify #workoutSheet max-height/scroll & coarse 44px .wo-btn/.wo-chip/.st-hz-cram targets
+    page.click("#workoutBtn")
+    page.wait_for_timeout(120)
+    wo_coarse = page.evaluate(
+        """() => {
+            const ws = document.getElementById('workoutSheet');
+            const card = ws ? ws.querySelector('.wo-card') : null;
+            const cs = card ? getComputedStyle(card) : null;
+            const r = card ? card.getBoundingClientRect() : null;
+            const badWo = [];
+            ws.querySelectorAll('.wo-btn, .wo-chip, .wo-chk').forEach(el => {
+                const er = el.getBoundingClientRect();
+                if (er.height < 43.5) badWo.push({ id: el.id || el.className, h: er.height });
+            });
+            const chkCnt = ws.querySelectorAll('.wo-chk').length;
+            let finBtnCoarse44 = false;
+            for (const sheet of document.styleSheets) {
+                let rules;
+                try { rules = sheet.cssRules; } catch (_) { continue; }
+                for (const rule of rules) {
+                    if (rule.conditionText && rule.conditionText.includes('pointer: coarse')) {
+                        for (const sub of rule.cssRules || []) {
+                            if (sub.selectorText && sub.selectorText.includes('.wo-fin-btns .wo-btn') && sub.style.minHeight === '44px') {
+                                finBtnCoarse44 = true;
+                            }
+                        }
+                    }
+                }
+            }
+            return {
+                ovfY: cs ? cs.overflowY : '',
+                fitsH: !!(r && r.height <= window.innerHeight + 1),
+                chkCnt,
+                finBtnCoarse44,
+                badWo,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#woCloseBtn")
+    page.wait_for_timeout(100)
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(120)
+    hz_coarse = page.evaluate(
+        """() => {
+            const badHz = [];
+            document.querySelectorAll('#statsPanel .st-hz-cram').forEach(el => {
+                const er = el.getBoundingClientRect();
+                if (er.height < 43.5) badHz.push({ gid: el.dataset.hzCram, h: er.height });
+            });
+            return { cnt: document.querySelectorAll('#statsPanel .st-hz-cram').length, badHz, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+        }"""
+    )
+    page.click("#statsTogBtn")
+    ok_coarse = (
+        res["coarse"]
+        and not res["bad"]
+        and res["sw"] <= res["iw"] + 1
+        and wo_coarse["ovfY"] == "auto"
+        and wo_coarse["fitsH"]
+        and wo_coarse["chkCnt"] >= 1
+        and wo_coarse["finBtnCoarse44"]
+        and not wo_coarse["badWo"]
+        and wo_coarse["sw"] <= wo_coarse["iw"] + 1
+        and hz_coarse["cnt"] >= 1
+        and not hz_coarse["badHz"]
+        and hz_coarse["sw"] <= hz_coarse["iw"] + 1
+        and not errors
+        and not bad_http
+        and not console_errs
+        and not req_failed
+    )
+    if not ok_coarse:
+        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, hz={hz_coarse}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -2312,7 +2712,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Coarse tablet 820x1180 full 44px targets, 0 overflow, 0 errors ({res})")
+        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn, .wo-chip, .wo-chk, .st-hz-cram), #workoutSheet scroll, 0 overflow, 0 errors ({res})")
     context.close()
 
 
@@ -2349,6 +2749,9 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             if (!S.anki || typeof S.anki !== 'object') S.anki = {};
             S.anki.loadBalance = true;
             GAME_CACHE = { user: 'syn_u', games: [{ id: 'syn_g1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4', 'e5'], clk: null }], newestTs: now - 5000 };
+            WORKOUT_REC = sanitizeWorkoutRec({ lastDay: '2026-12-29', totalRuns: 3, totalCleared: 11, prBlitzBest: 7, prStreakBest: 5, prFastMs: 850 });
+            saveWorkoutRec();
+            if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
             const raw = encodeSave();
             const decoded = JSON.parse(decodeURIComponent(escape(atob(raw.slice('REPS_V4:'.length)))));
             return {
@@ -2356,12 +2759,19 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
                 l0Id: l0.id,
                 v: decoded.v,
                 noGameCache: !('gameCache' in decoded),
+                noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded),
                 hasGapSkip: Array.isArray(decoded.gapSkip) && decoded.gapSkip.includes('w|syn_gap_key'),
                 hasDaily: decoded.daily && decoded.daily.streak === 7,
                 hasPrefs: decoded.prefs && decoded.prefs.haptics === false && decoded.prefs.anki?.loadBalance === true
             };
         }"""
     )
+
+    # Confirm WORKOUT_REC persists locally across page reload BEFORE clearing localStorage
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    wo_reloaded = page.evaluate("() => ({ runs: WORKOUT_REC.totalRuns, blitz: WORKOUT_REC.prBlitzBest, fastMs: WORKOUT_REC.prFastMs })")
 
     # Clear storage in fresh context via localStorage.clear() and reload cleanly before importing REPS_V4
     page.evaluate("() => { localStorage.clear(); }")
@@ -2385,16 +2795,21 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             streak: DAILY_STAT.streak,
             haptics: S.haptics,
             loadBalance: ankiCfg().loadBalance,
-            cacheLen: GAME_CACHE.games.length
+            cacheLen: GAME_CACHE.games.length,
+            woRunsAfterImp: WORKOUT_REC.totalRuns
         })""",
         enc["l0Id"],
     )
     ok = (
         enc["v"] == 4
         and enc["noGameCache"]
+        and enc["noWorkoutRec"]
         and enc["hasGapSkip"]
         and enc["hasDaily"]
         and enc["hasPrefs"]
+        and wo_reloaded["runs"] == 3
+        and wo_reloaded["blitz"] == 7
+        and wo_reloaded["fastMs"] == 850
         and imp_ok is True
         and after["hasRec"]
         and after["hasGap"]
@@ -2402,13 +2817,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and after["haptics"] is False
         and after["loadBalance"] is True
         and after["cacheLen"] == 0
+        and after["woRunsAfterImp"] == 0
         and not errors
         and not bad_http
         and not console_errs
         and not req_failed
     )
     if not ok:
-        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},noGC:{enc['noGameCache']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
+        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -2416,7 +2832,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs and excluded gameCache ({after})")
+        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
     context.close()
 
 
