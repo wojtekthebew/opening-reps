@@ -4100,40 +4100,59 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       cqEmpty.zoneTotal === 0 && cqEmpty.blankedCnt === 0 && cqEmpty.depthDelta === null;
 
     // 3. computeConquestStats: POS_ERR pipeline (old folded into cooling, nested moves[san].first, legacy first:0, skew, corrupt, odd & even median)
+    const activePks = [];
+    for (const l of ALL) {
+      if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
+      for (const k of l.keys) {
+        if (k && !activePks.includes(k)) activePks.push(k);
+        if (activePks.length >= 12) break;
+      }
+      if (activePks.length >= 12) break;
+    }
+    const [pk_fresh, pk_cool, pk_old, pk_old_leg, pk_fix1, pk_fix2, pk_fix3, pk_fix_leg, pk_fix_skew, pk_fix4] = activePks;
     POS_ERR = {
       _migrated: 1,
       corruptNull: null,
       corruptArr: [1, 2],
       corruptNoMoves: { streak: 3, lastOk: now, moves: null },
       corruptBadVal: { streak: 0, lastOk: 0, moves: { e4: null } },
-      pk_fresh: { streak: 0, lastOk: 0, moves: { Nf3: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
-      pk_cool: { streak: 1, lastOk: now - 1*DAY, moves: { Bc4: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
-      pk_old: { streak: 0, lastOk: 0, moves: { d3: { cnt: 1, last: now - 20*DAY, first: now - 25*DAY } } },
-      pk_old_leg: { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: 0, first: 0 } } },
+      [pk_fresh]: { streak: 0, lastOk: 0, moves: { Nf3: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
+      [pk_cool]: { streak: 1, lastOk: now - 1*DAY, moves: { Bc4: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
+      [pk_old]: { streak: 0, lastOk: 0, moves: { d3: { cnt: 1, last: now - 20*DAY, first: now - 25*DAY } } },
+      [pk_old_leg]: { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: 0, first: 0 } } },
       // Fixed #1: multiple moves -> min non-zero first is now - 8*DAY, lastOk = now - 6*DAY => 2.0d
-      pk_fix1: { streak: 3, lastOk: now - 6*DAY, moves: {
+      [pk_fix1]: { streak: 3, lastOk: now - 6*DAY, moves: {
         a4: { cnt: 1, last: now - 9*DAY, first: 0 },
         b4: { cnt: 2, last: now - 7*DAY, first: now - 8*DAY },
         c4: { cnt: 1, last: now - 6.5*DAY, first: now - 7*DAY }
       }},
       // Fixed #2: 5.0d
-      pk_fix2: { streak: 3, lastOk: now - 1*DAY, moves: { h4: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } },
+      [pk_fix2]: { streak: 3, lastOk: now - 1*DAY, moves: { h4: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } },
       // Fixed #3: 11.0d
-      pk_fix3: { streak: 4, lastOk: now - 2*DAY, moves: { g4: { cnt: 1, last: now - 10*DAY, first: now - 13*DAY } } },
+      [pk_fix3]: { streak: 4, lastOk: now - 2*DAY, moves: { g4: { cnt: 1, last: now - 10*DAY, first: now - 13*DAY } } },
       // Fixed #4: legacy first:0 -> counted in fixed, excluded from median!
-      pk_fix_leg: { streak: 3, lastOk: now - 1*DAY, moves: { f4: { cnt: 1, last: 0, first: 0 } } },
+      [pk_fix_leg]: { streak: 3, lastOk: now - 1*DAY, moves: { f4: { cnt: 1, last: 0, first: 0 } } },
       // Fixed #5: clock skew lastOk < minFirst -> counted in fixed, excluded from median!
-      pk_fix_skew: { streak: 3, lastOk: now - 10*DAY, moves: { g3: { cnt: 1, last: now - 12*DAY, first: now - 5*DAY } } }
+      [pk_fix_skew]: { streak: 3, lastOk: now - 10*DAY, moves: { g3: { cnt: 1, last: now - 12*DAY, first: now - 5*DAY } } }
     };
     // Odd median: [2, 5, 11] => 5
     const cqOdd = computeConquestStats(now);
     const oddMedOk = cqOdd.total === 9 && cqOdd.fresh === 1 && cqOdd.cooling === 3 && cqOdd.fixed === 5 &&
       (cqOdd.fresh + cqOdd.cooling + cqOdd.fixed === cqOdd.total) && cqOdd.medianFixDays === 5;
     // Even median: add 8.0d -> [2, 5, 8, 11] => 6.5
-    POS_ERR.pk_fix4 = { streak: 3, lastOk: now - 1*DAY, moves: { e3: { cnt: 1, last: now - 5*DAY, first: now - 9*DAY } } };
+    POS_ERR[pk_fix4] = { streak: 3, lastOk: now - 1*DAY, moves: { e3: { cnt: 1, last: now - 5*DAY, first: now - 9*DAY } } };
     const cqEven = computeConquestStats(now);
     const evenMedOk = cqEven.total === 10 && cqEven.fixed === 6 &&
       (cqEven.fresh + cqEven.cooling + cqEven.fixed === cqEven.total) && cqEven.medianFixDays === 6.5;
+    // 3b. activeOnly excludes orphan/inactive POS_ERR entries while keeping active ones
+    const inactLine = ALL.find(l => !isActiveLine(l) && Array.isArray(l.keys) && l.keys.length > 0 && !activePks.includes(l.keys[0]));
+    POS_ERR.orphan_only_pk = { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: now - 1*DAY, first: now - 2*DAY } } };
+    if(inactLine) POS_ERR[inactLine.keys[0]] = { streak: 0, lastOk: 0, moves: { h5: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } };
+    const cqActOnly = computeConquestStats(now, { activeOnly: true });
+    const activeOnlyOk = cqActOnly.total === 10 && cqActOnly.fresh === 1 && cqActOnly.cooling === 3 && cqActOnly.fixed === 6;
+    delete POS_ERR.orphan_only_pk;
+    if(inactLine) delete POS_ERR[inactLine.keys[0]];
+    if(!activeOnlyOk) throw new Error('activeOnly filter failed: ' + JSON.stringify(cqActOnly));
 
     // 4. computeConquestStats: OTB Proven (lapses + hesitations) & non-Map guard
     GAME_SCAN = {

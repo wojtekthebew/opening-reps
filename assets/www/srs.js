@@ -1783,8 +1783,22 @@ function calcMedian(arr){
   return round1(val);
 }
 
-function computeConquestStats(now){
+function computeConquestStats(now, opts){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const activeOnly = !!(opts && opts.activeOnly);
+  let activePkSet = null;
+  if(activeOnly && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+    activePkSet = new Set();
+    for(let i = 0; i < ALL.length; i++){
+      const l = ALL[i];
+      if(!l || !Array.isArray(l.keys)) continue;
+      if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
+      if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
+      for(let j = 0; j < l.keys.length; j++){
+        activePkSet.add(l.keys[j]);
+      }
+    }
+  }
   let fixed = 0, total = 0, fresh = 0, cooling = 0;
   const fixDaysArr = [];
   const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : {};
@@ -1792,6 +1806,7 @@ function computeConquestStats(now){
   for(let i = 0; i < peKeys.length; i++){
     const pk = peKeys[i];
     if(pk === '_migrated' || pk.startsWith('_')) continue;
+    if(activePkSet && !activePkSet.has(pk)) continue;
     const pe = peMap[pk];
     if(!pe || typeof pe !== 'object' || Array.isArray(pe)) continue;
     const st = posErrStatus(pe, t);

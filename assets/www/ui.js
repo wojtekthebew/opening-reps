@@ -3727,7 +3727,7 @@ function buildStatsM2CardHtml(coreLines, now){
 
 function buildStatsM3CardsHtml(now){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
-  const c = computeConquestStats(t);
+  const c = computeConquestStats(t, { activeOnly: true });
   const r = computeReflexStats(t);
 
   const fixedBadge = c.total > 0

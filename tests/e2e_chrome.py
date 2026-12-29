@@ -1166,13 +1166,24 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             ST = {}; POS_M = {}; REVLOG = [];
             clearGameCache();
 
-            // Seed POS_ERR: 1 fresh, 1 cooling, 2 fixed (3.0d and 5.0d -> median 4.0d)
+            // Seed POS_ERR using real active-line keys: 1 fresh, 1 cooling, 2 fixed (3.0d and 5.0d -> median 4.0d)
+            // plus 1 orphan key that computeConquestStats(t, { activeOnly: true }) must exclude
+            const actKeys = [];
+            for (const l of ALL) {
+                if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
+                for (const k of l.keys) {
+                    if (k && !actKeys.includes(k)) actKeys.push(k);
+                    if (actKeys.length >= 4) break;
+                }
+                if (actKeys.length >= 4) break;
+            }
             POS_ERR = {
                 _migrated: 1,
-                m3_fresh: { streak: 0, lastOk: 0, moves: { Bc4: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
-                m3_cool:  { streak: 1, lastOk: now - 2*DAY, moves: { d3: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
-                m3_fix1:  { streak: 3, lastOk: now - 2*DAY, moves: { h3: { cnt: 2, last: now - 3*DAY, first: now - 5*DAY } } },
-                m3_fix2:  { streak: 3, lastOk: now - 1*DAY, moves: { a3: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } }
+                [actKeys[0]]: { streak: 0, lastOk: 0, moves: { Bc4: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } },
+                [actKeys[1]]: { streak: 1, lastOk: now - 2*DAY, moves: { d3: { cnt: 1, last: now - 6*DAY, first: now - 7*DAY } } },
+                [actKeys[2]]: { streak: 3, lastOk: now - 2*DAY, moves: { h3: { cnt: 2, last: now - 3*DAY, first: now - 5*DAY } } },
+                [actKeys[3]]: { streak: 3, lastOk: now - 1*DAY, moves: { a3: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } },
+                orphan_old_pk: { streak: 0, lastOk: 0, moves: { h5: { cnt: 9, last: now - 1000, first: now - 2000 } } }
             };
 
             // Seed 30d non-clean REVLOG across all 4 zones + 2 blanked (gf >= 2)
