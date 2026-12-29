@@ -66,6 +66,166 @@ const LEGACY_KEYS = {
 };
 const DAY = 86400000, MIN = 60000;
 function escHtml(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+const UNSAFE_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const VALID_TIERS = new Set(['core', 'extra', 'trap', 'alt', 'off']);
+function isPlainObj(x){ return !!(x && typeof x === 'object' && !Array.isArray(x)); }
+function isSafeMapKey(k){ return typeof k === 'string' && k.length > 0 && !UNSAFE_MAP_KEYS.has(k); }
+function hasOwn(o, k){ return Object.prototype.hasOwnProperty.call(o, k); }
+function finiteNonNeg(v){ return (typeof v === 'number' && Number.isFinite(v) && v >= 0) ? v : null; }
+function finitePos(v){ return (typeof v === 'number' && Number.isFinite(v) && v > 0) ? v : null; }
+function sanitizePosMEntry(a){
+  if(!isPlainObj(a)) return null;
+  const ok = hasOwn(a, 'ok') && a.ok !== undefined ? finiteNonNeg(a.ok) : 0;
+  const last = hasOwn(a, 'last') && a.last !== undefined ? finiteNonNeg(a.last) : 0;
+  const bad = hasOwn(a, 'bad') && a.bad !== undefined ? finiteNonNeg(a.bad) : 0;
+  if(ok === null || last === null || bad === null) return null;
+  let Sval = null;
+  if(hasOwn(a, 'S') && a.S !== undefined){
+    Sval = finiteNonNeg(a.S);
+    if(Sval === null) return null;
+  }
+  const hasMv = hasOwn(a, 'mv') && a.mv !== undefined && a.mv !== null;
+  if(hasMv && typeof a.mv !== 'string') return null;
+  const mv = (hasMv && a.mv.trim().length > 0) ? a.mv : '';
+  const fallbackS = (typeof posStability === 'function')
+    ? posStability({ ok })
+    : (ok >= 5 ? 25 : ok >= 4 ? 12 : ok >= 3 ? 6 : ok >= 2 ? 2.5 : ok >= 1 ? 1 : 0);
+  const out = { ok, last, bad, S: (Sval !== null && Sval > 0) ? Sval : (Sval === 0 && ok === 0 ? 0 : (Sval !== null ? Sval : fallbackS)) };
+  if(mv) out.mv = mv;
+  return out;
+}
+function sanitizePosMMap(raw){
+  const out = {};
+  if(!isPlainObj(raw)) return out;
+  Object.keys(raw).forEach(pk => {
+    if(!isSafeMapKey(pk)) return;
+    if(pk === '_m33ScReconciled'){ if(raw[pk]) out._m33ScReconciled = 1; return; }
+    if(pk === '_m33DrReconciled'){ if(raw[pk]) out._m33DrReconciled = 1; return; }
+    const entry = sanitizePosMEntry(raw[pk]);
+    if(entry) out[pk] = entry;
+  });
+  return out;
+}
+function sanitizePosErrMoves(rawMoves){
+  const out = {};
+  if(!isPlainObj(rawMoves)) return out;
+  Object.keys(rawMoves).forEach(san => {
+    if(!isSafeMapKey(san)) return;
+    const im = rawMoves[san];
+    if(!isPlainObj(im)) return;
+    const cnt = hasOwn(im, 'cnt') && im.cnt !== undefined ? finiteNonNeg(im.cnt) : 0;
+    const last = hasOwn(im, 'last') && im.last !== undefined ? finiteNonNeg(im.last) : 0;
+    const first = hasOwn(im, 'first') && im.first !== undefined ? finiteNonNeg(im.first) : 0;
+    if(cnt === null || last === null || first === null) return;
+    out[san] = { cnt, last, first };
+  });
+  return out;
+}
+function sanitizePosErrMap(raw, forceMigrated){
+  const out = {};
+  if(forceMigrated) out._migrated = 1;
+  if(!isPlainObj(raw)) return out;
+  if(raw._migrated) out._migrated = 1;
+  Object.keys(raw).forEach(pk => {
+    if(pk === '_migrated' || !isSafeMapKey(pk)) return;
+    const entry = raw[pk];
+    if(!isPlainObj(entry)) return;
+    const streak = hasOwn(entry, 'streak') && entry.streak !== undefined ? finiteNonNeg(entry.streak) : 0;
+    const lastOk = hasOwn(entry, 'lastOk') && entry.lastOk !== undefined ? finiteNonNeg(entry.lastOk) : 0;
+    if(streak === null || lastOk === null) return;
+    const moves = sanitizePosErrMoves(entry.moves);
+    out[pk] = { streak, lastOk, moves };
+  });
+  return out;
+}
+function sanitizeStringMap(raw){
+  const out = {};
+  if(!isPlainObj(raw)) return out;
+  Object.keys(raw).forEach(k => {
+    if(!isSafeMapKey(k)) return;
+    if(typeof raw[k] === 'string') out[k] = raw[k];
+  });
+  return out;
+}
+function sanitizeTiersMap(raw){
+  const out = {};
+  if(!isPlainObj(raw)) return out;
+  Object.keys(raw).forEach(k => {
+    if(!isSafeMapKey(k)) return;
+    if(typeof raw[k] === 'string' && VALID_TIERS.has(raw[k])) out[k] = raw[k];
+  });
+  return out;
+}
+function sanitizeStudyTime(raw){
+  const out = { totalSec: 0, days: {} };
+  if(!isPlainObj(raw)) return out;
+  const ts = finiteNonNeg(raw.totalSec);
+  if(ts !== null) out.totalSec = ts;
+  if(isPlainObj(raw.days)){
+    Object.keys(raw.days).forEach(d => {
+      if(!isSafeMapKey(d)) return;
+      const v = finiteNonNeg(raw.days[d]);
+      if(v !== null) out.days[d] = v;
+    });
+  }
+  return out;
+}
+function sanitizeBlitzRec(raw){
+  const out = { bestScore: 0, bestStreak: 0 };
+  if(!isPlainObj(raw)) return out;
+  const bs = finiteNonNeg(raw.bestScore);
+  const bst = finiteNonNeg(raw.bestStreak);
+  if(bs !== null) out.bestScore = bs;
+  if(bst !== null) out.bestStreak = bst;
+  return out;
+}
+function sanitizeRevlog(arr){
+  if(!Array.isArray(arr)) return [];
+  const out = [];
+  for(let i = 0; i < arr.length; i++){
+    const e = arr[i];
+    if(!isPlainObj(e)) continue;
+    if(typeof e.id !== 'string' || !e.id) continue;
+    if(finitePos(e.ts) === null) continue;
+    out.push(clonePlainObj(e));
+  }
+  return out;
+}
+function sanitizePatchesObj(raw){
+  const out = { added: [], updated: {}, removed: [], groups: [] };
+  if(!isPlainObj(raw)) return out;
+  if(Array.isArray(raw.groups)){
+    raw.groups.forEach(g => {
+      if(isPlainObj(g) && typeof g.id === 'string' && g.id && !UNSAFE_MAP_KEYS.has(g.id)){
+        out.groups.push(clonePlainObj(g));
+      }
+    });
+  }
+  if(Array.isArray(raw.added)){
+    raw.added.forEach(a => {
+      if(isPlainObj(a) && typeof a.id === 'string' && a.id && !UNSAFE_MAP_KEYS.has(a.id)){
+        out.added.push(clonePlainObj(a));
+      }
+    });
+  }
+  if(Array.isArray(raw.removed)){
+    const seen = new Set();
+    raw.removed.forEach(id => {
+      if(typeof id === 'string' && id && !UNSAFE_MAP_KEYS.has(id) && !seen.has(id)){
+        seen.add(id);
+        out.removed.push(id);
+      }
+    });
+  }
+  if(isPlainObj(raw.updated)){
+    Object.keys(raw.updated).forEach(id => {
+      if(!isSafeMapKey(id)) return;
+      const u = raw.updated[id];
+      if(isPlainObj(u)) out.updated[id] = clonePlainObj(u);
+    });
+  }
+  return out;
+}
 
 let PROFILES = JSON.parse(JSON.stringify(DEFAULT_PROFILES));
 let PROFILE_ID = 'nara';
@@ -77,15 +237,58 @@ const DIRTY_STORE = new Set();
 let dirtyRetryCount = 0;
 let dirtyFlushIsRetry = false;
 const DIRTY_RETRY_DELAYS = [500, 1500, 3000, 6000, 12000];
+let pendingNewCap = null;
+let pendingNewDay = null;
+let pendingLastBak = null;
+function hasDirtyProfileStores(){
+  for(const k of DIRTY_STORE){
+    if(k !== 'profiles') return true;
+  }
+  return false;
+}
+function getStorageStatusEl(){
+  try{
+    if(typeof $ === 'function') return $('status');
+    if(typeof document !== 'undefined' && document.getElementById) return document.getElementById('status');
+  }catch(e){}
+  return null;
+}
+function notifyStoragePersistError(msg){
+  try{
+    if(typeof showToast === 'function' && msg) showToast(msg);
+  }catch(e){}
+  try{
+    const el = getStorageStatusEl();
+    if(el){
+      el.textContent = msg;
+      el.className = 'err';
+      if(el.dataset) el.dataset.storageErr = '1';
+    }
+  }catch(e){}
+}
+function clearStoragePersistError(){
+  try{
+    const el = getStorageStatusEl();
+    if(el && el.dataset && el.dataset.storageErr === '1'){
+      el.textContent = '';
+      el.className = '';
+      delete el.dataset.storageErr;
+    }
+  }catch(e){}
+}
+function clearDirtyTimerIfIdle(){
+  if(!DIRTY_STORE.size){
+    if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
+    dirtyRetryCount = 0;
+    dirtyFlushIsRetry = false;
+    clearStoragePersistError();
+  }
+}
 function saveProfiles(){
   try{
     localStorage.setItem(PROFILES_KEY, JSON.stringify(PROFILES));
     DIRTY_STORE.delete('profiles');
-    if(!DIRTY_STORE.size){
-      if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
-      dirtyRetryCount = 0;
-      dirtyFlushIsRetry = false;
-    }
+    clearDirtyTimerIfIdle();
     scheduleNativeMirror();
   }catch(e){
     markStoreDirty('profiles');
@@ -180,24 +383,38 @@ function initProfiles(){
       const rawDump = window.AndroidBridge.readLegacyOriginDump();
       if(rawDump && rawDump.length > 2){
         const dump = JSON.parse(rawDump);
-        Object.keys(dump).forEach(k => {
-          if(dump[k] != null && localStorage.getItem(k) === null){
-            localStorage.setItem(k, String(dump[k]));
-          }
-        });
+        if(isPlainObj(dump)){
+          Object.keys(dump).forEach(k => {
+            if(!isSafeMapKey(k)) return;
+            if(dump[k] != null && localStorage.getItem(k) === null){
+              localStorage.setItem(k, String(dump[k]));
+            }
+          });
+        }
       }
       localStorage.setItem('__v29_origin_migrated', '1');
     }
-    const hasAnyProfileData = !!localStorage.getItem(PROFILES_KEY) ||
-      Object.keys(localStorage).some(k => k.startsWith('reps.p.') && k.endsWith('.st'));
-    if(!hasAnyProfileData && typeof window.AndroidBridge.readAtomicSnapshot === 'function'){
+    const lsKeys = [];
+    for(let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if(k !== null) lsKeys.push(k);
+    }
+    const hasProfilesKey = !!localStorage.getItem(PROFILES_KEY);
+    const hasAnyStKey = lsKeys.some(k => k.startsWith('reps.p.') && k.endsWith('.st'));
+    if((!hasProfilesKey || !hasAnyStKey) && typeof window.AndroidBridge.readAtomicSnapshot === 'function'){
       const rawSnap = window.AndroidBridge.readAtomicSnapshot();
       if(rawSnap && rawSnap.length > 2){
         const snap = JSON.parse(rawSnap);
-        if(snap && snap.kv && typeof snap.kv === 'object'){
-          Object.keys(snap.kv).forEach(k => {
-            if(snap.kv[k] != null) localStorage.setItem(k, String(snap.kv[k]));
-          });
+        if(isPlainObj(snap) && isPlainObj(snap.kv)){
+          const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && (k === PROFILES_KEY || k.startsWith('reps.p.')));
+          const snapHasStKey = snapKeys.some(k => k.endsWith('.st') && snap.kv[k] != null && String(snap.kv[k]).trim().length > 2);
+          if(!hasProfilesKey || snapHasStKey){
+            snapKeys.forEach(k => {
+              if(snap.kv[k] != null && localStorage.getItem(k) === null){
+                localStorage.setItem(k, String(snap.kv[k]));
+              }
+            });
+          }
         }
       }
     }
@@ -240,11 +457,20 @@ let DISK_MODE=false, diskTimer=null;
 
 const VALID_ST_STATES = ['new', 'learning', 'review', 'relearning'];
 const ST_NUM_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 'D', 'ease', 's', 'modTs', 'learnTs', 'partialTs'];
-const UNSAFE_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ST_NONNEG_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 's', 'modTs', 'learnTs', 'partialTs', 'prevIvl', 'postRelearnS', 'pendingS', 'step', 'extFromPly', 'hardRun', 'partialRun', 'dDayBump', 'ease'];
 
 function isValidStRec(v){
-  if(!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  if(!isPlainObj(v)) return false;
   if(v.state !== undefined && (typeof v.state !== 'string' || !VALID_ST_STATES.includes(v.state))) return false;
+  for(let i = 0; i < ST_NONNEG_FIELDS.length; i++){
+    const f = ST_NONNEG_FIELDS[i];
+    if(hasOwn(v, f) && v[f] !== undefined){
+      if(typeof v[f] !== 'number' || !Number.isFinite(v[f]) || v[f] < 0) return false;
+    }
+  }
+  if(hasOwn(v, 'D') && v.D !== undefined){
+    if(typeof v.D !== 'number' || !Number.isFinite(v.D) || v.D < 0 || v.D > 10) return false;
+  }
   if(typeof v.state === 'string' && VALID_ST_STATES.includes(v.state)) return true;
   for(let i = 0; i < ST_NUM_FIELDS.length; i++){
     const val = v[ST_NUM_FIELDS[i]];
@@ -253,7 +479,7 @@ function isValidStRec(v){
   return false;
 }
 function recTs(r){
-  if(!r || typeof r !== 'object' || Array.isArray(r)) return 0;
+  if(!isPlainObj(r)) return 0;
   const posNum = x => (typeof x === 'number' && Number.isFinite(x) && x > 0) ? x : 0;
   const mt = posNum(r.modTs);
   if(mt > 0) return mt;
@@ -274,17 +500,17 @@ function isNewerRec(v, cur){
 }
 function clonePlainObj(src){
   const out = {};
-  if(!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  if(!isPlainObj(src)) return out;
   Object.keys(src).forEach(k => {
-    if(UNSAFE_MAP_KEYS.has(k)) return;
+    if(!isSafeMapKey(k)) return;
     out[k] = src[k];
   });
   return out;
 }
 function cloneStRec(r){
   const copy = clonePlainObj(r);
-  if(Object.prototype.hasOwnProperty.call(copy, 'pm')){
-    if(copy.pm && typeof copy.pm === 'object' && !Array.isArray(copy.pm)){
+  if(hasOwn(copy, 'pm')){
+    if(isPlainObj(copy.pm)){
       copy.pm = clonePlainObj(copy.pm);
     } else {
       delete copy.pm;
@@ -294,37 +520,37 @@ function cloneStRec(r){
 }
 function migrateMap(rawObj){
   const out={};
-  if(!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return out;
+  if(!isPlainObj(rawObj)) return out;
   Object.keys(rawObj).forEach(k=>{
-    if(UNSAFE_MAP_KEYS.has(k)) return;
-    const perm = (window.LEGACY_MAP && Object.prototype.hasOwnProperty.call(window.LEGACY_MAP, k)) ? window.LEGACY_MAP[k] : k;
-    if(UNSAFE_MAP_KEYS.has(perm)) return;
+    if(!isSafeMapKey(k)) return;
+    const perm = (window.LEGACY_MAP && hasOwn(window.LEGACY_MAP, k)) ? window.LEGACY_MAP[k] : k;
+    if(!isSafeMapKey(perm)) return;
     const val = rawObj[k];
     if(isValidStRec(val)){
-      if(!Object.prototype.hasOwnProperty.call(out, perm) || isNewerRec(val, out[perm])) out[perm] = cloneStRec(val);
+      if(!hasOwn(out, perm) || isNewerRec(val, out[perm])) out[perm] = cloneStRec(val);
     }
   });
   return out;
 }
 function mergeMaps(base, inc){
   const out={};
-  if(base && typeof base === 'object' && !Array.isArray(base)){
+  if(isPlainObj(base)){
     Object.keys(base).forEach(k=>{
-      if(UNSAFE_MAP_KEYS.has(k)) return;
+      if(!isSafeMapKey(k)) return;
       out[k] = base[k];
     });
   }
-  if(!inc || typeof inc !== 'object' || Array.isArray(inc)) return out;
+  if(!isPlainObj(inc)) return out;
   Object.keys(inc).forEach(k=>{
-    if(UNSAFE_MAP_KEYS.has(k)) return;
+    if(!isSafeMapKey(k)) return;
     const v=inc[k];
     if(!isValidStRec(v)) return;
-    const cur=Object.prototype.hasOwnProperty.call(out, k) ? out[k] : undefined;
+    const cur=hasOwn(out, k) ? out[k] : undefined;
     if(!cur || !isValidStRec(cur)){ out[k]=cloneStRec(v); return; }
     if(isNewerRec(v, cur)){
       const merged = cloneStRec(v);
-      const hasPm = Object.prototype.hasOwnProperty.call(v, 'pm');
-      if(!hasPm && cur.pm && typeof cur.pm === 'object' && !Array.isArray(cur.pm)){
+      const hasPm = hasOwn(v, 'pm');
+      if(!hasPm && isPlainObj(cur.pm)){
         const clonedPm = clonePlainObj(cur.pm);
         if(Object.keys(clonedPm).length) merged.pm = clonedPm;
       }
@@ -332,10 +558,10 @@ function mergeMaps(base, inc){
       const hasModTs = typeof v.modTs === 'number' && Number.isFinite(v.modTs) && v.modTs > 0;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartialOrLegacy){
-        if(!Object.prototype.hasOwnProperty.call(v, 'extPending') && cur.extPending){
+        if(!hasOwn(v, 'extPending') && cur.extPending){
           merged.extPending = cur.extPending;
         }
-        if(!Object.prototype.hasOwnProperty.call(v, 'extFromPly') && typeof cur.extFromPly === 'number' && Number.isFinite(cur.extFromPly) && cur.extFromPly > 0){
+        if(!hasOwn(v, 'extFromPly') && typeof cur.extFromPly === 'number' && Number.isFinite(cur.extFromPly) && cur.extFromPly > 0){
           merged.extFromPly = cur.extFromPly;
         }
       }
@@ -354,7 +580,8 @@ function reconcilePatchesAgainstData(){
   const remSet = new Set(PATCHES.removed||[]);
   const nextAdded = [];
   (PATCHES.added||[]).forEach(a=>{
-    const ex=baseById[a.id];
+    if(!isPlainObj(a) || typeof a.id !== 'string' || !isSafeMapKey(a.id)) return;
+    const ex=hasOwn(baseById, a.id) ? baseById[a.id] : null;
     if(!ex){ nextAdded.push(a); return; }
     const same = ex.g.id===a.gid && ex.l.m===a.m && ex.l.n===a.n &&
       (ex.l.i||'')===(a.i||'') && (ex.l.k||'')===(a.k||'') &&
@@ -371,25 +598,27 @@ function reconcilePatchesAgainstData(){
       if((a.t||'')!==(ex.l.t||'')) diff.t=a.t||'';
       if(JSON.stringify(a.p||{})!==JSON.stringify(ex.l.p||{})) diff.p=a.p;
       if(JSON.stringify(a.c||{})!==JSON.stringify(ex.l.c||{})) diff.c=a.c;
-      PATCHES.updated=PATCHES.updated||{};
-      PATCHES.updated[a.id]=Object.assign({}, PATCHES.updated[a.id]||{}, diff);
+      PATCHES.updated=isPlainObj(PATCHES.updated)?PATCHES.updated:{};
+      const prevU = hasOwn(PATCHES.updated, a.id) && isPlainObj(PATCHES.updated[a.id]) ? clonePlainObj(PATCHES.updated[a.id]) : {};
+      PATCHES.updated[a.id]=Object.assign(prevU, diff);
       return;
     }
     nextAdded.push(a);
   });
   PATCHES.added = nextAdded;
-  Object.keys(PATCHES.updated||{}).forEach(id=>{
+  if(!isPlainObj(PATCHES.updated)) PATCHES.updated = {};
+  Object.keys(PATCHES.updated).forEach(id=>{
+    if(!isSafeMapKey(id) || !hasOwn(baseById, id) || !isPlainObj(PATCHES.updated[id])){ delete PATCHES.updated[id]; return; }
     const ex=baseById[id], u=PATCHES.updated[id];
-    if(!ex){ delete PATCHES.updated[id]; return; }
     const same = (!u.m || u.m===ex.l.m) && (!u.n || u.n===ex.l.n) && (!u.i || u.i===ex.l.i) &&
       (u.k===undefined || u.k===(ex.l.k||'')) && (u.t===undefined || u.t===(ex.l.t||'')) &&
       (!u.p || JSON.stringify(u.p)===JSON.stringify(ex.l.p)) &&
       (!u.c || JSON.stringify(u.c)===JSON.stringify(ex.l.c));
     if(same) delete PATCHES.updated[id];
   });
-  PATCHES.removed = (PATCHES.removed||[]).filter(id=>!!baseById[id]);
+  PATCHES.removed = (PATCHES.removed||[]).filter(id=>typeof id==='string' && hasOwn(baseById, id));
   const baseGids = new Set(DATA.map(g=>g.id));
-  PATCHES.groups = (PATCHES.groups||[]).filter(g=>g && g.id && !baseGids.has(g.id));
+  PATCHES.groups = (PATCHES.groups||[]).filter(g=>isPlainObj(g) && typeof g.id==='string' && g.id && !baseGids.has(g.id));
   if(patchCount()!==before) savePatches();
 }
 
@@ -474,13 +703,25 @@ function loadPrefsForProfile(){
 
 function loadStorage(){
   const keepProfilesDirty = DIRTY_STORE.has('profiles');
+  const droppedDirty = [];
+  DIRTY_STORE.forEach(k => { if(k !== 'profiles') droppedDirty.push(k); });
   DIRTY_STORE.clear();
+  pendingNewCap = null;
+  pendingNewDay = null;
+  pendingLastBak = null;
   if(keepProfilesDirty){
     DIRTY_STORE.add('profiles');
   } else {
     if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
     dirtyRetryCount = 0;
     dirtyFlushIsRetry = false;
+    clearStoragePersistError();
+  }
+  if(droppedDirty.length){
+    window.__lastDroppedDirtyStores = droppedDirty.slice();
+    const warnMsg = 'Warning: reloaded profile with unsaved changes (' + droppedDirty.join(', ') + ')';
+    if(typeof console !== 'undefined' && console.warn) console.warn(warnMsg);
+    notifyStoragePersistError(warnMsg);
   }
   NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; STUDY_TIME={totalSec:0,days:{}};
   PATCHES={added:[], updated:{}, removed:[], groups:[]};
@@ -490,37 +731,54 @@ function loadStorage(){
   GAME_CACHE={user:'', games:[], newestTs:0};
   PROFILE_TIERS={};
   REVLOG=[];
-  try{ NOTES=JSON.parse(localStorage.getItem(pKey('notes'))||'{}')||{}; }catch(e){}
-  try{ BLITZ_REC=Object.assign({bestScore:0,bestStreak:0}, JSON.parse(localStorage.getItem(pKey('blitz'))||'{}')||{}); }catch(e){}
-  try{ const td=JSON.parse(localStorage.getItem(pKey('time'))||'{}')||{}; STUDY_TIME={totalSec:Math.max(0,+td.totalSec||0),days:(td.days&&typeof td.days==='object')?td.days:{}}; }catch(e){}
-  try{ POS_ERR=JSON.parse(localStorage.getItem(pKey('posErr'))||'{}')||{}; }catch(e){}
-  try{ POS_M=JSON.parse(localStorage.getItem(pKey('posM'))||'{}')||{}; }catch(e){}
-  try{ const ds=JSON.parse(localStorage.getItem(pKey('daily'))||'{}'); if(ds&&typeof ds==='object') DAILY_STAT=Object.assign(DAILY_STAT,ds); }catch(e){}
+  try{ NOTES=sanitizeStringMap(JSON.parse(localStorage.getItem(pKey('notes'))||'{}')); }catch(e){ NOTES={}; }
+  try{ BLITZ_REC=sanitizeBlitzRec(JSON.parse(localStorage.getItem(pKey('blitz'))||'{}')); }catch(e){ BLITZ_REC={bestScore:0,bestStreak:0}; }
+  try{ STUDY_TIME=sanitizeStudyTime(JSON.parse(localStorage.getItem(pKey('time'))||'{}')); }catch(e){ STUDY_TIME={totalSec:0,days:{}}; }
+  try{ POS_ERR=sanitizePosErrMap(JSON.parse(localStorage.getItem(pKey('posErr'))||'{}')); }catch(e){ POS_ERR={}; }
+  try{ POS_M=sanitizePosMMap(JSON.parse(localStorage.getItem(pKey('posM'))||'{}')); }catch(e){ POS_M={}; }
+  try{
+    const ds=JSON.parse(localStorage.getItem(pKey('daily'))||'{}');
+    if(isPlainObj(ds)){
+      const cleanDs = clonePlainObj(ds);
+      if(cleanDs.streak !== undefined && finiteNonNeg(cleanDs.streak) === null) delete cleanDs.streak;
+      if(cleanDs.bonusNew !== undefined && finiteNonNeg(cleanDs.bonusNew) === null) delete cleanDs.bonusNew;
+      if(cleanDs.avgSec !== undefined && finiteNonNeg(cleanDs.avgSec) === null) delete cleanDs.avgSec;
+      if(cleanDs.snap !== null && cleanDs.snap !== undefined && !isPlainObj(cleanDs.snap)) delete cleanDs.snap;
+      DAILY_STAT=Object.assign(DAILY_STAT, cleanDs);
+    }
+  }catch(e){}
   if(DAILY_STAT.avgSec && DAILY_STAT.avgSec < 30) DAILY_STAT.avgSec = 50;
-  if(DAILY_STAT.snap && DAILY_STAT.snap.v !== 6) DAILY_STAT.snap = null;
+  if(DAILY_STAT.snap && (!isPlainObj(DAILY_STAT.snap) || DAILY_STAT.snap.v !== 6)) DAILY_STAT.snap = null;
   if(S._clearSnapOnLoad){ DAILY_STAT.snap = null; saveDailyStat(); S._clearSnapOnLoad = false; }
-  try{ const gs=JSON.parse(localStorage.getItem(pKey('gapSkip'))||'[]'); if(Array.isArray(gs)) GAP_SKIP=new Set(gs); }catch(e){}
+  try{ const gs=JSON.parse(localStorage.getItem(pKey('gapSkip'))||'[]'); if(Array.isArray(gs)) GAP_SKIP=new Set(gs.filter(x=>typeof x==='string')); }catch(e){}
   try{
     const gc=JSON.parse(localStorage.getItem(pKey('gameCache'))||'null');
-    if(gc && typeof gc==='object'){
-      const games=Array.isArray(gc.games) ? gc.games.filter(g=>g && typeof g==='object' && g.id && Array.isArray(g.sans)).slice(0,150) : [];
+    if(isPlainObj(gc)){
+      const games=Array.isArray(gc.games) ? gc.games.filter(g=>isPlainObj(g) && g.id && Array.isArray(g.sans)).slice(0,150) : [];
       let maxTs=0;
       games.forEach(g=>{ if((+g.ts||0) > maxTs) maxTs = +g.ts; });
       GAME_CACHE={user:typeof gc.user==='string'?gc.user.trim():'', games, newestTs:maxTs};
     }
   }catch(e){ GAME_CACHE={user:'', games:[], newestTs:0}; }
-  try{ const pt=JSON.parse(localStorage.getItem(pKey('tiers'))||'{}'); if(pt&&typeof pt==='object') PROFILE_TIERS=pt; }catch(e){}
-  try{ const rl=JSON.parse(localStorage.getItem(pKey('revlog'))||'[]'); if(Array.isArray(rl)) REVLOG=rl.slice(-2000); }catch(e){ REVLOG=[]; }
+  try{ PROFILE_TIERS=sanitizeTiersMap(JSON.parse(localStorage.getItem(pKey('tiers'))||'{}')); }catch(e){ PROFILE_TIERS={}; }
+  try{ const rl=JSON.parse(localStorage.getItem(pKey('revlog'))||'[]'); if(Array.isArray(rl)) REVLOG=sanitizeRevlog(rl).slice(-2000); }catch(e){ REVLOG=[]; }
   try{
     const pRaw=localStorage.getItem(pKey('patches'));
-    if(pRaw) PATCHES=Object.assign({added:[],updated:{},removed:[],groups:[]}, JSON.parse(pRaw)||{});
-    if(!Array.isArray(PATCHES.groups)) PATCHES.groups=[];
+    if(pRaw) PATCHES=sanitizePatchesObj(JSON.parse(pRaw));
     if(PROFILE_ID==='nara'){
       const cRaw=localStorage.getItem(LEGACY_KEYS.cust);
       if(cRaw){
-        const oldCust=JSON.parse(cRaw)||[];
-        oldCust.forEach(cl=>{ if(!PATCHES.added.some(x=>x.id===cl.id)) PATCHES.added.push(cl); });
-        if(oldCust.length){ savePatches(); localStorage.removeItem(LEGACY_KEYS.cust); }
+        const oldCust=JSON.parse(cRaw);
+        if(Array.isArray(oldCust)){
+          let migratedCust = false;
+          oldCust.forEach(cl=>{
+            if(isPlainObj(cl) && typeof cl.id==='string' && cl.id && !UNSAFE_MAP_KEYS.has(cl.id) && !PATCHES.added.some(x=>x.id===cl.id)){
+              PATCHES.added.push(clonePlainObj(cl));
+              migratedCust = true;
+            }
+          });
+          if(migratedCust){ savePatches(); localStorage.removeItem(LEGACY_KEYS.cust); }
+        }
       }
     }
   }catch(e){ PATCHES={added:[],updated:{},removed:[],groups:[]}; }
@@ -531,12 +789,15 @@ function loadStorage(){
     else if(PROFILE_ID==='nara'){
       const v1=localStorage.getItem('reps.p.nara.st_v1');
       if(v1){
-        const old=JSON.parse(v1)||{}, now=Date.now(), tmp={};
-        Object.keys(old).forEach(id=>{
-          const s=old[id].s||0, ivl=s>=3?7:s===2?3:s===1?1:0;
-          tmp[id]={reps:s,ivl,ease:2.5,due:ivl?now+ivl*DAY:0,lapses:0,s};
-        });
-        ST=migrateMap(tmp); save();
+        const old=JSON.parse(v1), now=Date.now(), tmp={};
+        if(isPlainObj(old)){
+          Object.keys(old).forEach(id=>{
+            if(!isSafeMapKey(id) || !isPlainObj(old[id])) return;
+            const s=finiteNonNeg(old[id].s)||0, ivl=s>=3?7:s===2?3:s===1?1:0;
+            tmp[id]={reps:s,ivl,ease:2.5,due:ivl?now+ivl*DAY:0,lapses:0,s};
+          });
+          ST=migrateMap(tmp); save();
+        }
       }
     }
   }catch(e){ ST={}; }
@@ -563,6 +824,7 @@ function scheduleDiskSave(){
 
 async function persistRepertoireToDisk(){
   if(!DISK_MODE) return false;
+  const reqPid = PROFILE_ID;
   try{
     const eff=getEffectiveData();
     const res=await fetch('/api/repertoire', {
@@ -570,7 +832,9 @@ async function persistRepertoireToDisk(){
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify(eff)
     });
+    if(PROFILE_ID !== reqPid) return false;
     const j=await res.json();
+    if(PROFILE_ID !== reqPid) return false;
     if(j && j.ok){
       window.DATA = eff;
       PATCHES = {added:[], updated:{}, removed:[], groups:[]};
@@ -584,25 +848,29 @@ async function persistRepertoireToDisk(){
 
 async function initDiskSync(){
   if(location.protocol==='file:' || location.hostname==='appassets.androidplatform.net' || location.hostname==='appassets.local') return;
+  const reqPid = PROFILE_ID;
   try{
     const ping=await fetch('/api/ping', {cache:'no-store'});
-    if(!ping.ok) return;
+    if(PROFILE_ID !== reqPid || !ping.ok) return;
     const pj=await ping.json();
-    if(!pj || !pj.ok) return;
+    if(PROFILE_ID !== reqPid || !pj || !pj.ok) return;
     DISK_MODE=true;
     const badge=$('diskBadge');
     if(badge){ badge.style.display='inline-flex'; badge.classList.add('on'); badge.textContent='💾 Disk Sync'; }
     const res=await fetch('/api/progress', {cache:'no-store'});
+    if(PROFILE_ID !== reqPid) return;
     if(res.ok){
       const disk=await res.json();
-      if(disk && disk.st && Object.keys(disk.st).length){
+      if(PROFILE_ID !== reqPid) return;
+      if(isPlainObj(disk) && isPlainObj(disk.st) && Object.keys(disk.st).length){
         ST=mergeMaps(ST, migrateMap(disk.st));
         migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
         DAILY_STAT.snap=null; saveDailyStat();
-        if(disk.notes) NOTES=Object.assign({}, NOTES, disk.notes);
-        if(disk.blitz){
-          BLITZ_REC.bestScore=Math.max(BLITZ_REC.bestScore, disk.blitz.bestScore||0);
-          BLITZ_REC.bestStreak=Math.max(BLITZ_REC.bestStreak, disk.blitz.bestStreak||0);
+        if(isPlainObj(disk.notes)) NOTES=Object.assign(sanitizeStringMap(NOTES), sanitizeStringMap(disk.notes));
+        if(isPlainObj(disk.blitz)){
+          const db = sanitizeBlitzRec(disk.blitz);
+          BLITZ_REC.bestScore=Math.max(BLITZ_REC.bestScore||0, db.bestScore);
+          BLITZ_REC.bestStreak=Math.max(BLITZ_REC.bestStreak||0, db.bestStreak);
         }
         save(); saveNotes(); saveBlitz();
         buildTabs(); buildStructSel(); buildSel(); render();
@@ -612,6 +880,7 @@ async function initDiskSync(){
     }
     if(patchCount()>0){
       const ok=await persistRepertoireToDisk();
+      if(PROFILE_ID !== reqPid) return;
       if(ok){ buildTabs(); buildStructSel(); buildSel(); render(); }
     }
   }catch(e){}
@@ -640,7 +909,7 @@ function scheduleNativeMirror(){
 function flushDirtyStorageNow(){
   if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
   dirtyFlushIsRetry = false;
-  if(!DIRTY_STORE.size){ dirtyRetryCount = 0; return; }
+  if(!DIRTY_STORE.size){ dirtyRetryCount = 0; clearStoragePersistError(); return; }
   const writers = {
     profiles:  () => [PROFILES_KEY, JSON.stringify(PROFILES)],
     st:        () => [pKey('st'), JSON.stringify(ST)],
@@ -654,6 +923,10 @@ function flushDirtyStorageNow(){
     gapSkip:   () => [pKey('gapSkip'), JSON.stringify([...GAP_SKIP])],
     gameCache: () => [pKey('gameCache'), JSON.stringify(GAME_CACHE)],
     tiers:     () => [pKey('tiers'), JSON.stringify(PROFILE_TIERS)],
+    prefs:     () => [pKey('prefs'), serializePrefs()],
+    newDay:    () => pendingNewDay ? [pKey('newDay'), JSON.stringify(pendingNewDay)] : null,
+    newCap:    () => pendingNewCap !== null ? [pKey('newCap'), String(pendingNewCap)] : null,
+    lastBak:   () => pendingLastBak !== null ? [pKey('lastBak'), String(pendingLastBak)] : null,
     revlog:    () => {
       if(REVLOG.length > 2000) REVLOG = REVLOG.slice(-2000);
       return [pKey('revlog'), JSON.stringify(REVLOG)];
@@ -662,13 +935,18 @@ function flushDirtyStorageNow(){
   let diskDirty = false, wroteAny = false, failed = false;
   const pending = [...DIRTY_STORE];
   pending.forEach(kind => {
-    const fn = Object.prototype.hasOwnProperty.call(writers, kind) ? writers[kind] : null;
+    const fn = hasOwn(writers, kind) ? writers[kind] : null;
     if(!fn){ DIRTY_STORE.delete(kind); return; }
     DIRTY_STORE.delete(kind);
     try{
-      const [k, v] = fn();
+      const pair = fn();
+      if(!pair) return;
+      const [k, v] = pair;
       localStorage.setItem(k, v);
       wroteAny = true;
+      if(kind === 'newDay') pendingNewDay = null;
+      if(kind === 'newCap') pendingNewCap = null;
+      if(kind === 'lastBak') pendingLastBak = null;
       if(kind === 'st' || kind === 'notes' || kind === 'blitz') diskDirty = true;
     }catch(e){
       DIRTY_STORE.add(kind);
@@ -677,11 +955,14 @@ function flushDirtyStorageNow(){
   });
   if(!DIRTY_STORE.size){
     dirtyRetryCount = 0;
+    clearStoragePersistError();
   } else if(failed && dirtyRetryCount < DIRTY_RETRY_DELAYS.length){
     if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
     const delay = DIRTY_RETRY_DELAYS[dirtyRetryCount++];
     dirtyFlushIsRetry = true;
     dirtyFlushTimer = setTimeout(flushDirtyStorageNow, delay);
+  } else if(failed){
+    notifyStoragePersistError('Storage full or blocked — unsaved changes! Export a backup or free space.');
   } else if(!failed && !dirtyFlushTimer){
     dirtyFlushTimer = setTimeout(flushDirtyStorageNow, 150);
   }
@@ -818,33 +1099,78 @@ function prevStudyDayKey(ms){
   return dt.getFullYear() + '-' + String(dt.getMonth()+1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
 }
 
-function getDailyNewCap(){ try{ const v=+localStorage.getItem(pKey('newCap')); return (v>0)?v:5; }catch(e){ return 5; } }
-function setDailyNewCap(v){ try{ localStorage.setItem(pKey('newCap'), String(v)); }catch(e){} scheduleNativeMirror(); }
-function getNewToday(){ try{ const o=JSON.parse(localStorage.getItem(pKey('newDay'))||'{}'); return o.date===localDayKey()?(o.count||0):0; }catch(e){ return 0; } }
-function bumpNewToday(lineId){
+function getDailyNewCap(){
+  if(pendingNewCap !== null && pendingNewCap > 0) return pendingNewCap;
+  try{ const v=+localStorage.getItem(pKey('newCap')); return (v>0)?v:5; }catch(e){ return 5; }
+}
+function setDailyNewCap(v){
+  const n = (typeof v === 'number' && Number.isFinite(v) && v > 0) ? Math.floor(v) : 5;
   try{
-    const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
-    if(lineObj && typeof isQueueLine === 'function' && !isQueueLine(lineObj)) return;
-    const isQ = !!(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj));
-    const sn = (isQ && typeof ensureDailySnap === 'function') ? ensureDailySnap() : null;
-    const d=localDayKey(), c=getNewToday()+1;
-    localStorage.setItem(pKey('newDay'), JSON.stringify({date:d,count:c}));
-    if(isQ){
-      if(typeof S !== 'undefined' && S && S.sel === 'random' && typeof noteNewLineRotation === 'function' && lineId !== (S.newRot && S.newRot.lastLineId)){
-        noteNewLineRotation(lineObj);
-      }
-      if(sn){
-        if(!Array.isArray(sn.newIds)) sn.newIds = [];
-        if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
-          sn.newIds.push(lineId);
-          saveDailyStat();
-        }
+    localStorage.setItem(pKey('newCap'), String(n));
+    pendingNewCap = null;
+    DIRTY_STORE.delete('newCap');
+    clearDirtyTimerIfIdle();
+    scheduleNativeMirror();
+  }catch(e){
+    pendingNewCap = n;
+    markStoreDirty('newCap');
+  }
+}
+function getNewToday(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const dk = localDayKey(new Date(now));
+  if(pendingNewDay && pendingNewDay.date === dk) return pendingNewDay.count || 0;
+  try{ const o=JSON.parse(localStorage.getItem(pKey('newDay'))||'{}'); return (isPlainObj(o) && o.date===dk)?(finiteNonNeg(o.count)||0):0; }catch(e){ return 0; }
+}
+function bumpNewToday(lineId){
+  const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
+  if(lineObj && typeof isQueueLine === 'function' && !isQueueLine(lineObj)) return;
+  const isQ = !!(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj));
+  const sn = (isQ && typeof ensureDailySnap === 'function') ? ensureDailySnap() : null;
+  const d = localDayKey(), c = getNewToday() + 1;
+  const nextDay = { date: d, count: c };
+  try{
+    localStorage.setItem(pKey('newDay'), JSON.stringify(nextDay));
+    pendingNewDay = null;
+    DIRTY_STORE.delete('newDay');
+    clearDirtyTimerIfIdle();
+    scheduleNativeMirror();
+  }catch(e){
+    pendingNewDay = nextDay;
+    markStoreDirty('newDay');
+  }
+  if(isQ){
+    if(typeof S !== 'undefined' && S && S.sel === 'random' && typeof noteNewLineRotation === 'function' && lineId !== (S.newRot && S.newRot.lastLineId)){
+      noteNewLineRotation(lineObj);
+    }
+    if(sn){
+      if(!Array.isArray(sn.newIds)) sn.newIds = [];
+      if(!(sn.ids||[]).includes(lineId) && !sn.newIds.includes(lineId)){
+        sn.newIds.push(lineId);
+        saveDailyStat();
       }
     }
-  }catch(e){}
-  scheduleNativeMirror();
+  }
 }
-function getTodayNewBonus(){ return (DAILY_STAT && DAILY_STAT.bonusDay === localDayKey()) ? Math.max(0, +DAILY_STAT.bonusNew || 0) : 0; }
+function saveLastBackupTs(ts){
+  const val = (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) ? Math.floor(ts) : Date.now();
+  try{
+    localStorage.setItem(pKey('lastBak'), String(val));
+    pendingLastBak = null;
+    DIRTY_STORE.delete('lastBak');
+    clearDirtyTimerIfIdle();
+    scheduleNativeMirror();
+    return true;
+  }catch(e){
+    pendingLastBak = val;
+    markStoreDirty('lastBak');
+    return false;
+  }
+}
+function getTodayNewBonus(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  return (DAILY_STAT && DAILY_STAT.bonusDay === localDayKey(new Date(now))) ? Math.max(0, +DAILY_STAT.bonusNew || 0) : 0;
+}
 function addTodayNewBonus(n=3){
   const dk = localDayKey();
   if(DAILY_STAT.bonusDay !== dk){ DAILY_STAT.bonusDay = dk; DAILY_STAT.bonusNew = 0; }
@@ -881,20 +1207,29 @@ let S={
   blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false}
 };
 
-loadPrefsForProfile();
-function savePrefs(){
-  try{localStorage.setItem(pKey('prefs'),JSON.stringify({
+function serializePrefs(){
+  return JSON.stringify({
     filt:S.filt, showArrows:S.showArrows, recallMode:S.recallMode, muted:S.muted,
     startMode:S.startMode, hideName:S.hideName, autoNext:S.autoNext, activeGids:S.activeGids,
     focusGids:S.focusGids, gmFilter:S.gmFilter, newRot:S.newRot,
     theme:S.theme, budgetMin:S.budgetMin, maxRevDay:S.maxRevDay, showPlans:S.showPlans, showAllTabs:S.showAllTabs,
     sparDiff:S.sparDiff, advTools:S.advTools, pgnFmt:S.pgnFmt, anki:S.anki, v19:1, v20:1, v21:1, v22:1, v23:1, v24:1, v25:1, v26:1, v27:1, v28:1, v29:1, v30:1, v31:1, v32:1, v33:1, v34:1
-  }));}catch(e){}
-  scheduleNativeMirror();
+  });
+}
+loadPrefsForProfile();
+function savePrefs(){
+  try{
+    localStorage.setItem(pKey('prefs'), serializePrefs());
+    DIRTY_STORE.delete('prefs');
+    clearDirtyTimerIfIdle();
+    scheduleNativeMirror();
+  }catch(e){
+    markStoreDirty('prefs');
+  }
 }
 
 function isActiveLine(l){ return !S.activeGids || !S.activeGids.length || S.activeGids.includes(l.gid); }
-const tierOf=l=>(PROFILE_TIERS&&PROFILE_TIERS[l.id])||l.t||(l.k==='p'?'trap':'core');
+const tierOf=l=>(l && PROFILE_TIERS && isSafeMapKey(l.id) && hasOwn(PROFILE_TIERS, l.id) && PROFILE_TIERS[l.id])||l.t||(l.k==='p'?'trap':'core');
 function isQueueLine(l){ return isActiveLine(l) && tierOf(l)==='core'; }
 const TIER_LBL={core:'Core',extra:'Sideline',trap:'Trap',alt:'Alt line',off:'Skipped'};
 
@@ -928,141 +1263,220 @@ async function applySavePayload(raw){
   else if(str.startsWith('NARA_REPS_V2:')) obj=JSON.parse(decodeURIComponent(escape(atob(str.slice('NARA_REPS_V2:'.length)))));
   else obj=JSON.parse(str);
   if(obj && obj.type==='nara-repertoire-pack') return importRepertoirePack(str);
-  if(!obj||typeof obj.st!=='object') throw new Error('Invalid progress format');
+  if(!isPlainObj(obj) || !isPlainObj(obj.st)) throw new Error('Invalid progress format');
   const incoming=migrateMap(obj.st);
   const existingCnt=Object.keys(ST).length;
   const incCnt=Object.keys(incoming).length;
   const tsStr=obj.ts ? new Date(obj.ts).toLocaleString() : 'unknown date';
   let replacing = false;
+  let nextST = incoming;
   if(existingCnt>0){
     const doMerge=confirm('Import '+incCnt+' saved lines (from '+tsStr+').\n\nOK = MERGE (keep higher progress / newer reviews)\nCancel = REPLACE all current progress?');
-    if(doMerge) ST=mergeMaps(ST,incoming);
-    else if(confirm('Confirm REPLACE: overwrite all '+existingCnt+' current records?')){ ST=incoming; replacing=true; }
+    if(doMerge) nextST=mergeMaps(ST,incoming);
+    else if(confirm('Confirm REPLACE: overwrite all '+existingCnt+' current records?')){ nextST=incoming; replacing=true; }
     else return false;
-  } else {
-    ST=incoming;
   }
-  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
+
+  // Stage and sanitize ALL incoming collections locally before mutating any global or saving
+  let updatePosM = false, nextPosM = POS_M;
   if(replacing){
-    POS_M = (obj.posM && typeof obj.posM==='object') ? JSON.parse(JSON.stringify(obj.posM)) : {};
-    savePosM();
-  } else if(obj.posM && typeof obj.posM==='object'){
-    mergePosM(obj.posM);
+    nextPosM = isPlainObj(obj.posM) ? sanitizePosMMap(obj.posM) : {};
+    updatePosM = true;
+  } else if(isPlainObj(obj.posM)){
+    nextPosM = (typeof mergePosMInto === 'function') ? mergePosMInto(POS_M, obj.posM) : sanitizePosMMap(obj.posM);
+    updatePosM = true;
   }
+
+  let updateRevlog = false, nextRevlog = REVLOG;
   if(replacing){
-    REVLOG = Array.isArray(obj.revlog) ? obj.revlog.filter(e=>e&&typeof e==='object'&&e.id&&e.ts).sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-2000) : [];
-    saveRevlog();
+    nextRevlog = Array.isArray(obj.revlog) ? sanitizeRevlog(obj.revlog).sort((a,b)=>(a.ts||0)-(b.ts||0)).slice(-2000) : [];
+    updateRevlog = true;
   } else if(Array.isArray(obj.revlog)){
-    const seenRl = new Set(REVLOG.map(e=>e.ts+'|'+e.id));
-    obj.revlog.forEach(e=>{
-      if(!e || typeof e!=='object' || !e.id || !e.ts) return;
+    const baseRl = sanitizeRevlog(REVLOG);
+    const seenRl = new Set(baseRl.map(e=>e.ts+'|'+e.id));
+    sanitizeRevlog(obj.revlog).forEach(e=>{
       const key = e.ts+'|'+e.id;
-      if(!seenRl.has(key)){ seenRl.add(key); REVLOG.push(e); }
+      if(!seenRl.has(key)){ seenRl.add(key); baseRl.push(e); }
     });
-    REVLOG.sort((a,b)=>(a.ts||0)-(b.ts||0));
-    if(REVLOG.length > 2000) REVLOG = REVLOG.slice(-2000);
-    saveRevlog();
+    baseRl.sort((a,b)=>(a.ts||0)-(b.ts||0));
+    nextRevlog = baseRl.length > 2000 ? baseRl.slice(-2000) : baseRl;
+    updateRevlog = true;
   }
+
+  let updateTiers = false, nextTiers = PROFILE_TIERS;
+  let updateNotes = false, nextNotes = NOTES;
   if(replacing){
-    PROFILE_TIERS = (obj.tiers && typeof obj.tiers==='object') ? Object.assign({}, obj.tiers) : {};
-    saveProfileTiers();
-    NOTES = (obj.notes && typeof obj.notes==='object') ? Object.assign({}, obj.notes) : {};
-    saveNotes();
+    nextTiers = isPlainObj(obj.tiers) ? sanitizeTiersMap(obj.tiers) : {};
+    updateTiers = true;
+    nextNotes = isPlainObj(obj.notes) ? sanitizeStringMap(obj.notes) : {};
+    updateNotes = true;
   } else {
-    if(obj.tiers && typeof obj.tiers==='object'){ PROFILE_TIERS=Object.assign({}, PROFILE_TIERS, obj.tiers); saveProfileTiers(); }
-    if(obj.notes && typeof obj.notes==='object'){ NOTES=Object.assign({}, NOTES, obj.notes); saveNotes(); }
-  }
-  if(replacing){
-    STUDY_TIME = (obj.time && typeof obj.time==='object') ? {totalSec:Math.max(0,+obj.time.totalSec||0), days:(obj.time.days&&typeof obj.time.days==='object')?Object.assign({},obj.time.days):{}} : {totalSec:0, days:{}};
-    saveStudyTime(); renderStudyTime();
-  } else if(obj.time && typeof obj.time==='object'){
-    STUDY_TIME.totalSec=Math.max(STUDY_TIME.totalSec, +obj.time.totalSec||0);
-    if(obj.time.days && typeof obj.time.days==='object'){
-      Object.keys(obj.time.days).forEach(d=>{ STUDY_TIME.days[d]=Math.max(STUDY_TIME.days[d]||0, +obj.time.days[d]||0); });
+    if(isPlainObj(obj.tiers)){
+      nextTiers = Object.assign(sanitizeTiersMap(PROFILE_TIERS), sanitizeTiersMap(obj.tiers));
+      updateTiers = true;
     }
-    saveStudyTime(); renderStudyTime();
+    if(isPlainObj(obj.notes)){
+      nextNotes = Object.assign(sanitizeStringMap(NOTES), sanitizeStringMap(obj.notes));
+      updateNotes = true;
+    }
   }
+
+  let updateTime = false, nextTime = STUDY_TIME;
   if(replacing){
-    POS_ERR = (obj.posErr && typeof obj.posErr==='object') ? JSON.parse(JSON.stringify(obj.posErr)) : {_migrated:1};
-    savePosErr();
-  } else if(obj.posErr && typeof obj.posErr==='object'){
+    nextTime = isPlainObj(obj.time) ? sanitizeStudyTime(obj.time) : {totalSec:0, days:{}};
+    updateTime = true;
+  } else if(isPlainObj(obj.time)){
+    const curTime = sanitizeStudyTime(STUDY_TIME);
+    const incTime = sanitizeStudyTime(obj.time);
+    curTime.totalSec = Math.max(curTime.totalSec, incTime.totalSec);
+    Object.keys(incTime.days).forEach(d=>{
+      curTime.days[d] = Math.max(hasOwn(curTime.days, d) ? curTime.days[d] : 0, incTime.days[d]);
+    });
+    nextTime = curTime;
+    updateTime = true;
+  }
+
+  let updatePosErr = false, nextPosErr = POS_ERR;
+  if(replacing){
+    nextPosErr = isPlainObj(obj.posErr) ? sanitizePosErrMap(obj.posErr, true) : {_migrated:1};
+    updatePosErr = true;
+  } else if(isPlainObj(obj.posErr)){
+    const baseErr = sanitizePosErrMap(POS_ERR);
     Object.keys(obj.posErr).forEach(pk=>{
-      if(pk==='_migrated') return;
+      if(pk==='_migrated' || !isSafeMapKey(pk)) return;
       const inc = obj.posErr[pk];
-      if(!inc || typeof inc!=='object' || !inc.moves) return;
-      const cur = POS_ERR[pk] || (POS_ERR[pk] = {streak:0, lastOk:0, moves:{}});
-      if((inc.lastOk||0) > (cur.lastOk||0)){ cur.streak = inc.streak||0; cur.lastOk = inc.lastOk; }
-      else if((inc.lastOk||0) === (cur.lastOk||0)){ cur.streak = Math.max(cur.streak||0, inc.streak||0); }
+      if(!isPlainObj(inc) || !isPlainObj(inc.moves)) return;
+      const incLastOk = hasOwn(inc, 'lastOk') && inc.lastOk !== undefined ? finiteNonNeg(inc.lastOk) : 0;
+      const incStreak = hasOwn(inc, 'streak') && inc.streak !== undefined ? finiteNonNeg(inc.streak) : 0;
+      if(incLastOk === null || incStreak === null) return;
+      const cur = (hasOwn(baseErr, pk) && isPlainObj(baseErr[pk])) ? baseErr[pk] : (baseErr[pk] = {streak:0, lastOk:0, moves:{}});
+      if(!isPlainObj(cur.moves)) cur.moves = {};
+      if(incLastOk > (cur.lastOk||0)){ cur.streak = incStreak; cur.lastOk = incLastOk; }
+      else if(incLastOk === (cur.lastOk||0)){ cur.streak = Math.max(cur.streak||0, incStreak); }
       let latestErr = 0;
       Object.keys(inc.moves).forEach(san=>{
+        if(!isSafeMapKey(san)) return;
         const im = inc.moves[san];
-        const cm = cur.moves[san] || (cur.moves[san] = {cnt:0, last:0, first:0});
-        cm.cnt = Math.max(cm.cnt||0, im.cnt||0);
-        cm.last = Math.max(cm.last||0, im.last||0);
-        cm.first = cm.first && im.first ? Math.min(cm.first, im.first) : (cm.first || im.first || 0);
+        if(!isPlainObj(im)) return;
+        const imCnt = hasOwn(im, 'cnt') && im.cnt !== undefined ? finiteNonNeg(im.cnt) : 0;
+        const imLast = hasOwn(im, 'last') && im.last !== undefined ? finiteNonNeg(im.last) : 0;
+        const imFirst = hasOwn(im, 'first') && im.first !== undefined ? finiteNonNeg(im.first) : 0;
+        if(imCnt === null || imLast === null || imFirst === null) return;
+        const cm = (hasOwn(cur.moves, san) && isPlainObj(cur.moves[san])) ? cur.moves[san] : (cur.moves[san] = {cnt:0, last:0, first:0});
+        cm.cnt = Math.max(cm.cnt||0, imCnt);
+        cm.last = Math.max(cm.last||0, imLast);
+        cm.first = cm.first && imFirst ? Math.min(cm.first, imFirst) : (cm.first || imFirst || 0);
       });
-      Object.values(cur.moves).forEach(mv=>{ if((mv.last||0) > latestErr) latestErr = mv.last; });
+      Object.keys(cur.moves).forEach(san=>{
+        if(!isSafeMapKey(san)) return;
+        const mv = cur.moves[san];
+        if(isPlainObj(mv) && (mv.last||0) > latestErr) latestErr = mv.last;
+      });
       if(latestErr > (cur.lastOk||0)) cur.streak = 0;
     });
-    savePosErr();
+    nextPosErr = baseErr;
+    updatePosErr = true;
   }
+
+  let updateBlitz = false, nextBlitz = BLITZ_REC;
   if(replacing){
-    BLITZ_REC = (obj.blitz && typeof obj.blitz==='object') ? {bestScore:+obj.blitz.bestScore||0, bestStreak:+obj.blitz.bestStreak||0} : {bestScore:0, bestStreak:0};
-    saveBlitz();
-  } else if(obj.blitz && typeof obj.blitz==='object'){
-    BLITZ_REC.bestScore=Math.max(BLITZ_REC.bestScore, obj.blitz.bestScore||0);
-    BLITZ_REC.bestStreak=Math.max(BLITZ_REC.bestStreak, obj.blitz.bestStreak||0);
-    saveBlitz();
+    nextBlitz = isPlainObj(obj.blitz) ? sanitizeBlitzRec(obj.blitz) : {bestScore:0, bestStreak:0};
+    updateBlitz = true;
+  } else if(isPlainObj(obj.blitz)){
+    const curB = sanitizeBlitzRec(BLITZ_REC);
+    const incB = sanitizeBlitzRec(obj.blitz);
+    nextBlitz = {
+      bestScore: Math.max(curB.bestScore, incB.bestScore),
+      bestStreak: Math.max(curB.bestStreak, incB.bestStreak)
+    };
+    updateBlitz = true;
   }
+
+  let updatePatches = false, nextPatches = PATCHES;
+  let nextActiveGids = Array.isArray(S.activeGids) ? S.activeGids.slice() : [];
   if(replacing){
-    PATCHES = (obj.patches && typeof obj.patches==='object')
-      ? {groups:Array.isArray(obj.patches.groups)?obj.patches.groups.slice():[], added:Array.isArray(obj.patches.added)?obj.patches.added.slice():[], updated:Object.assign({},obj.patches.updated||{}), removed:Array.isArray(obj.patches.removed)?obj.patches.removed.slice():[]}
+    nextPatches = isPlainObj(obj.patches)
+      ? sanitizePatchesObj(obj.patches)
       : {groups:[], added:[], updated:{}, removed:[]};
-    reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
-    const validIds = new Set(allGroups().map(g=>g.id));
-    S.activeGids = S.activeGids.filter(id=>validIds.has(id));
-    if(!S.activeGids.length) S.activeGids = [allGroups()[0].id];
-    savePrefs();
-    await persistRepertoireToDisk();
-  } else if(obj.patches && typeof obj.patches==='object'){
-    PATCHES.groups = PATCHES.groups || [];
-    (obj.patches.groups||[]).forEach(g=>{
-      if(g&&g.id&&!PATCHES.groups.some(x=>x.id===g.id)){
-        PATCHES.groups.push(g);
-        if(!S.activeGids.includes(g.id)) S.activeGids.push(g.id);
+    updatePatches = true;
+  } else if(isPlainObj(obj.patches)){
+    const baseP = sanitizePatchesObj(PATCHES);
+    const incP = sanitizePatchesObj(obj.patches);
+    incP.groups.forEach(g=>{
+      if(!baseP.groups.some(x=>x.id===g.id)){
+        baseP.groups.push(g);
+        if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
       }
     });
-    const incAdded = Array.isArray(obj.patches.added) ? obj.patches.added : [];
-    const incRem = new Set(Array.isArray(obj.patches.removed) ? obj.patches.removed : []);
-    incAdded.forEach(a=>{
-      if(!a || !a.id) return;
-      PATCHES.removed = PATCHES.removed.filter(id=>id!==a.id);
-      const exIdx = PATCHES.added.findIndex(x=>x.id===a.id);
-      if(exIdx>=0) PATCHES.added[exIdx] = a;
-      else PATCHES.added.push(a);
+    const incAddedIds = new Set(incP.added.map(a=>a.id));
+    incP.added.forEach(a=>{
+      baseP.removed = baseP.removed.filter(id=>id!==a.id);
+      const exIdx = baseP.added.findIndex(x=>x.id===a.id);
+      if(exIdx>=0) baseP.added[exIdx] = a;
+      else baseP.added.push(a);
     });
-    if(obj.patches.updated && typeof obj.patches.updated==='object'){
-      Object.keys(obj.patches.updated).forEach(id=>{
-        const u = obj.patches.updated[id];
-        if(u && typeof u==='object'){
-          PATCHES.updated[id] = Object.assign({}, PATCHES.updated[id]||{}, u);
-        }
-      });
+    Object.keys(incP.updated).forEach(id=>{
+      const u = incP.updated[id];
+      const prevU = hasOwn(baseP.updated, id) && isPlainObj(baseP.updated[id]) ? clonePlainObj(baseP.updated[id]) : {};
+      baseP.updated[id] = Object.assign(prevU, u);
+    });
+    incP.removed.forEach(id=>{
+      if(incAddedIds.has(id)) return;
+      baseP.added = baseP.added.filter(x=>x.id!==id);
+      delete baseP.updated[id];
+      if(!baseP.removed.includes(id)) baseP.removed.push(id);
+    });
+    nextPatches = baseP;
+    updatePatches = true;
+  }
+
+  // Commit staged state
+  ST = nextST;
+  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
+  if(updatePosM){ POS_M = nextPosM; savePosM(); }
+  if(updateRevlog){ REVLOG = nextRevlog; saveRevlog(); }
+  if(updateTiers){ PROFILE_TIERS = nextTiers; saveProfileTiers(); }
+  if(updateNotes){ NOTES = nextNotes; saveNotes(); }
+  if(updateTime){ STUDY_TIME = nextTime; saveStudyTime(); renderStudyTime(); }
+  if(updatePosErr){ POS_ERR = nextPosErr; savePosErr(); }
+  if(updateBlitz){ BLITZ_REC = nextBlitz; saveBlitz(); }
+  if(replacing){
+    S.retryQ = [];
+    S.retryPly = {};
+    S.retryLeft = {};
+    if(S.spotOnly && typeof S.spotOnly.clear === 'function') S.spotOnly.clear();
+    else S.spotOnly = new Set();
+    S.spotDrill = false;
+    S.spotQueue = [];
+    S.spotCur = null;
+    S.lastFinish = null;
+    S.runUndo = null;
+    if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
+    if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
+  }
+  if(updatePatches){
+    PATCHES = nextPatches;
+    if(replacing){
+      reconcilePatchesAgainstData(); savePatches();
+      const validIds = new Set(allGroups().map(g=>g.id));
+      S.activeGids = nextActiveGids.filter(id=>validIds.has(id));
+      if(!S.activeGids.length) S.activeGids = [allGroups()[0].id];
+      savePrefs();
+      rebuildRepertoire();
+    } else {
+      S.activeGids = nextActiveGids;
+      savePrefs();
+      reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
     }
-    incRem.forEach(id=>{
-      if(incAdded.some(a=>a && a.id===id)) return;
-      PATCHES.added = PATCHES.added.filter(x=>x.id!==id);
-      delete PATCHES.updated[id];
-      if(!PATCHES.removed.includes(id)) PATCHES.removed.push(id);
-    });
-    savePrefs();
-    reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
     await persistRepertoireToDisk();
   }
   DAILY_STAT.snap = null; saveDailyStat();
   S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
   migratePosKeysForLegalEp();
   seedPosM();
+  if(typeof refreshLiveScanResolution === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN){
+    refreshLiveScanResolution(GAME_SCAN);
+  }
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();
   renderActiveMixChips();
   save(); buildTabs(); buildStructSel(); buildSel(); startLine(true); flushDirtyStorageNow();

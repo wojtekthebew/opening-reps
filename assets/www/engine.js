@@ -8,6 +8,8 @@ function isSparEngineTurn(){
 
 function enterSandbox(sparMode, opts){
   if(!S.line) return; S.altBranch=null;
+  if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
+  if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
   if(S.mode==='blitz' && S.blitz.active) cancelBlitzRun();
   if(!S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
     const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);
@@ -16,6 +18,8 @@ function enterSandbox(sparMode, opts){
       if(S.plyHinted) S.plyHinted.add(peekPly);
       S.plyHintLevel = S.plyHintLevel || {};
       S.plyHintLevel[peekPly] = 2;
+    } else {
+      S.usedHint = true;
     }
   }
   if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = Date.now();
@@ -47,6 +51,7 @@ function enterSandbox(sparMode, opts){
   render();
 }
 function exitSandbox(silent){
+  if(typeof document !== 'undefined' && document.getElementById){ const pm = document.getElementById('promoModal'); if(pm) pm.remove(); }
   if(!S.sandbox) return;
   const wasSpar = S.sbSpar;
   stopSandboxEngine();
@@ -252,7 +257,11 @@ function uciToMove(pos, uci){
   const f = sqi(uci.slice(0,2)), t = sqi(uci.slice(2,4)), pr = uci[4] || '';
   const m = userMove(pos, f, t);
   if(!m) return null;
-  if(pr && m.promo) m.promo = pr.toUpperCase();
+  if(pr){
+    const pu = pr.toUpperCase();
+    if(!m.promo || !['Q','N','R','B'].includes(pu)) return null;
+    m.promo = pu;
+  }
   return m;
 }
 function pickSparMove(bestUci){
@@ -309,6 +318,7 @@ function onSfLine(line){
     return;
   }
   if(!line.startsWith('info ') || line.indexOf(' pv ') === -1) return;
+  if(/\b(lowerbound|upperbound)\b/.test(line)) return;
   const dm = line.match(/\bdepth (\d+)/);
   const cm = line.match(/\bscore (cp|mate) (-?\d+)/);
   const pm = line.match(/\bpv (.+)$/);
@@ -328,11 +338,16 @@ function onSfLine(line){
   const sign = pos.turn === 'w' ? 1 : -1;
   let scoreText = '0.0', pct = 50;
   if(cm[1] === 'mate'){
-    const m = (+cm[2]) * sign;
-    scoreText = (m > 0 ? '+M' : '-M') + Math.abs(m);
-    pct = m > 0 ? 96 : 4;
+    const m = ((+cm[2]) * sign) || 0;
+    if(m === 0){
+      scoreText = 'M0';
+      pct = 50;
+    } else {
+      scoreText = (m > 0 ? '+M' : '-M') + Math.abs(m);
+      pct = m > 0 ? 96 : 4;
+    }
   } else {
-    const cp = (+cm[2]) * sign;
+    const cp = ((+cm[2]) * sign) || 0;
     scoreText = (cp >= 0 ? '+' : '') + (cp / 100).toFixed(2);
     pct = Math.max(5, Math.min(95, 50 + (cp / 12)));
   }

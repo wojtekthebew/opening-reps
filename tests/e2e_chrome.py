@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Chrome E2E verification for Opening Reps at 360x800 and 390x844."""
+"""Headless Chrome E2E verification for Opening Reps across 6 phone, tablet & landscape viewports."""
 
 import functools
 import http.server
@@ -62,7 +62,7 @@ def rect(page, sel):
     )
 
 
-def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
+def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None):
     print(f"\n=== Chrome E2E Viewport {vp_w}x{vp_h} ===")
     errors = []
     bad_http = []
@@ -88,14 +88,57 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         if cond:
             print(f"  PASS: {name}" + (f" ({detail})" if detail else ""))
         else:
-            raise AssertionError(f"FAIL [{vp_w}x{vp_h}] {name}: {detail}")
+            msg = f"FAIL [{vp_w}x{vp_h}] {name}: {detail}"
+            if failures is not None:
+                print(f"  {msg}")
+                failures.append(msg)
+            else:
+                raise AssertionError(msg)
 
-    # 1. Board squares & zero overflow & header bounds
+    is_short_landscape = vp_w >= 600 and vp_h <= 500 and vp_w > vp_h
+    is_split = vp_w >= 720 or is_short_landscape
+    is_phone_portrait = vp_w <= 440 and vp_h > vp_w
+
+    # 1. Board squares, unmasked overflow-x, default hidden overlays, layout & header bounds
     sq_count = page.locator("#board .sq").count()
     check("Board renders 64 squares", sq_count == 64, f"count={sq_count}")
 
+    ovf_modes = page.evaluate(
+        """() => {
+            const pick = (el) => el ? getComputedStyle(el).overflowX : null;
+            return {
+                html: pick(document.documentElement),
+                body: pick(document.body),
+                app: pick(document.getElementById('app'))
+            };
+        }"""
+    )
+    check(
+        "Unmasked overflow-x on html, body, #app (not hidden/clip)",
+        all(v not in ("hidden", "clip", None) for v in ovf_modes.values()),
+        str(ovf_modes),
+    )
+
+    paused_defaults = page.evaluate(
+        """() => {
+            const ids = ['repModal', 'helpModal', 'statsPanel', 'treePanel', 'filterPanel'];
+            const out = {};
+            for (const id of ids) {
+                const el = document.getElementById(id);
+                out[id] = !!el && el.style.display === 'none' && getComputedStyle(el).display === 'none';
+            }
+            return out;
+        }"""
+    )
+    check(
+        "All 5 isDrillUiPaused() overlays default to display:none",
+        all(paused_defaults.values()),
+        str(paused_defaults),
+    )
+
     scroll_w = page.evaluate("() => document.documentElement.scrollWidth")
     inner_w = page.evaluate("() => window.innerWidth")
+    inner_h = page.evaluate("() => window.innerHeight")
     check("No horizontal overflow on fresh boot", scroll_w <= inner_w + 1, f"scrollWidth={scroll_w} innerWidth={inner_w}")
 
     help_r = rect(page, "#helpBtn")
@@ -111,7 +154,95 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     spar_main = page.locator("#sparBtn2").count()
     check("Single Spar button (#sparBtn absent, #sparBtn2 present)", spar_dup == 0 and spar_main == 1, f"sparBtn={spar_dup}, sparBtn2={spar_main}")
 
-    # 2. Panels below their toggle buttons + Hard filter unclipped
+    # 1b. Adaptive layout mode (sticky 2-col split vs single-col) & above-the-fold checks
+    layout_m = page.evaluate(
+        """() => {
+            const app = document.getElementById('app');
+            const cb = document.querySelector('.col-board');
+            const ci = document.querySelector('.col-info');
+            const bw = document.getElementById('boardWrap');
+            const db = document.getElementById('drillBtns');
+            const mv = document.getElementById('moves');
+            const r = (el) => {
+                if (!el) return null;
+                const b = el.getBoundingClientRect();
+                return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height };
+            };
+            const appCs = getComputedStyle(app);
+            const cbCs = getComputedStyle(cb);
+            const cols = appCs.gridTemplateColumns ? appCs.gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length : 0;
+            return {
+                appDisplay: appCs.display,
+                gridCols: cols,
+                cbPos: cbCs.position,
+                cb: r(cb),
+                ci: r(ci),
+                bw: r(bw),
+                db: r(db),
+                mv: r(mv),
+                innerH: window.innerHeight
+            };
+        }"""
+    )
+    if is_split:
+        check(
+            "Sticky 2-col split shell active (right rail beside board)",
+            layout_m["appDisplay"] == "grid"
+            and layout_m["gridCols"] == 2
+            and layout_m["cbPos"] == "sticky"
+            and layout_m["ci"]["left"] >= layout_m["cb"]["right"] - 1,
+            str(layout_m),
+        )
+    else:
+        check(
+            "Single-column shell active on portrait phone",
+            layout_m["appDisplay"] != "grid" and layout_m["ci"]["top"] >= layout_m["cb"]["bottom"] - 2,
+            str(layout_m),
+        )
+
+    if is_phone_portrait:
+        check(
+            "Above-the-fold: #boardWrap, #drillBtns & #moves fit within innerHeight",
+            layout_m["bw"]["bottom"] <= inner_h + 1
+            and layout_m["db"]["bottom"] <= inner_h + 1
+            and layout_m["mv"]["bottom"] <= inner_h + 1,
+            f"innerH={inner_h} bw.bot={layout_m['bw']['bottom']} db.bot={layout_m['db']['bottom']} mv.bot={layout_m['mv']['bottom']}",
+        )
+    elif (vp_w, vp_h) == (1024, 768) or is_short_landscape:
+        check(
+            "Above-the-fold: #boardWrap & #drillBtns fit within innerHeight",
+            layout_m["bw"]["bottom"] <= inner_h + 1 and layout_m["db"]["bottom"] <= inner_h + 1,
+            f"innerH={inner_h} bw.bot={layout_m['bw']['bottom']} db.bot={layout_m['db']['bottom']}",
+        )
+
+    # 1c. Boot touch-target floors (WCAG 2.5.8 >=24px everywhere; #drillBtns >=44px on portrait/tablet)
+    tap_check = page.evaluate(
+        """() => {
+            const under24 = [];
+            document.querySelectorAll('header button, #tabs button, .line-row button, .ctl-row button, #drillBtns button').forEach(el => {
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) return;
+                if (r.width < 23.5 || r.height < 23.5) {
+                    under24.push({ id: el.id || el.className || el.textContent.trim(), w: r.width, h: r.height });
+                }
+            });
+            const drillHeights = [...document.querySelectorAll('#drillBtns button')]
+                .filter(el => getComputedStyle(el).display !== 'none')
+                .map(el => ({ id: el.id || el.textContent.trim(), h: el.getBoundingClientRect().height }));
+            return { under24, drillHeights };
+        }"""
+    )
+    check("Boot interactive buttons meet WCAG 2.5.8 >=24x24px floor", len(tap_check["under24"]) == 0, str(tap_check["under24"]))
+    min_drill_h = 31.5 if is_short_landscape else 43.5
+    check(
+        f"#drillBtns height >= {int(round(min_drill_h))}px",
+        len(tap_check["drillHeights"]) >= 3 and all(x["h"] >= min_drill_h for x in tap_check["drillHeights"]),
+        str(tap_check["drillHeights"]),
+    )
+
+    # 2. Panels below their toggle buttons + Hard filter unclipped + UI-11 (no #q auto-focus)
     page.click("#filterTogBtn")
     page.wait_for_timeout(150)
     ft = rect(page, "#filterTogBtn")
@@ -119,6 +250,8 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     hard = rect(page, '#filt button[data-f="hard"]')
     check("#filterPanel opens below #filterTogBtn", fp and ft and fp["top"] >= ft["bottom"] - 2, f"panel.top={fp['top']} btn.bottom={ft['bottom']}")
     check("#filt Hard button unclipped inside panel", hard and fp and hard["right"] <= fp["right"] + 2 and hard["width"] >= 35, f"hard={hard} panel.right={fp['right']}")
+    active_after_filt = page.evaluate("() => document.activeElement ? document.activeElement.id : ''")
+    check("UI-11 #filterTogBtn does not auto-focus #q", active_after_filt != "q", f"activeElement={active_after_filt}")
     sw_filt = page.evaluate("() => document.documentElement.scrollWidth")
     check("No horizontal overflow with Filter open", sw_filt <= inner_w + 1, f"scrollWidth={sw_filt}")
     page.click("#filterTogBtn")
@@ -128,6 +261,54 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     tt = rect(page, "#treeTogBtn")
     tp = rect(page, "#treePanel")
     check("#treePanel opens below #treeTogBtn", tp and tt and tp["top"] >= tt["bottom"] - 2, f"panel.top={tp['top']} btn.bottom={tt['bottom']}")
+    tree_btns = page.evaluate(
+        """() => {
+            const p = document.getElementById('treePanel');
+            const crumbs = [...p.querySelectorAll('.tr-crumb')].filter(el => getComputedStyle(el).display !== 'none');
+            const sides = [...p.querySelectorAll('.tr-sides button')].filter(el => getComputedStyle(el).display !== 'none');
+            const allH = (els) => els.map(el => el.getBoundingClientRect().height);
+            return {
+                crumbCnt: crumbs.length,
+                crumbMinH: crumbs.length ? Math.min(...allH(crumbs)) : 0,
+                sideCnt: sides.length,
+                sideMinH: sides.length ? Math.min(...allH(sides)) : 0,
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p ? p.scrollWidth : 0,
+                pClientW: p ? p.clientWidth : 0
+            };
+        }"""
+    )
+    check(
+        "#treePanel .tr-crumb & .tr-sides button meet WCAG 2.5.8 >=24px height with 0 overflow",
+        tree_btns["crumbCnt"] >= 1
+        and tree_btns["crumbMinH"] >= 24
+        and tree_btns["sideCnt"] >= 3
+        and tree_btns["sideMinH"] >= 24
+        and tree_btns["docScrollW"] <= inner_w + 1
+        and tree_btns["pScrollW"] <= tree_btns["pClientW"] + 2,
+        str(tree_btns),
+    )
+
+    # UI-18: Switching directly from open #treePanel to #filterTogBtn never flashes unpaused
+    ui18 = page.evaluate(
+        """() => {
+            const orig = window.syncDrillPauseState;
+            let sawUnpaused = false;
+            window.syncDrillPauseState = function() {
+                if (typeof isDrillUiPaused === 'function' && !isDrillUiPaused()) sawUnpaused = true;
+                return orig ? orig.apply(this, arguments) : undefined;
+            };
+            document.getElementById('filterTogBtn').click();
+            window.syncDrillPauseState = orig;
+            const filtOpen = document.getElementById('filterPanel').style.display !== 'none';
+            const treeClosed = document.getElementById('treePanel').style.display === 'none';
+            // Switch back to #treePanel cleanly for subtree drill test
+            document.getElementById('treeTogBtn').click();
+            return { sawUnpaused, filtOpen, treeClosed };
+        }"""
+    )
+    page.wait_for_timeout(120)
+    check("UI-18 #filterTogBtn from open #treePanel never flashes unpaused", not ui18["sawUnpaused"] and ui18["filtOpen"] and ui18["treeClosed"], str(ui18))
     first_item = page.locator("#treePanel .tr-item").first
     if first_item.count() > 0:
         first_item.click()
@@ -295,6 +476,122 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         and m4_empty["structPSW"] <= m4_empty["structPCW"] + 2,
         str(m4_empty),
     )
+    # 2b. #statsPanel bento layout (>=720px), all 5 analytics visuals zero overflow, Settings sub-tab
+    st_visuals = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const pRect = p.getBoundingClientRect();
+            const checkEl = (sel) => {
+                const el = p.querySelector(sel);
+                if (!el) return { found: false };
+                const r = el.getBoundingClientRect();
+                return {
+                    found: true,
+                    fitsRight: r.right <= pRect.right + 2,
+                    fitsLeft: r.left >= pRect.left - 2,
+                    noSelfOvf: el.scrollWidth <= el.clientWidth + 2 || el.tagName.toLowerCase() === 'svg'
+                };
+            };
+            const visuals = {
+                reflexSvg: checkEl('#stReflexCard svg.st-rfx-svg'),
+                reflexWrap: checkEl('#stReflexCard .st-rfx-wrap'),
+                ladderBar: checkEl('#stLadderSec .st-lad-bar'),
+                forecastGrid: checkEl('#stForecastSec .st-fc-grid'),
+                rhythmGrid: checkEl('#stRhythmSec .st-rhy-grid'),
+                horizonBar: checkEl('.st-hz-bar')
+            };
+            const kpis = [...p.querySelectorAll('.st-grid > *')].slice(0, 3).map(el => el.getBoundingClientRect());
+            const m2Card = p.querySelector('#stM2Card');
+            const m2R = m2Card.getBoundingClientRect();
+            const m2Cs = getComputedStyle(m2Card);
+            const m2InnerW = m2R.width - parseFloat(m2Cs.paddingLeft || 0) - parseFloat(m2Cs.paddingRight || 0) - parseFloat(m2Cs.borderLeftWidth || 0) - parseFloat(m2Cs.borderRightWidth || 0);
+            const lad = p.querySelector('#stLadderSec').getBoundingClientRect();
+            const fc = p.querySelector('#stForecastSec').getBoundingClientRect();
+            const rhy = p.querySelector('#stRhythmSec').getBoundingClientRect();
+            const cq = p.querySelector('#stConqCard').getBoundingClientRect();
+            const rf = p.querySelector('#stReflexCard').getBoundingClientRect();
+            const listCols = [...p.querySelectorAll('.st-lists-grid > .st-list-col')].map(el => el.getBoundingClientRect());
+            return {
+                visuals,
+                kpi3Col: kpis.length === 3 && Math.abs(kpis[0].top - kpis[2].top) <= 4 && kpis[2].left > kpis[0].right - 2,
+                ladFull: lad.width >= (m2InnerW - 2),
+                ladW: lad.width,
+                m2InnerW,
+                fcRhySide: Math.abs(fc.top - rhy.top) <= 2 && rhy.left >= fc.right - 2,
+                fcTop: fc.top,
+                rhyTop: rhy.top,
+                m3Side: Math.abs(cq.top - rf.top) <= 6 && rf.left >= cq.right - 2,
+                lists2Col: listCols.length === 2 && Math.abs(listCols[0].top - listCols[1].top) <= 6 && listCols[1].left >= listCols[0].right - 2,
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p.scrollWidth,
+                pClientW: p.clientWidth
+            };
+        }"""
+    )
+    check(
+        "All 5 #statsPanel analytics visuals & .st-rfx-wrap fit with zero horizontal overflow",
+        all(v["found"] and v["fitsRight"] and v["fitsLeft"] and v["noSelfOvf"] for v in st_visuals["visuals"].values())
+        and st_visuals["docScrollW"] <= inner_w + 1
+        and st_visuals["pScrollW"] <= st_visuals["pClientW"] + 2,
+        str(st_visuals["visuals"]),
+    )
+    if vp_w >= 720:
+        check(
+            "#statsPanel bento 3-col KPI / 2-col M2, M3 & lists active on >=720px",
+            st_visuals["kpi3Col"]
+            and st_visuals["ladFull"]
+            and st_visuals["fcRhySide"]
+            and st_visuals["m3Side"]
+            and st_visuals["lists2Col"],
+            str({k: st_visuals[k] for k in ("kpi3Col", "ladFull", "fcRhySide", "m3Side", "lists2Col")}),
+        )
+
+    st_prog_sels = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const sels = [...p.querySelectorAll('.st-sel')].filter(el => getComputedStyle(el).display !== 'none');
+            return { cnt: sels.length, minH: sels.length ? Math.min(...sels.map(el => el.getBoundingClientRect().height)) : 0 };
+        }"""
+    )
+    min_sel_h = 33.5 if vp_w >= 720 else 29.5
+    check(
+        "#statsPanel Progress .st-sel controls meet target heights",
+        st_prog_sels["cnt"] >= 1 and st_prog_sels["minH"] >= min_sel_h,
+        str(st_prog_sels),
+    )
+
+    page.click('#statsPanel [data-stab="settings"]')
+    page.wait_for_timeout(120)
+    st_set = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const tabOn = !!(p.querySelector('[data-stab="settings"].on'));
+            const tabH = Math.min(...[...p.querySelectorAll('.st-tab')].map(el => el.getBoundingClientRect().height));
+            const ctrls = [...p.querySelectorAll('.set-row select, .set-row button')].filter(el => getComputedStyle(el).display !== 'none');
+            const ctrlMinH = ctrls.length ? Math.min(...ctrls.map(el => el.getBoundingClientRect().height)) : 0;
+            return {
+                tabOn,
+                tabH,
+                ctrlCnt: ctrls.length,
+                ctrlMinH,
+                docScrollW: document.documentElement.scrollWidth,
+                pScrollW: p.scrollWidth,
+                pClientW: p.clientWidth
+            };
+        }"""
+    )
+    check(
+        "#statsPanel Settings sub-tab renders with 0 overflow & target heights",
+        st_set["tabOn"]
+        and st_set["tabH"] >= 37.5
+        and st_set["ctrlCnt"] >= 10
+        and st_set["ctrlMinH"] >= 33.5
+        and st_set["docScrollW"] <= inner_w + 1
+        and st_set["pScrollW"] <= st_set["pClientW"] + 2,
+        str(st_set),
+    )
+    page.click('#statsPanel [data-stab="progress"]')
+    page.wait_for_timeout(80)
     page.click("#statsTogBtn")
 
     # 3. Hint disabled in Learn mode and after line ends in Drill
@@ -423,7 +720,32 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
             const barRect = bar ? bar.getBoundingClientRect() : null;
             const btnRect = keepBtn ? keepBtn.getBoundingClientRect() : null;
             const barNoOverflow = !!(bar && bar.scrollWidth <= bar.clientWidth + 2 && document.documentElement.scrollWidth <= window.innerWidth + 1);
-            const keepBtnOk = !!(barRect && btnRect && btnRect.width > 40 && btnRect.height > 14 && btnRect.right <= barRect.right + 1 && btnRect.left >= barRect.left - 1);
+            const keepBtnH = btnRect ? btnRect.height : 0;
+            const keepBtnOk = !!(barRect && btnRect && btnRect.width > 40 && btnRect.height >= 35.5 && btnRect.right <= barRect.right + 1 && btnRect.left >= barRect.left - 1);
+
+            // C) Finish Card action/override buttons unclipped & meet touch-target floors
+            S.lastFinish = {
+                mode: 'drill', line: l1, q: 'good', elapsedSec: 9, cleanCnt: Math.max(0, uPlies.length - 1), totalUser: uPlies.length,
+                before: { state: 'review', S: 5, ivl: 5, D: 5, leech: 0, s: 2, reps: 3, lapses: 2 },
+                res: { state: 'review', S: 5, ivl: 5, D: 5.5, leech: 1, s: 2, reps: 4, lapses: 4, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+                highlights: [], newAuto: 0, overridden: null,
+                lastWrong: { ply: uPlies[0] || 0, badSan: 'h3', pk: l1.keys[uPlies[0] || 0] }
+            };
+            render();
+            const fcBox2 = document.querySelector('#idea .fc-box');
+            const fcBox2R = fcBox2 ? fcBox2.getBoundingClientRect() : null;
+            const fcBtns = {};
+            ['fcEasyBtn', 'fcShakyBtn', 'fcCheckWrongBtn', 'fcFixWeakBtn'].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el || !fcBox2R) { fcBtns[id] = { found: false }; return; }
+                const r = el.getBoundingClientRect();
+                fcBtns[id] = {
+                    found: true,
+                    h: r.height,
+                    fits: r.width > 30 && r.left >= fcBox2R.left - 1 && r.right <= fcBox2R.right + 1
+                };
+            });
+            const fcBtnsNoOvf = document.documentElement.scrollWidth <= window.innerWidth + 1;
 
             // Restore clean state so subsequent E2E checks remain unaffected
             ST = savedSt; POS_M = savedPm; POS_ERR = savedPe; REVLOG = savedRl; DAILY_STAT = savedDaily;
@@ -433,7 +755,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
             save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
             buildTabs(); buildSel(); render();
 
-            return { cueCnt, cueTxt, cueFitsBox, fcNoOverflow, fcNoDupAuto, rcptTxt, barNoOverflow, keepBtnOk };
+            return { cueCnt, cueTxt, cueFitsBox, fcNoOverflow, fcNoDupAuto, rcptTxt, barNoOverflow, keepBtnOk, keepBtnH, fcBtns, fcBtnsNoOvf };
         }"""
     )
     check(
@@ -445,6 +767,17 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         "M1 #dailyBar .db-done renders calm closing receipt with unclipped #dbKeepBtn and 0 overflow",
         "3 done" in m1_res["rcptTxt"] and "1 Firm, 1 Deep" in m1_res["rcptTxt"] and "+1 auto" in m1_res["rcptTxt"] and "12s avg" in m1_res["rcptTxt"] and m1_res["barNoOverflow"] and m1_res["keepBtnOk"],
         str(m1_res),
+    )
+    fcb = m1_res["fcBtns"]
+    check(
+        "Finish Card buttons (#fcEasyBtn, #fcShakyBtn, #fcCheckWrongBtn, #fcFixWeakBtn) unclipped & meet target floors",
+        m1_res["fcBtnsNoOvf"]
+        and all(fcb[k]["found"] and fcb[k]["fits"] for k in ("fcEasyBtn", "fcShakyBtn", "fcCheckWrongBtn", "fcFixWeakBtn"))
+        and fcb["fcEasyBtn"]["h"] >= 33.5
+        and fcb["fcShakyBtn"]["h"] >= 33.5
+        and fcb["fcCheckWrongBtn"]["h"] >= 31.5
+        and fcb["fcFixWeakBtn"]["h"] >= 31.5,
+        str(fcb),
     )
 
     # 3d. Milestone 2: Seeded #statsPanel Stability Ladder, 7-Day Forecast & 30-Day Rhythm
@@ -911,13 +1244,30 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         snap_v_after = page.evaluate("() => DAILY_STAT.snap ? DAILY_STAT.snap.v : null")
         check("Backup + snap v6 persist across reload", st_after == st_before and snap_v_after == 6, f"st_after={st_after}, snap.v={snap_v_after}")
 
-    # 5. Spot Drill toggle & exit
-    page.evaluate("() => { toggleSpotDrill(true); }")
-    page.wait_for_timeout(150)
-    spot_on = page.evaluate("() => S.spotDrill")
-    page.evaluate("() => { toggleSpotDrill(false); }")
-    spot_off = page.evaluate("() => !S.spotDrill")
-    check("Spot Drill toggles on/off cleanly", spot_on or spot_off, f"on={spot_on}, off={spot_off}")
+    # 5. Spot Drill toggle & exit (seed active POS_ERR if empty so both ON and OFF are genuinely exercised)
+    spot_res = page.evaluate(
+        """() => {
+            const savedPe = JSON.parse(JSON.stringify(POS_ERR));
+            const savedTab = S.tab, savedFilt = S.filt, savedStruct = S.struct, savedSub = S.subtreeFilter;
+            const res = buildSpotQueue();
+            if (!res.items.length) {
+                const line = ALL.find(l => isQueueLine(l) && l.keys && l.keys.length && getUserTurnPlies(l).length);
+                const pk = line.keys[getUserTurnPlies(line)[0]];
+                POS_ERR[pk] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 2, last: Date.now(), first: Date.now() - 1000 } } };
+            }
+            toggleSpotDrill(true);
+            const on = !!S.spotDrill;
+            const total = S.spotTotal || 0;
+            const hasCur = !!S.spotCur;
+            toggleSpotDrill(false);
+            const off = !S.spotDrill;
+            POS_ERR = savedPe;
+            savePosErr();
+            S.tab = savedTab; S.filt = savedFilt; S.struct = savedStruct; S.subtreeFilter = savedSub;
+            return { on, off, total, hasCur };
+        }"""
+    )
+    check("Spot Drill toggles on/off cleanly", spot_res["on"] and spot_res["off"] and spot_res["total"] >= 1 and spot_res["hasCur"], str(spot_res))
 
     # 6. PGN full tree export (21 chapters with () variations)
     pgn_res = page.evaluate(
@@ -940,14 +1290,62 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     )
     check("PGN full tree export has all chapters with ()", pgn_res["events"] == pgn_res["expected"] and pgn_res["hasParens"], str(pgn_res))
 
-    # 7. Profile switch nara -> yatta -> nara
-    page.evaluate("() => { switchProfile('yatta'); }")
-    page.wait_for_timeout(200)
-    pid_y = page.evaluate("() => PROFILE_ID")
-    page.evaluate("() => { switchProfile('nara'); }")
-    page.wait_for_timeout(200)
-    pid_n = page.evaluate("() => PROFILE_ID")
-    check("Profile switch nara -> yatta -> nara", pid_y == "yatta" and pid_n == "nara", f"y={pid_y}, n={pid_n}")
+    # 7. Profile switch nara -> yatta -> nara + UI-10 (closes overlays) + SRS-01 (aborts on dirty store)
+    sw_res = page.evaluate(
+        """() => {
+            // Open #filterPanel, .drawer.open (games), and #helpModal before switching
+            const fp = document.getElementById('filterPanel');
+            if (fp && fp.style.display === 'none') document.getElementById('filterTogBtn').click();
+            const gmBtn = document.querySelector('button[data-dr="games"]');
+            if (gmBtn && !document.getElementById('dr-games').classList.contains('open')) gmBtn.click();
+            const hm = document.getElementById('helpModal');
+            if (hm) hm.style.display = 'flex';
+            const pausedBefore = isDrillUiPaused();
+
+            const okY = switchProfile('yatta');
+            const pidY = PROFILE_ID;
+            const overlaysClosed = fp.style.display === 'none'
+                && document.querySelectorAll('.drawer.open').length === 0
+                && hm.style.display === 'none'
+                && !isDrillUiPaused();
+
+            // Simulate transient QuotaExceededError during switchProfile('nara') -> must abort cleanly
+            const origSetItem = Storage.prototype.setItem;
+            let abortRet = null, pidAfterAbort = '', dirtyAfterAbort = false;
+            try {
+                Storage.prototype.setItem = function() {
+                    const err = new DOMException('Quota exceeded', 'QuotaExceededError');
+                    throw err;
+                };
+                save();
+                abortRet = switchProfile('nara');
+                pidAfterAbort = PROFILE_ID;
+                dirtyAfterAbort = typeof hasDirtyProfileStores === 'function' ? hasDirtyProfileStores() : false;
+            } finally {
+                Storage.prototype.setItem = origSetItem;
+            }
+            flushDirtyStorageNow();
+            const dirtyCleared = typeof hasDirtyProfileStores === 'function' ? !hasDirtyProfileStores() : true;
+            const okN = switchProfile('nara');
+            const pidN = PROFILE_ID;
+            return { pausedBefore, okY, pidY, overlaysClosed, abortRet, pidAfterAbort, dirtyAfterAbort, dirtyCleared, okN, pidN };
+        }"""
+    )
+    page.wait_for_timeout(150)
+    check(
+        "Profile switch nara -> yatta -> nara (UI-10 closes overlays, SRS-01 aborts when DIRTY_STORE flush fails)",
+        sw_res["pausedBefore"]
+        and sw_res["okY"] is True
+        and sw_res["pidY"] == "yatta"
+        and sw_res["overlaysClosed"]
+        and sw_res["abortRet"] is False
+        and sw_res["pidAfterAbort"] == "yatta"
+        and sw_res["dirtyAfterAbort"]
+        and sw_res["dirtyCleared"]
+        and sw_res["okN"] is True
+        and sw_res["pidN"] == "nara",
+        str(sw_res),
+    )
 
     # 8. Blitz start and exit cleanly
     page.evaluate("() => { startBlitzRun(); }")
@@ -958,7 +1356,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     b_off = page.evaluate("() => !S.blitz.active")
     check("Blitz starts & exits cleanly", b_on and b_off, f"on={b_on}, off={b_off}")
 
-    # 8b. Focus ★ toggle in Core & Sidelines modal (#repModal) + ★ badge on Mix chips
+    # 8b. Focus ★ toggle in Core & Sidelines modal (#repModal) + expanded .rm-grp 2-col span & target floors
     page.click("#filterTogBtn")
     page.wait_for_timeout(150)
     mix_stars_init = page.evaluate(
@@ -974,19 +1372,98 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
     page.wait_for_timeout(150)
     sw_rep = page.evaluate("() => document.documentElement.scrollWidth")
     check("#repModal opens with zero horizontal overflow", rect(page, "#repModal")["display"] != "none" and sw_rep <= inner_w + 1, f"scrollWidth={sw_rep}")
-    page.click('#repBody .rm-star[data-rfocus="si"]')
-    page.wait_for_timeout(120)
-    focus_toggled = page.evaluate(
-        """() => ({
-            siInFocus: S.focusGids.includes('si'),
-            rmStarOn: !!(document.querySelector('#repBody .rm-star[data-rfocus="si"]') && document.querySelector('#repBody .rm-star[data-rfocus="si"]').classList.contains('on')),
-            rmStarTxt: (document.querySelector('#repBody .rm-star[data-rfocus="si"]') || {}).textContent,
-            chipStarAdded: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="si"] .chip-star')
-        })"""
+    focus_click_err = ""
+    try:
+        page.click('#repBody .rm-star[data-rfocus="si"]', timeout=3000)
+        page.wait_for_timeout(120)
+        focus_toggled = page.evaluate(
+            """() => ({
+                siInFocus: S.focusGids.includes('si'),
+                rmStarOn: !!(document.querySelector('#repBody .rm-star[data-rfocus="si"]') && document.querySelector('#repBody .rm-star[data-rfocus="si"]').classList.contains('on')),
+                rmStarTxt: (document.querySelector('#repBody .rm-star[data-rfocus="si"]') || {}).textContent,
+                chipStarAdded: !!document.querySelector('#activeMixBox .act-chip[data-act-gid="si"] .chip-star')
+            })"""
+        )
+        check("★ Focus toggle in #repModal updates S.focusGids & Mix chip ★ badge", focus_toggled["siInFocus"] and focus_toggled["rmStarOn"] and focus_toggled["rmStarTxt"] == "★" and focus_toggled["chipStarAdded"], str(focus_toggled))
+    except Exception as exc:
+        focus_click_err = str(exc).splitlines()[0]
+        check("★ Focus toggle in #repModal clickable (not intercepted by collapsed .rm-grp)", False, focus_click_err)
+    # Expand Scotch group and verify .is-exp full-width 2-col span (>=720px), uncollapsed heights, #repDoneBtn, and floor heights
+    exp_click_err = ""
+    try:
+        page.click('#repBody [data-rexp="sc"]', timeout=3000)
+        page.wait_for_timeout(150)
+    except Exception as exc:
+        exp_click_err = str(exc).splitlines()[0]
+        page.evaluate("() => { const b = document.querySelector('#repBody [data-rexp=\"sc\"]'); if (b) b.click(); }")
+        page.wait_for_timeout(150)
+    rep_exp = page.evaluate(
+        """() => {
+            const body = document.getElementById('repBody');
+            const bodyR = body.getBoundingClientRect();
+            const bodyCs = getComputedStyle(body);
+            const padX = parseFloat(bodyCs.paddingLeft || 0) + parseFloat(bodyCs.paddingRight || 0);
+            const expGrp = body.querySelector('.rm-grp.is-exp');
+            const expR = expGrp ? expGrp.getBoundingClientRect() : null;
+            const collapsed = [...body.querySelectorAll('.rm-grp:not(.is-exp)')].map(el => el.getBoundingClientRect());
+            const collapsedMinH = collapsed.length ? Math.min(...collapsed.map(r => r.height)) : 0;
+            let twoColCollapsed = false;
+            for (let i = 0; i + 1 < collapsed.length; i++) {
+                if (Math.abs(collapsed[i].top - collapsed[i + 1].top) <= 4 && collapsed[i + 1].left >= collapsed[i].right - 2) {
+                    twoColCollapsed = true;
+                    break;
+                }
+            }
+            const doneBtn = document.getElementById('repDoneBtn');
+            const doneR = doneBtn ? doneBtn.getBoundingClientRect() : null;
+            const minH = (sel) => {
+                const els = [...body.querySelectorAll(sel)].filter(el => getComputedStyle(el).display !== 'none');
+                return els.length ? Math.min(...els.map(el => el.getBoundingClientRect().height)) : 0;
+            };
+            const modalCard = document.querySelector('#repModal .rep-card');
+            return {
+                hasIsExp: !!expGrp,
+                expSpansFull: !!(expR && expR.width >= (bodyR.width - padX - 4)),
+                expH: expR ? expR.height : 0,
+                collapsedMinH,
+                twoColCollapsed,
+                doneVisible: !!(doneBtn && doneR && doneR.height >= 43.5 && doneR.width >= 100),
+                doneH: doneR ? doneR.height : 0,
+                starMinH: minH('.rm-star'),
+                segMinH: minH('.rm-seg button'),
+                ltierMinH: minH('.rm-ltier'),
+                docScrollW: document.documentElement.scrollWidth,
+                cardScrollOvf: modalCard ? (modalCard.scrollWidth > modalCard.clientWidth + 2) : false
+            };
+        }"""
     )
-    check("★ Focus toggle in #repModal updates S.focusGids & Mix chip ★ badge", focus_toggled["siInFocus"] and focus_toggled["rmStarOn"] and focus_toggled["rmStarTxt"] == "★" and focus_toggled["chipStarAdded"], str(focus_toggled))
-    # Restore si focus off and close modal + filter panel
-    page.click('#repBody .rm-star[data-rfocus="si"]')
+    min_star_h = 39.5 if vp_w >= 720 else 37.5
+    check(
+        "#repModal expanded .rm-grp (.is-exp), uncollapsed heights, #repDoneBtn & target floors OK with 0 overflow",
+        not exp_click_err
+        and rep_exp["hasIsExp"]
+        and rep_exp["expH"] >= 150
+        and rep_exp["collapsedMinH"] >= 40
+        and (not (vp_w >= 720) or (rep_exp["expSpansFull"] and rep_exp["twoColCollapsed"]))
+        and rep_exp["doneVisible"]
+        and rep_exp["starMinH"] >= min_star_h
+        and rep_exp["segMinH"] >= 33.5
+        and rep_exp["ltierMinH"] >= 29.5
+        and rep_exp["docScrollW"] <= inner_w + 1
+        and not rep_exp["cardScrollOvf"],
+        f"expClickErr={exp_click_err!r} {rep_exp}",
+    )
+    # Collapse Scotch, restore si focus off, and close modal + filter panel
+    page.evaluate(
+        """() => {
+            const expB = document.querySelector('#repBody [data-rexp="sc"]');
+            if (expB && document.querySelector('#repBody .rm-grp.is-exp')) expB.click();
+            if (S.focusGids.includes('si')) {
+                const siB = document.querySelector('#repBody .rm-star[data-rfocus="si"]');
+                if (siB) siB.click();
+            }
+        }"""
+    )
     page.wait_for_timeout(100)
     page.click("#repCloseBtn")
     page.wait_for_timeout(150)
@@ -1007,11 +1484,15 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
                 // 2. Unseen Book Hit (unstudied sc_d6_4d6, urgent dev<=14)
                 { id: 'e2e_un', ts: now - 2000, side: 'w', speed: 'blitz', rated: true, oppElo: 1240, score: 0, initSec: 300, incSec: 0,
                   sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','d6','Nc3','Nf6','Be2','Be7'], clk: null },
-                // 3. True Opponent Sideline (4...h5, lost twice)
+                // 3. True Opponent Sidelines (4...h5 and 4...f6, each lost twice -> >=2 cards in .gm-cards)
                 { id: 'e2e_g1', ts: now - 3000, side: 'w', speed: 'blitz', rated: true, oppElo: 1220, score: 0, initSec: 300, incSec: 0,
                   sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null },
                 { id: 'e2e_g2', ts: now - 4000, side: 'w', speed: 'blitz', rated: false, oppElo: 1210, score: 0, initSec: 300, incSec: 0,
                   sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','d6'], clk: null },
+                { id: 'e2e_g3', ts: now - 4200, side: 'w', speed: 'blitz', rated: true, oppElo: 1215, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','f6','Nc3','d6'], clk: null },
+                { id: 'e2e_g4', ts: now - 4400, side: 'w', speed: 'blitz', rated: true, oppElo: 1205, score: 0, initSec: 300, incSec: 0,
+                  sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','f6','Nc3','Bb4'], clk: null },
                 // 4. Move-Order Transposition (8...d6 9.O-O-O O-O -> returns to sc_potter_qf6_oo at 10.f3)
                 { id: 'e2e_tr', ts: now - 5000, side: 'w', speed: 'rapid', rated: true, oppElo: 1280, score: 1, initSec: 600, incSec: 0,
                   sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','Nc3','Qf6','Qe2','Nge7','Be3','d6','O-O-O','O-O','f3','Be6'], clk: null },
@@ -1034,7 +1515,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
             mergeGamesIntoCache(synGames, 'nara_e2e');
             recomputeGameScan();
             syncGamesDrawerUI();
-            renderGameScan('10 cached');
+            renderGameScan('12 cached');
         }"""
     )
     page.wait_for_timeout(150)
@@ -1089,6 +1570,71 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         f"docScrollW={gm_state['docScrollW']} innerW={inner_w} outScrollW={gm_state['outScrollW']} outClientW={gm_state['outClientW']}",
     )
 
+    gm_layout = page.evaluate(
+        """() => {
+            const out = document.getElementById('gmOut');
+            const row = document.querySelector('#dr-games .gm-top-row');
+            const inp = document.getElementById('gmUser');
+            const fetchBtn = document.getElementById('gmFetchBtn');
+            const loadBtn = document.getElementById('gmLoadBtn');
+            const clrBtn = document.getElementById('gmClearBtn');
+            const r = (el) => el ? el.getBoundingClientRect() : null;
+            const rowR = r(row), inpR = r(inp), fetchR = r(fetchBtn), loadR = r(loadBtn), clrR = r(clrBtn);
+            const headsDirect = [...out.querySelectorAll('.gm-sec-hd')].every(h => h.parentElement === out);
+            const skipBtn = out.querySelector('[data-gskip]');
+            const skipCs = skipBtn ? getComputedStyle(skipBtn) : null;
+            const skipR = r(skipBtn);
+            const skipRow = skipBtn ? skipBtn.closest('.drow') : null;
+            const sibAdd = skipRow ? [...skipRow.querySelectorAll('button')].find(b => b !== skipBtn) : null;
+            const sibAddR = r(sibAdd);
+            const chk = document.getElementById('gmPauseHesChk');
+            const chkR = r(chk);
+            const chkLbl = chk ? chk.closest('label') : null;
+            const chkLblR = r(chkLbl);
+            const cardGrids = [...out.querySelectorAll('.gm-cards')];
+            const gmCards2ColGrid = cardGrids.length > 0 && cardGrids.every(g => {
+                const cs = getComputedStyle(g);
+                const cols = cs.gridTemplateColumns ? cs.gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length : 0;
+                return cs.display === 'grid' && cols === 2;
+            });
+            const twoCardGrid = cardGrids.find(g => g.querySelectorAll('.pv-item').length >= 2);
+            const twoCards = twoCardGrid ? [...twoCardGrid.querySelectorAll('.pv-item')].slice(0, 2).map(el => el.getBoundingClientRect()) : [];
+            return {
+                headsDirect,
+                inpFullRow: !!(rowR && inpR && inpR.width >= rowR.width - 6),
+                clearSameRowAsFetch: !!(fetchR && loadR && clrR && Math.abs(clrR.top - fetchR.top) <= 4 && Math.abs(clrR.top - loadR.top) <= 4 && clrR.right <= rowR.right + 2),
+                allOneRow: !!(inpR && fetchR && loadR && clrR && Math.abs(clrR.top - inpR.top) <= 4 && Math.abs(fetchR.top - inpR.top) <= 4 && Math.abs(loadR.top - inpR.top) <= 4 && clrR.right <= rowR.right + 2),
+                skipDashed: !!(skipCs && skipCs.borderTopStyle === 'dashed'),
+                skipSeparated: !!(skipR && (!sibAddR || Math.abs(skipR.top - sibAddR.top) > 6 || skipR.left >= sibAddR.right + 10)),
+                chkW: chkR ? chkR.width : 0,
+                chkH: chkR ? chkR.height : 0,
+                chkLblH: chkLblR ? chkLblR.height : 0,
+                gmCardsCnt: cardGrids.length,
+                gmCards2ColGrid,
+                hasTwoCardGrid: !!twoCardGrid,
+                cards2Col: twoCards.length === 2 && Math.abs(twoCards[0].top - twoCards[1].top) <= 6 && twoCards[1].left >= twoCards[0].right - 2
+            };
+        }"""
+    )
+    if vp_w <= 440:
+        top_row_ok = gm_layout["inpFullRow"] and gm_layout["clearSameRowAsFetch"]
+    elif vp_w >= 640:
+        top_row_ok = gm_layout["allOneRow"]
+    else:
+        top_row_ok = True
+    check(
+        "From Games layout (.gm-top-row, [data-gskip] dashed separation, #gmPauseHesChk, .gm-cards 2-col, direct .gm-sec-hd)",
+        gm_layout["headsDirect"]
+        and top_row_ok
+        and gm_layout["skipDashed"]
+        and gm_layout["skipSeparated"]
+        and gm_layout["chkW"] >= 19.5
+        and gm_layout["chkH"] >= 19.5
+        and gm_layout["chkLblH"] >= 29.5
+        and (not (vp_w >= 720) or (gm_layout["gmCards2ColGrid"] and gm_layout["hasTwoCardGrid"] and gm_layout["cards2Col"])),
+        str(gm_layout),
+    )
+
     # Filter chips live re-filtering (Rated toggle + Rapid toggle)
     page.click("#gmRatedBtn")
     page.wait_for_timeout(120)
@@ -1100,7 +1646,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
             games: GAME_SCAN ? GAME_SCAN.games : -1
         })"""
     )
-    check("Rated filter chip filters casual game live", rated_res["ratedOn"] and rated_res["ariaPressed"] == "true" and rated_res["filteredOut"] == 1 and rated_res["games"] == 9, str(rated_res))
+    check("Rated filter chip filters casual game live", rated_res["ratedOn"] and rated_res["ariaPressed"] == "true" and rated_res["filteredOut"] == 1 and rated_res["games"] == 11, str(rated_res))
 
     page.click('#gmFilterRow [data-gms="rapid"]')
     page.wait_for_timeout(120)
@@ -1208,11 +1754,336 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw):
         str(w2_res),
     )
 
+    # 8e. Phase 1 UI/WebView & hardening checks
+    # (i) Simultaneous overlays: #filterPanel + #statsPanel + #blitzHud + #sbBar open at once -> zero vertical overlap
+    sim_ov = page.evaluate(
+        """() => {
+            const ids = ['filterPanel', 'statsPanel', 'blitzHud', 'sbBar'];
+            const saved = {};
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                saved[id] = el ? el.style.display : '';
+                if (el) el.style.display = (id === 'sbBar') ? 'flex' : 'block';
+            });
+            const rects = ids.map(id => {
+                const el = document.getElementById(id);
+                const r = el.getBoundingClientRect();
+                return { id, top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+            });
+            const overlaps = [];
+            for (let i = 0; i < rects.length; i++) {
+                for (let j = i + 1; j < rects.length; j++) {
+                    const a = rects[i], b = rects[j];
+                    const yOvl = a.top < b.bottom - 1 && b.top < a.bottom - 1;
+                    const xOvl = a.left < b.right - 1 && b.left < a.right - 1;
+                    if (yOvl && xOvl) overlaps.push([a.id, b.id]);
+                }
+            }
+            const cb = document.querySelector('.col-board');
+            const cbR = cb ? cb.getBoundingClientRect() : null;
+            const stageOvl = [];
+            if (cbR) {
+                for (const r of rects) {
+                    if (r.bottom > cbR.top + 1 && r.top < cbR.bottom - 1 && r.right > cbR.left + 1 && r.left < cbR.right - 1) {
+                        stageOvl.push(r.id);
+                    }
+                }
+            }
+            const sw = document.documentElement.scrollWidth;
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = saved[id];
+            });
+            return { rects, overlaps, stageOvl, sw, iw: window.innerWidth };
+        }"""
+    )
+    check(
+        "Simultaneous overlays (#filterPanel+#statsPanel+#blitzHud+#sbBar) have zero overlap & 0 overflow",
+        len(sim_ov["overlaps"]) == 0
+        and len(sim_ov["stageOvl"]) == 0
+        and all(r["height"] > 0 for r in sim_ov["rects"])
+        and sim_ov["sw"] <= sim_ov["iw"] + 1,
+        str(sim_ov),
+    )
+
+    # (ii) #helpModal role="dialog", scrollable on short landscape, #helpCloseBtn reachable + UI-08 keydown guard
+    page.click("#helpBtn")
+    page.wait_for_timeout(120)
+    help_and_ui08 = page.evaluate(
+        """() => {
+            const modal = document.getElementById('helpModal');
+            const card = modal ? modal.querySelector('.modal-card') : null;
+            const closeBtn = document.getElementById('helpCloseBtn');
+            const bgCs = modal ? getComputedStyle(modal) : null;
+            const cardCs = card ? getComputedStyle(card) : null;
+            const closeR = closeBtn ? closeBtn.getBoundingClientRect() : null;
+            let scrolledOk = true;
+            if (card && card.scrollHeight > card.clientHeight + 2) {
+                card.scrollTop = card.scrollHeight;
+                scrolledOk = card.scrollTop > 0;
+                card.scrollTop = 0;
+            }
+            // UI-08: Enter & Space while #helpModal is open must NOT advance behind modal
+            const savedDone = S.done, savedGraded = S.graded, savedSb = S.sandbox, savedMode = S.mode;
+            S.done = true; S.graded = true; S.sandbox = false; S.mode = 'drill';
+            const tok0 = S.token;
+            if (closeBtn) closeBtn.focus();
+            if (closeBtn) {
+                closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+            }
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+            const advBehindModal = S.token !== tok0;
+            S.done = savedDone; S.graded = savedGraded; S.sandbox = savedSb; S.mode = savedMode;
+            return {
+                role: modal ? modal.getAttribute('role') : null,
+                bgOvfY: bgCs ? bgCs.overflowY : null,
+                cardOvfY: cardCs ? cardCs.overflowY : null,
+                cardSH: card ? card.scrollHeight : 0,
+                cardCH: card ? card.clientHeight : 0,
+                scrolledOk,
+                closeTop: closeR ? closeR.top : -1,
+                closeBottom: closeR ? closeR.bottom : -1,
+                innerH: window.innerHeight,
+                advBehindModal
+            };
+        }"""
+    )
+    page.click("#helpCloseBtn")
+    page.wait_for_timeout(100)
+    check(
+        "#helpModal has role=dialog, is scrollable & #helpCloseBtn reachable on short landscape",
+        help_and_ui08["role"] == "dialog"
+        and help_and_ui08["bgOvfY"] == "auto"
+        and help_and_ui08["cardOvfY"] == "auto"
+        and help_and_ui08["scrolledOk"]
+        and help_and_ui08["closeTop"] >= 0
+        and help_and_ui08["closeBottom"] <= help_and_ui08["innerH"] + 1
+        and (not is_short_landscape or help_and_ui08["cardSH"] > help_and_ui08["cardCH"]),
+        str(help_and_ui08),
+    )
+    check(
+        "UI-08 keydown Enter/Space while #helpModal is open does not advance behind modal",
+        help_and_ui08["advBehindModal"] is False,
+        str(help_and_ui08),
+    )
+
+    # (iii) #status.err wraps cleanly without pushing #helpBtn off-screen
+    err_wrap = page.evaluate(
+        """() => {
+            const st = document.getElementById('status');
+            const savedCls = st.className, savedHtml = st.innerHTML;
+            st.className = 'err';
+            st.innerHTML = 'Repertoire compile error: Scotch_SuperLongUnbreakableLineIdentifier_0123456789ABCDEF<br>Second line conflict detail';
+            const cs = getComputedStyle(st);
+            const hb = document.getElementById('helpBtn').getBoundingClientRect();
+            const stR = st.getBoundingClientRect();
+            const res = {
+                visible: cs.display !== 'none',
+                whiteSpace: cs.whiteSpace,
+                stRight: stR.right,
+                helpRight: hb.right,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+            st.className = savedCls;
+            st.innerHTML = savedHtml;
+            return res;
+        }"""
+    )
+    check(
+        "#status.err wraps cleanly with #helpBtn inside viewport & 0 overflow",
+        err_wrap["visible"]
+        and err_wrap["whiteSpace"] == "normal"
+        and err_wrap["sw"] <= err_wrap["iw"] + 1
+        and err_wrap["helpRight"] <= err_wrap["iw"] + 1,
+        str(err_wrap),
+    )
+
+    # (iv) 18-character profile name in .prof-pill keeps #helpBtn inside viewport with ellipsis + visible caret
+    prof_ell = page.evaluate(
+        """() => {
+            const p = currentProfile();
+            const savedName = p.name;
+            p.name = 'AlexandriaBartholo';
+            const nameLen = p.name.length;
+            updateProfileBtn();
+            const btn = document.getElementById('profileBtn');
+            const nm = btn.querySelector('.prof-name');
+            const caret = btn.querySelector('.prof-caret');
+            const nmCs = nm ? getComputedStyle(nm) : null;
+            const btnR = btn.getBoundingClientRect();
+            const caretR = caret ? caret.getBoundingClientRect() : null;
+            const hbR = document.getElementById('helpBtn').getBoundingClientRect();
+            const res = {
+                nameLen,
+                hasEllipsis: !!(nmCs && nmCs.textOverflow === 'ellipsis' && nmCs.overflow === 'hidden'),
+                caretVisible: !!(caretR && caretR.width > 0 && caretR.right <= btnR.right + 1),
+                helpRight: hbR.right,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+            p.name = savedName;
+            updateProfileBtn();
+            return res;
+        }"""
+    )
+    check(
+        "18-char profile name in .prof-pill keeps #helpBtn inside viewport with ellipsis & visible caret",
+        prof_ell["nameLen"] == 18
+        and prof_ell["hasEllipsis"]
+        and prof_ell["caretVisible"]
+        and prof_ell["helpRight"] <= prof_ell["iw"] + 1
+        and prof_ell["sw"] <= prof_ell["iw"] + 1,
+        str(prof_ell),
+    )
+
+    # (v) Worst-case .ctl-row stress (Tree •, Filter •, #diskBadge, Sandbox: ON)
+    ctl_stress = page.evaluate(
+        """() => {
+            const tb = document.getElementById('treeTogBtn');
+            const fb = document.getElementById('filterTogBtn');
+            const sb = document.getElementById('sandboxBtn');
+            const db = document.getElementById('diskBadge');
+            const saved = {
+                tbT: tb.textContent, tbC: tb.className,
+                fbT: fb.textContent, fbC: fb.className,
+                sbT: sb ? sb.textContent : '', sbC: sb ? sb.className : '',
+                dbD: db.style.display, dbC: db.className, dbT: db.textContent
+            };
+            tb.textContent = 'Tree •'; tb.classList.add('on');
+            fb.textContent = 'Filter •'; fb.classList.add('on');
+            if (sb) { sb.textContent = 'Sandbox: ON'; sb.classList.add('on'); }
+            db.style.display = 'inline-flex'; db.classList.add('on'); db.textContent = '💾 Disk Sync';
+            const dbR = db.getBoundingClientRect();
+            const hbR = document.getElementById('helpBtn').getBoundingClientRect();
+            const res = {
+                dbVisible: getComputedStyle(db).display !== 'none' && dbR.width > 20,
+                dbRight: dbR.right,
+                helpRight: hbR.right,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+            tb.textContent = saved.tbT; tb.className = saved.tbC;
+            fb.textContent = saved.fbT; fb.className = saved.fbC;
+            if (sb) { sb.textContent = saved.sbT; sb.className = saved.sbC; }
+            db.style.display = saved.dbD; db.className = saved.dbC; db.textContent = saved.dbT;
+            return res;
+        }"""
+    )
+    check(
+        ".ctl-row worst-case (Tree •, Filter •, #diskBadge, Sandbox: ON) has 0 page overflow & unclipped #helpBtn",
+        ctl_stress["dbVisible"]
+        and ctl_stress["sw"] <= ctl_stress["iw"] + 1
+        and ctl_stress["helpRight"] <= ctl_stress["iw"] + 1
+        and (not is_phone_portrait or ctl_stress["dbRight"] <= ctl_stress["iw"] + 1),
+        str(ctl_stress),
+    )
+
+    # (vi) UI-01: null entry in POS_ERR[pk].moves does not crash render() or #statsPanel
+    ui01_res = page.evaluate(
+        """() => {
+            const savedPe = JSON.parse(JSON.stringify(POS_ERR));
+            const savedLine = S.line, savedPly = S.ply;
+            const line = ALL.find(l => isQueueLine(l) && l.keys && getUserTurnPlies(l).length);
+            const uPly = getUserTurnPlies(line)[0];
+            const pk = line.keys[uPly];
+            POS_ERR[pk] = { streak: 0, lastOk: 0, moves: { e4: null, d4: { cnt: 1, last: Date.now() } } };
+            let ok = true, errMsg = '';
+            try {
+                S.line = line; S.ply = uPly;
+                render();
+                const sp = document.getElementById('statsPanel');
+                const wasClosed = sp.style.display === 'none';
+                if (wasClosed) document.getElementById('statsTogBtn').click();
+                if (wasClosed) document.getElementById('statsTogBtn').click();
+            } catch (e) {
+                ok = false;
+                errMsg = String(e);
+            } finally {
+                POS_ERR = savedPe;
+                savePosErr();
+                S.line = savedLine; S.ply = savedPly;
+                render();
+            }
+            return { ok, errMsg };
+        }"""
+    )
+    check("UI-01 null in POS_ERR[pk].moves does not crash render() or #statsPanel", ui01_res["ok"], str(ui01_res))
+
+    # (vii) UI-09: initStudyTimer() ticks when unpaused and pauses when #filterPanel is open
+    page.evaluate(
+        """() => {
+            ['repModal','helpModal','profileModal','statsPanel','treePanel','filterPanel'].forEach(id => {
+                const el = document.getElementById(id); if (el) el.style.display = 'none';
+            });
+            document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
+            if (window.__syncFilterBtn) window.__syncFilterBtn();
+            document.body.click();
+        }"""
+    )
+    saved_total_sec = page.evaluate("() => STUDY_TIME.totalSec || 0")
+    page.wait_for_timeout(1350)
+    ticked_sec = page.evaluate("() => STUDY_TIME.totalSec || 0")
+    page.click("#filterTogBtn")
+    page.evaluate("() => document.getElementById('filterPanel').click()")
+    paused_base = page.evaluate("() => STUDY_TIME.totalSec || 0")
+    page.wait_for_timeout(2200)
+    paused_after = page.evaluate("() => STUDY_TIME.totalSec || 0")
+    page.click("#filterTogBtn")
+    check(
+        "UI-09 initStudyTimer() ticks unpaused and pauses while #filterPanel is open",
+        ticked_sec > saved_total_sec and paused_after == paused_base,
+        f"unpaused={saved_total_sec}->{ticked_sec}, filterOpen={paused_base}->{paused_after}",
+    )
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))
     check("Zero console.error messages", len(console_errs) == 0, str(console_errs))
 
+    context.close()
+
+
+def run_coarse_tablet_check(browser, base_url, failures=None):
+    print("\n=== Chrome E2E Coarse-Pointer Tablet 820x1180 ===")
+    errors = []
+    context = browser.new_context(viewport={"width": 820, "height": 1180}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        page.evaluate("() => { const m = document.getElementById('profileModal'); m.style.display = 'none'; SHOW_FIRST_LAUNCH = false; }")
+        page.wait_for_timeout(100)
+    res = page.evaluate(
+        """() => {
+            const coarse = window.matchMedia('(pointer: coarse)').matches;
+            const bad = [];
+            document.querySelectorAll('.iconBtn,.pillTog,#modeSeg button,#lineSel,#drillBtns button').forEach(el => {
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) return;
+                if (r.height < 43.5 || (el.classList.contains('iconBtn') && r.width < 43.5)) {
+                    bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                }
+            });
+            return { coarse, bad, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+        }"""
+    )
+    if not res["coarse"] or res["bad"] or res["sw"] > res["iw"] + 1 or errors:
+        msg = f"FAIL [coarse 820x1180]: {res}, errors={errors}"
+        if failures is not None:
+            print(f"  {msg}")
+            failures.append(msg)
+        else:
+            context.close()
+            raise AssertionError(msg)
+    else:
+        print(f"  PASS: Coarse tablet 820x1180 full 44px targets & 0 overflow ({res})")
     context.close()
 
 
@@ -1222,6 +2093,15 @@ def main():
         print(f"Loaded backup ({len(backup_raw)} bytes) from {BACKUP_PATH}")
     httpd, port = start_server()
     base_url = f"http://127.0.0.1:{port}"
+    viewports = [
+        (360, 800),
+        (390, 844),
+        (820, 1180),
+        (1024, 768),
+        (800, 360),
+        (844, 390),
+    ]
+    failures = []
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(
@@ -1229,12 +2109,18 @@ def main():
                 args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
             )
             try:
-                run_viewport_suite(browser, base_url, 360, 800, backup_raw)
-                run_viewport_suite(browser, base_url, 390, 844, backup_raw)
+                for vp_w, vp_h in viewports:
+                    run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures)
+                run_coarse_tablet_check(browser, base_url, failures)
             finally:
                 browser.close()
     finally:
         httpd.shutdown()
+    if failures:
+        print(f"\nE2E FAILED WITH {len(failures)} FAILURE(S):")
+        for f in failures:
+            print(f"  - {f}")
+        raise AssertionError(f"{len(failures)} Chrome E2E check(s) failed")
     print("\nALL CHROME E2E CHECKS PASSED.")
 
 

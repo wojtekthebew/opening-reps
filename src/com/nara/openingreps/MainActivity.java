@@ -29,10 +29,12 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
@@ -89,6 +91,7 @@ public class MainActivity extends Activity {
     private volatile String cachedLegacyDump = "";
     private volatile boolean fallbackFileMigrationActive = false;
     private volatile boolean originMigrationInProgress = false;
+    private volatile boolean originMigrationCommitted = false;
     private volatile boolean clearHistoryOnAppLoad = false;
     private boolean isResumed = false;
     private int nextSaveSeq = 0;
@@ -149,7 +152,7 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req != null ? req.getUrl() : null;
-                if (u != null && APP_HOST.equalsIgnoreCase(u.getHost())) {
+                if (u != null && "https".equalsIgnoreCase(u.getScheme()) && APP_HOST.equalsIgnoreCase(u.getHost())) {
                     String safeAsset = resolveSafeAssetPath(u.getPath());
                     if (safeAsset == null) {
                         return emptyResponse(403, "Forbidden");
@@ -230,13 +233,28 @@ public class MainActivity extends Activity {
     private boolean handleExternalUri(Uri u) {
         if (u == null) return false;
         String scheme = u.getScheme();
-        if (!APP_HOST.equalsIgnoreCase(u.getHost())
-                && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+        if (scheme == null) return true;
+        String lowerScheme = scheme.toLowerCase(Locale.US);
+        if (APP_HOST.equalsIgnoreCase(u.getHost())) {
+            return !"https".equals(lowerScheme);
+        }
+        if ("http".equals(lowerScheme) || "https".equals(lowerScheme)) {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, u));
             } catch (Exception e) {
                 Toast.makeText(MainActivity.this, "Cannot open link", Toast.LENGTH_SHORT).show();
             }
+            return true;
+        }
+        if ("file".equals(lowerScheme)) {
+            if ((originMigrationInProgress || fallbackFileMigrationActive)
+                    && u.toString().startsWith("file:///android_asset/www/")) {
+                return false;
+            }
+            return true;
+        }
+        if ("content".equals(lowerScheme) || "intent".equals(lowerScheme)
+                || "javascript".equals(lowerScheme) || "data".equals(lowerScheme)) {
             return true;
         }
         return false;
@@ -624,6 +642,238 @@ public class MainActivity extends Activity {
         }
     }
 
+    static final class SnapshotKvSummary {
+        final boolean valid;
+        final int kvCount;
+        final boolean hasAnyStKey;
+        final boolean hasNonEmptySt;
+
+        SnapshotKvSummary(boolean valid, int kvCount, boolean hasAnyStKey, boolean hasNonEmptySt) {
+            this.valid = valid;
+            this.kvCount = kvCount;
+            this.hasAnyStKey = hasAnyStKey;
+            this.hasNonEmptySt = hasNonEmptySt;
+        }
+    }
+
+    private static final class SnapshotKvInspector {
+        private final String s;
+        private final int len;
+        private int pos;
+
+        SnapshotKvInspector(String s) {
+            this.s = s;
+            this.len = s.length();
+            this.pos = 0;
+        }
+
+        SnapshotKvSummary inspect() {
+            skipWs();
+            if (pos >= len || s.charAt(pos) != '{') return new SnapshotKvSummary(false, 0, false, false);
+            pos++;
+            skipWs();
+            if (pos < len && s.charAt(pos) == '}') {
+                pos++;
+                return new SnapshotKvSummary(true, 0, false, false);
+            }
+            while (pos < len) {
+                skipWs();
+                String key = readJsonString();
+                if (key == null) return new SnapshotKvSummary(false, 0, false, false);
+                skipWs();
+                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, false, false);
+                pos++;
+                skipWs();
+                if ("kv".equals(key)) {
+                    if (pos < len && s.charAt(pos) == '{') {
+                        return inspectKvObject();
+                    }
+                    return new SnapshotKvSummary(true, 0, false, false);
+                }
+                if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, false, false);
+                skipWs();
+                if (pos >= len) return new SnapshotKvSummary(false, 0, false, false);
+                char next = s.charAt(pos);
+                if (next == '}') {
+                    return new SnapshotKvSummary(true, 0, false, false);
+                }
+                if (next != ',') return new SnapshotKvSummary(false, 0, false, false);
+                pos++;
+            }
+            return new SnapshotKvSummary(false, 0, false, false);
+        }
+
+        private SnapshotKvSummary inspectKvObject() {
+            pos++; // '{'
+            skipWs();
+            int kvCount = 0;
+            boolean hasAnyStKey = false;
+            boolean hasNonEmptySt = false;
+            if (pos < len && s.charAt(pos) == '}') {
+                return new SnapshotKvSummary(true, 0, false, false);
+            }
+            while (pos < len) {
+                skipWs();
+                String k = readJsonString();
+                if (k == null) return new SnapshotKvSummary(false, 0, false, false);
+                skipWs();
+                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, false, false);
+                pos++;
+                skipWs();
+                kvCount++;
+                boolean isStKey = k.startsWith("reps.p.") && k.endsWith(".st");
+                if (pos < len && s.charAt(pos) == '"') {
+                    String val = readJsonString();
+                    if (val == null) return new SnapshotKvSummary(false, 0, false, false);
+                    if (isStKey) {
+                        hasAnyStKey = true;
+                        String trimmed = val.trim();
+                        if (trimmed.length() > 2 && !"{}".equals(trimmed)) {
+                            hasNonEmptySt = true;
+                        }
+                    }
+                } else {
+                    if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, false, false);
+                }
+                skipWs();
+                if (pos >= len) return new SnapshotKvSummary(false, 0, false, false);
+                char next = s.charAt(pos);
+                if (next == '}') {
+                    return new SnapshotKvSummary(true, kvCount, hasAnyStKey, hasNonEmptySt);
+                }
+                if (next != ',') return new SnapshotKvSummary(false, 0, false, false);
+                pos++;
+            }
+            return new SnapshotKvSummary(false, 0, false, false);
+        }
+
+        private void skipWs() {
+            while (pos < len) {
+                char c = s.charAt(pos);
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') pos++;
+                else break;
+            }
+        }
+
+        private String readJsonString() {
+            if (pos >= len || s.charAt(pos) != '"') return null;
+            pos++;
+            StringBuilder sb = new StringBuilder();
+            while (pos < len) {
+                char c = s.charAt(pos++);
+                if (c == '"') return sb.toString();
+                if (c < 0x20) return null;
+                if (c == '\\') {
+                    if (pos >= len) return null;
+                    char esc = s.charAt(pos++);
+                    if (esc == '"' || esc == '\\' || esc == '/') sb.append(esc);
+                    else if (esc == 'b') sb.append('\b');
+                    else if (esc == 'f') sb.append('\f');
+                    else if (esc == 'n') sb.append('\n');
+                    else if (esc == 'r') sb.append('\r');
+                    else if (esc == 't') sb.append('\t');
+                    else if (esc == 'u') {
+                        if (pos + 4 > len) return null;
+                        int code = 0;
+                        for (int i = 0; i < 4; i++) {
+                            char h = s.charAt(pos++);
+                            int d = Character.digit(h, 16);
+                            if (d < 0) return null;
+                            code = (code << 4) | d;
+                        }
+                        sb.append((char) code);
+                    } else {
+                        return null;
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            return null;
+        }
+
+        private boolean skipJsonValue() {
+            skipWs();
+            if (pos >= len) return false;
+            char c = s.charAt(pos);
+            if (c == '"') return readJsonString() != null;
+            if (c == '{' || c == '[') {
+                int depth = 0;
+                while (pos < len) {
+                    char ch = s.charAt(pos);
+                    if (ch == '"') {
+                        if (readJsonString() == null) return false;
+                        continue;
+                    }
+                    pos++;
+                    if (ch == '{' || ch == '[') depth++;
+                    else if (ch == '}' || ch == ']') {
+                        depth--;
+                        if (depth == 0) return true;
+                    }
+                }
+                return false;
+            }
+            while (pos < len) {
+                char ch = s.charAt(pos);
+                if (ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                    return true;
+                }
+                pos++;
+            }
+            return true;
+        }
+    }
+
+    static boolean shouldRejectSnapshotOverwrite(String existingJson, String newJson, boolean force) {
+        if (force) return false;
+        if (existingJson == null || existingJson.isEmpty() || !isValidJsonObject(existingJson)) return false;
+        if (newJson == null || newJson.isEmpty() || !isValidJsonObject(newJson)) return true;
+        SnapshotKvSummary existingSummary = new SnapshotKvInspector(existingJson).inspect();
+        if (!existingSummary.valid || !existingSummary.hasNonEmptySt) return false;
+        SnapshotKvSummary nextSummary = new SnapshotKvInspector(newJson).inspect();
+        if (!nextSummary.valid) return true;
+        return nextSummary.kvCount == 0 || !nextSummary.hasAnyStKey;
+    }
+
+    static String writeSnapshotAtomicallyLocked(File target, String currentCached, String newPayload, boolean force, AtomicFileOps ops) {
+        if (newPayload == null || newPayload.isEmpty() || !isValidJsonObject(newPayload)) return currentCached;
+        if (shouldRejectSnapshotOverwrite(currentCached, newPayload, force)) return currentCached;
+        if (writeFileAtomicallyLocked(target, newPayload, ops)) {
+            return newPayload;
+        }
+        return currentCached;
+    }
+
+    private boolean submitIo(Runnable task) {
+        if (task == null || ioPool.isShutdown()) {
+            return false;
+        }
+        try {
+            ioPool.execute(task);
+            return true;
+        } catch (RejectedExecutionException e) {
+            return false;
+        }
+    }
+
+    private void writeAtomicSnapshotInternal(final String jsonPayload, final boolean force) {
+        submitIo(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (diskLock) {
+                    cachedAtomicSnapshot = writeSnapshotAtomicallyLocked(
+                        atomicStoreFile(),
+                        cachedAtomicSnapshot,
+                        jsonPayload,
+                        force,
+                        DEFAULT_FILE_OPS
+                    );
+                }
+            }
+        });
+    }
+
     static boolean persistOriginMigrationFiles(File dumpFile, File flagFile, String dumpJson, AtomicFileOps ops) {
         if (!writeFileAtomicallyLocked(dumpFile, dumpJson, ops)) {
             return false;
@@ -634,6 +884,7 @@ public class MainActivity extends Activity {
     public class AndroidBridge {
         @JavascriptInterface
         public void fallbackFileUrlMigration() {
+            if (!originMigrationInProgress) return;
             fallbackFileMigrationActive = true;
             runOnUiThread(new Runnable() {
                 @Override
@@ -646,13 +897,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void completeOriginMigration(final String dumpJson) {
+            if (!originMigrationInProgress || originMigrationCommitted) return;
             final String safe = (dumpJson != null && !dumpJson.trim().isEmpty()) ? dumpJson : "{}";
-            ioPool.execute(new Runnable() {
+            submitIo(new Runnable() {
                 @Override
                 public void run() {
                     final boolean ok;
                     synchronized (diskLock) {
+                        if (!originMigrationInProgress || originMigrationCommitted) return;
                         ok = persistOriginMigrationFiles(legacyDumpFile(), migrationFlagFile(), safe, DEFAULT_FILE_OPS);
+                        if (ok) {
+                            originMigrationCommitted = true;
+                        }
                     }
                     if (!ok) {
                         runOnUiThread(new Runnable() {
@@ -698,13 +954,14 @@ public class MainActivity extends Activity {
         public void writeAtomicSnapshot(final String jsonPayload) {
             if (originMigrationInProgress || fallbackFileMigrationActive) return;
             if (jsonPayload == null || jsonPayload.isEmpty() || !isValidJsonObject(jsonPayload)) return;
-            cachedAtomicSnapshot = jsonPayload;
-            ioPool.execute(new Runnable() {
-                @Override
-                public void run() {
-                    writeFileAtomically(atomicStoreFile(), jsonPayload);
-                }
-            });
+            writeAtomicSnapshotInternal(jsonPayload, false);
+        }
+
+        @JavascriptInterface
+        public void writeAtomicSnapshotForce(final String jsonPayload) {
+            if (originMigrationInProgress || fallbackFileMigrationActive) return;
+            if (jsonPayload == null || jsonPayload.isEmpty() || !isValidJsonObject(jsonPayload)) return;
+            writeAtomicSnapshotInternal(jsonPayload, true);
         }
 
         @JavascriptInterface
@@ -734,7 +991,7 @@ public class MainActivity extends Activity {
             }
             final String safeCb = (cbId != null) ? cbId.replaceAll("[^a-zA-Z0-9_-]", "") : "";
             final String safePayload = (content != null) ? content : "";
-            ioPool.execute(new Runnable() {
+            boolean submitted = submitIo(new Runnable() {
                 @Override
                 public void run() {
                     final File tmp = new File(getCacheDir(), "saf_pending_" + reqCode + ".tmp");
@@ -783,6 +1040,9 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+            if (!submitted) {
+                notifySaveResult(safeCb, false);
+            }
         }
     }
 
@@ -828,7 +1088,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 final Uri uri = data.getData();
-                ioPool.execute(new Runnable() {
+                boolean submitted = submitIo(new Runnable() {
                     @Override
                     public void run() {
                         boolean ok = false;
@@ -869,14 +1129,21 @@ public class MainActivity extends Activity {
                         });
                     }
                 });
+                if (!submitted) {
+                    staged.delete();
+                    notifySaveResult(cbId, false);
+                }
             } else {
                 if (staged != null) {
-                    ioPool.execute(new Runnable() {
+                    boolean submitted = submitIo(new Runnable() {
                         @Override
                         public void run() {
                             staged.delete();
                         }
                     });
+                    if (!submitted) {
+                        staged.delete();
+                    }
                 }
                 notifySaveResult(cbId, false);
             }

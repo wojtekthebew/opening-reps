@@ -903,6 +903,7 @@ function captureRunPreSnapshots(line, now, minPly, opts){
 }
 
 function startLine(fresh){
+  if(typeof document !== 'undefined' && document.getElementById){ const pm = document.getElementById('promoModal'); if(pm) pm.remove(); }
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
@@ -921,6 +922,8 @@ function startLine(fresh){
   }
   if(!S.line){
     S.pos=startPos(); S.ply=0; S.last=null; S.done=true; S.graded=true; S.token++; S.lastFinish=null;
+    S.altBranch=null; S.intro=false; S.extIntro=false; S.ungradedReplay=false;
+    S.plyFailCnt={}; S.plyHintLevel={}; S.runUndo=null; S.startReason=''; S.lastWrong=null; S.firstWrong=null;
     S.runPreLive=[]; S.runPreAllAuto=false; S.runNewAutoPks=new Set();
     if(S.mode==='blitz') cancelBlitzRun();
     setMsg('No lines in this tab yet — add lines via AI Sync, PGN Study, or Sandbox.','info');
@@ -1626,14 +1629,14 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const altRec = recOf(alt.line);
       const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
       const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now()));
+        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now()));
       if(canAutoSwitch){
         S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
         if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); }
         else if(S.mode==='drill'){
           S.isFromRetry=false;
           S.autoTo = alt.transposed ? 0 : Math.min(S.autoTo, alt.nextPly-1);
-          if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); }
+          if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); S.misclickUsed=false; S.startReason=''; S.spot=false; }
           else {
             S.plyMissed=new Set([...S.plyMissed].filter(p=>p<alt.nextPly-1));
             S.plyHinted=new Set([...S.plyHinted].filter(p=>p<alt.nextPly-1));

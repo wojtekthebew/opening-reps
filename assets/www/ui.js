@@ -147,7 +147,7 @@ function buildWrongMovesHtml(line, r){
     const pe = POS_ERR[line.keys[ply]];
     const st = posErrStatus(pe, now);
     if(!st || st.tier === 'fixed') continue;
-    const entries = Object.entries(pe.moves||{}).sort((a,b)=>(b[1].last||0)-(a[1].last||0) || (b[1].cnt||0)-(a[1].cnt||0));
+    const entries = Object.entries(pe.moves||{}).filter(([,v])=>v && typeof v==='object').sort((a,b)=>(b[1].last||0)-(a[1].last||0) || (b[1].cnt||0)-(a[1].cnt||0));
     if(!entries.length) continue;
     const mvNum = Math.floor(ply/2)+1 + (ply%2===0?'.':'...');
     const badList = entries.slice(0,3).map(([san,info])=>{
@@ -159,6 +159,21 @@ function buildWrongMovesHtml(line, r){
   }
   if(!rows.length) return '';
   return `<div class="wm-box"><div class="wm-hd"><span>⚠️ Position mistakes (across all lines)</span><button id="clearWmBtn" class="wm-clr">Clear</button></div><div class="wm-list">${rows.join('')}</div></div>`;
+}
+function resetAllSrsData(){
+  if(!confirm('Reset all SRS progress?')) return;
+  ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null;
+  S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
+  S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.lastFinish=null; S.runUndo=null;
+  S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
+  if(typeof clearMisclickUndo==='function') clearMisclickUndo(true);
+  if(typeof disarmRestartConfirm==='function') disarmRestartConfirm(true);
+  if(typeof DIRTY_STORE!=='undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
+  try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
+  save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
+  if(GAME_SCAN && typeof refreshLiveScanResolution==='function') refreshLiveScanResolution(GAME_SCAN);
+  if(GAME_SCAN && $('gmOut') && $('gmOut').style.display !== 'none') renderGameScan();
+  buildTabs(); buildSel(); startLine(true);
 }
 function render(){
   $('muteBtn').textContent = S.muted ? '🔇' : '🔊';
@@ -200,7 +215,6 @@ function render(){
     if($('sbSparBtn')){ $('sbSparBtn').textContent = S.sbSpar ? 'Spar: ON' : 'Spar: OFF'; $('sbSparBtn').classList.toggle('on', S.sbSpar); }
     const canUndo = S.sbPly>0 || S.sbBasePly>0;
     const canRedo = S.sbPly < S.sbHist.length;
-    if($('sbUndoBtn')) $('sbUndoBtn').disabled = !canUndo;
     $('sbUndoBtn2').disabled = !canUndo;
     $('sbRedoBtn2').disabled = !canRedo;
     if($('sbEngBtn')) $('sbEngBtn').textContent = S.sbEngineOn ? 'Engine: ON' : 'Engine: OFF';
@@ -227,7 +241,7 @@ function render(){
     if($('bookBar')) $('bookBar').style.display='none';
     if($('idea')) $('idea').style.display='none';
     if($('stats')) $('stats').innerHTML='<span>Due: <b>0</b> · Mastered (≥3d): <b>0/0</b></span><button id="reset">reset SRS</button>';
-    if($('reset')) $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+    if($('reset')) $('reset').onclick=()=>resetAllSrsData();
     renderDailyBar();
     return;
   }
@@ -249,7 +263,7 @@ function render(){
       if(st && st.weight > bestW && st.tier !== 'fixed'){ bestW=st.weight; bestPly=k; bestSt=st; bestEntry=pe; }
     }
     if(bestPly>=0 && bestSt){
-      const entries = Object.entries(bestEntry.moves||{}).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
+      const entries = Object.entries(bestEntry.moves||{}).filter(([,v])=>v && typeof v==='object').sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
       const topBad = entries.length ? (' · vs ' + entries[0][0]) : '';
       weakHtml = ` <button class="weak-pill" data-wply="${bestPly}" title="Jump to your weakest move in Learn mode">⚠️ Weakest: ${Math.floor(bestPly/2)+1}${bestPly%2===0?'.':'...'} ${escHtml(S.line.sans[bestPly])} (${bestSt.cnt}×${escHtml(topBad)} · ${escHtml(bestSt.label)})</button>`;
     }
@@ -284,7 +298,8 @@ function render(){
     undoSlipBtn.type = 'button';
     undoSlipBtn.textContent = '↶ Misclick';
     undoSlipBtn.title = 'Undo touchscreen slip (1 per line, 4.5s window)';
-    undoSlipBtn.style.cssText = 'display:none;border-color:#4da3ff;color:#4da3ff;font-weight:600';
+    undoSlipBtn.className = 'act-slip';
+    undoSlipBtn.style.display = 'none';
     undoSlipBtn.onclick = () => applyMisclickUndo();
     const refBtn = $('checkWrongBtn') || $('restartBtn');
     if(refBtn) drillBar.insertBefore(undoSlipBtn, refBtn);
@@ -297,9 +312,7 @@ function render(){
   if(rstBtn){
     const armed = !!(S.restartArmedUntil && Date.now() < S.restartArmedUntil);
     rstBtn.textContent = armed ? '↺ Confirm?' : '↺ Restart';
-    rstBtn.style.borderColor = armed ? 'var(--bad)' : '';
-    rstBtn.style.color = armed ? 'var(--bad)' : '';
-    rstBtn.style.fontWeight = armed ? '600' : '';
+    rstBtn.classList.toggle('is-armed', armed);
   }
   const chkBtn=$('checkWrongBtn');
   if(chkBtn){
@@ -389,9 +402,12 @@ function render(){
       ab.innerHTML=`<button id="switchBranchBtn">Switch to "${escHtml(S.altBranch.line.n)}"</button>`;
       $('switchBranchBtn').onclick=()=>{
         const b=S.altBranch; S.altBranch=null;
+        if(typeof disarmRestartConfirm==='function') disarmRestartConfirm(true);
+        if(typeof clearMisclickUndo==='function') clearMisclickUndo(true);
         S.line=b.line; if(S.sel!=='random') S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
         S.isFromRetry=false;
         S.lastWrong=null;
+        if(b.transposed){ S.misclickUsed=false; S.startReason=''; S.spot=false; }
         if(b.transposed || (S.firstWrong && S.firstWrong.ply >= b.nextPly-1)) S.firstWrong=null;
         S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
         if(isNew(b.line)){
@@ -583,7 +599,7 @@ function render(){
   const retryTxt = S.retryQ.length ? ` · <span class="rbadge">Retry: ${S.retryQ.length}</span>` : '';
   const newTxt = newCnt ? ` · New: <b>${newCnt}</b>` : '';
   $('stats').innerHTML='<span>Due: <b>'+dueRevCnt+'</b>'+newTxt+' · Mastered (≥3d): <b>'+mastered+'/'+baseLines.length+'</b>'+retryTxt+'</span><button id="reset">reset SRS</button>';
-  $('reset').onclick=()=>{ if(confirm('Reset all SRS progress?')){ ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear(); S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); buildTabs(); buildSel(); startLine(true); } };
+  $('reset').onclick=()=>resetAllSrsData();
 }
 
 function buildTabs(){
@@ -746,7 +762,12 @@ function renderResults(){
 
 function lastBakKey(){ return pKey('lastBak'); }
 function markBackupDone(){
-  try{ localStorage.setItem(lastBakKey(), String(Date.now())); }catch(e){}
+  const ts = Date.now();
+  if(typeof saveLastBackupTs === 'function'){
+    saveLastBackupTs(ts);
+  } else {
+    try{ localStorage.setItem(lastBakKey(), String(ts)); }catch(e){}
+  }
   scheduleNativeMirror();
   updateBackupStatus();
 }
@@ -801,7 +822,7 @@ function renderDailyBar(){
     const showBoost = S.mode==='drill' && S.sel==='random' && tabLines(S.tab).some(isNew) && getNewToday() >= localCap;
     if(!showBoost){ bar.style.display='none'; return; }
     bar.style.display='block';
-    bar.innerHTML = `<div class="db-done" style="margin-top:0"><span>Daily new cap (${getNewToday()}/${localCap}) reached · practicing learned</span><button id="dbMoreNewBtn">+3 new today</button></div>`;
+    bar.innerHTML = `<div class="db-done db-cap"><span>Daily new cap (${getNewToday()}/${localCap}) reached · practicing learned</span><button id="dbMoreNewBtn">+3 new today</button></div>`;
     const mb = $('dbMoreNewBtn');
     if(mb) mb.onclick = () => { addTodayNewBonus(3); showToast('Unlocked +3 new lines for today'); buildTabs(); buildSel(); startLine(true); };
     return;
@@ -814,7 +835,8 @@ function renderDailyBar(){
   const pct = (p.target && !timeDone) ? Math.min(100, Math.round(100 * p.done / p.target)) : 100;
   const estMin = Math.max(1, Math.ceil((p.estSec || (p.left * effLineSec())) / 60));
   const dayStart = studyDayStart(nowBar);
-  const drilled = new Set((REVLOG || []).filter(e => e && e.ts >= dayStart && !e.abandoned).map(e => e.id)).size;
+  const dayEnd = (typeof nextStudyDayStart === 'function') ? nextStudyDayStart(nowBar) : Infinity;
+  const drilled = new Set((REVLOG || []).filter(e => e && e.ts >= dayStart && e.ts < dayEnd && !e.abandoned).map(e => e.id)).size;
   const countTxt = drilled > p.done
     ? `${p.done}/${p.target} locked in · ${drilled} drilled`
     : `${p.done}/${p.target} lines`;
@@ -823,8 +845,7 @@ function renderDailyBar(){
   const leadTxt = p.left === 0
     ? `✓ ${countTxt}`
     : (timeDone ? `✓ ${S.budgetMin}m goal hit · ${countTxt}` : `${countTxt} · ~${estMin} min left`);
-  let html = `<div class="db-top"><span><b>Today:</b> ${leadTxt}${streakTxt}</span><span style="color:var(--mute)">⏱ ${Math.floor(tSec/60)}/${S.budgetMin} min</span></div>`+
-    `<div class="db-prog"><div class="db-fill" style="width:${pct}%"></div></div>`;
+  let html = `<div class="db-top"><span class="db-lead"><b>Today:</b> ${leadTxt}${streakTxt}</span><span class="db-right"><span class="db-prog" aria-hidden="true"><span class="db-fill" style="width:${pct}%"></span></span><span class="db-time">⏱ ${Math.floor(tSec/60)}/${S.budgetMin}m</span></span></div>`;
   if(p.rolled){
     const parts=[];
     if(p.rolledRev) parts.push(p.rolledRev+' lower-priority review'+(p.rolledRev>1?'s':''));
@@ -1136,7 +1157,7 @@ function renderGameScan(syncNote){
   // 1. Live Recall Lapses (studied Core lines forgotten OTB)
   h += '<div class="gm-sec-hd"><span>❌ Live Recall Lapses (' + lapses.length + ')</span></div>';
   if(lapses.length){
-    h += lapses.map((e, i)=>{
+    h += '<div class="gm-cards">' + lapses.map((e, i)=>{
       const mv = (Math.floor(e.k/2)+1) + (e.k%2===0?'.':'...');
       const played = Object.entries(e.played||{}).sort((a,b)=>b[1]-a[1])
         .map(([s,c])=>escHtml(s)+(c>1?' ('+c+')':'')).join(', ');
@@ -1153,7 +1174,7 @@ function renderGameScan(syncNote){
           (e.line ? '<button type="button" data-llearn="' + i + '">📖 Learn</button>' : '') +
           (subPrefix.length ? '<button type="button" data-lsub="' + i + '">⚡ Drill Subtree</button>' : '') +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   } else {
     h += '<div class="gm-empty">No live recall lapses — your studied book held up! 🔥</div>';
   }
@@ -1161,7 +1182,7 @@ function renderGameScan(syncNote){
   // 2. Unseen Book Hits (Core lines already in book, queued in newPool)
   if(unseenHits.length){
     h += '<div class="gm-sec-hd"><span>🎯 Unseen Book Hits (' + unseenHits.length + ')</span></div>';
-    h += unseenHits.map((u, i)=>{
+    h += '<div class="gm-cards">' + unseenHits.map((u, i)=>{
       const mv = (Math.floor(u.k/2)+1) + (u.k%2===0?'.':'...');
       const played = Object.entries(u.played||{}).sort((a,b)=>b[1]-a[1])
         .map(([s,c])=>escHtml(s)+(c>1?' ('+c+')':'')).join(', ');
@@ -1180,13 +1201,13 @@ function renderGameScan(syncNote){
           (u.line ? '<button type="button" data-ulearn="' + i + '">📖 Learn</button>' : '') +
           (subPrefix.length ? '<button type="button" data-usub="' + i + '">⚡ Drill Subtree</button>' : '') +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   }
 
   // 3. True Opponent Sidelines (sorted by Pain Score desc)
   h += '<div class="gm-sec-hd"><span>🆕 True Opponent Sidelines (' + gaps.length + ')</span></div>';
   if(gaps.length){
-    h += gaps.map((g, i)=>{
+    h += '<div class="gm-cards">' + gaps.map((g, i)=>{
       const devPly = (typeof g.dev === 'number') ? g.dev : Math.max(0, (g.gapPly||0) - 1);
       const last = g.gapPly > 0
         ? plyLabel(g.gapPly - 1, (g.prefix && g.prefix[g.gapPly - 1]) || g.oppMove || '')
@@ -1206,9 +1227,9 @@ function renderGameScan(syncNote){
           (top ? '<button type="button" data-gadd="' + i + '" class="okbtn">➕ Add ' + escHtml(plyLabel(g.gapPly, top)) + '</button>' : '') +
           '<button type="button" data-gexp="' + i + '">⚔️ Explore</button>' +
           (hubPrefix.length ? '<button type="button" data-gsub="' + i + '">⚡ Drill Subtree</button>' : '') +
-          '<button type="button" data-gskip="' + i + '">Skip</button>' +
+          '<button type="button" class="gm-skip-btn" data-gskip="' + i + '">Skip</button>' +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   } else {
     h += '<div class="gm-empty">No opponent sidelines — your book covered every opponent move! 🎉</div>';
   }
@@ -1216,7 +1237,7 @@ function renderGameScan(syncNote){
   // 4. Move-Order Transpositions (dedicated compact sub-section right under True Opponent Sidelines)
   if(transpositions.length){
     h += '<div class="gm-sec-hd gm-sec-tr"><span>🔀 Move-Order Transpositions (' + transpositions.length + ')</span></div>';
-    h += transpositions.map((t, i)=>{
+    h += '<div class="gm-cards">' + transpositions.map((t, i)=>{
       const devPly = (typeof t.dev === 'number') ? t.dev : Math.max(0, (t.gapPly||0) - 1);
       const oppLbl = plyLabel(devPly, t.oppMove || (t.prefix && t.prefix[devPly]) || '');
       const mRet = t.movesToReturn || 1;
@@ -1241,13 +1262,13 @@ function renderGameScan(syncNote){
           (t.line ? '<button type="button" data-tlearn="' + i + '">📖 Learn</button>' : '') +
           (tSubPrefix.length ? '<button type="button" data-tsub="' + i + '">⚡ Drill Subtree</button>' : '') +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   }
 
   // 5. In-Book Hesitations (Blitz & Rapid only; Classical is never flagged)
   if(hesitations.length){
     h += '<div class="gm-sec-hd"><span>⏱️ In-Book Hesitations (Blitz &amp; Rapid) (' + hesitations.length + ')</span></div>';
-    h += hesitations.map((x, i)=>{
+    h += '<div class="gm-cards">' + hesitations.map((x, i)=>{
       const mvLbl = plyLabel(x.k, x.san || '');
       const avgS = Math.round(x.avgThink || 0);
       const maxS = Math.round(x.maxThink || 0);
@@ -1264,13 +1285,13 @@ function renderGameScan(syncNote){
           (x.line ? '<button type="button" data-hlearn="' + i + '">📖 Learn</button>' : '') +
           (subPrefix.length ? '<button type="button" data-hsub="' + i + '">⚡ Drill Subtree</button>' : '') +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   }
 
   // 6. Struggling Book Horizons (<=40% over 2+ games)
   if(strugglingHorizons.length){
     h += '<div class="gm-sec-hd"><span>📉 Struggling Book Horizons (' + strugglingHorizons.length + ')</span></div>';
-    h += strugglingHorizons.map((sh, i)=>{
+    h += '<div class="gm-cards">' + strugglingHorizons.map((sh, i)=>{
       const lnName = sh.line ? sh.line.n : sh.lineId;
       const grp = grpName(sh.gid);
       const sc = fmtGmResult(sh);
@@ -1284,13 +1305,13 @@ function renderGameScan(syncNote){
           (sh.line ? '<button type="button" data-shspar="' + i + '" class="pri">⚔️ Spar from leaf</button>' : '') +
           (sh.line ? '<button type="button" data-shlearn="' + i + '">📖 Learn</button>' : '') +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   }
 
   // 7. Mix Blind Spots
   if(blindSpots.length){
     h += '<div class="gm-sec-hd"><span>👁️ Mix Blind Spots (' + blindSpots.length + ')</span></div>';
-    h += blindSpots.map((bs, i)=>{
+    h += '<div class="gm-cards">' + blindSpots.map((bs, i)=>{
       const isOff = bs.reason === 'inactive';
       const depthMvs = Math.ceil((bs.maxDepth || 0) / 2);
       const sc = fmtGmResult(bs);
@@ -1304,7 +1325,7 @@ function renderGameScan(syncNote){
             ? '<button type="button" data-bsenable="' + i + '" class="okbtn">➕ Enable in Mix</button>'
             : (bs.sampleLine ? '<button type="button" data-bspromote="' + i + '" class="okbtn">⭐ Promote to Core</button>' : '')) +
         '</div></div>';
-    }).join('');
+    }).join('') + '</div>';
   }
 
   out.innerHTML = h;
@@ -1456,7 +1477,9 @@ function renderGameScan(syncNote){
 // ======================= PROFILE SWITCHER & ANDROID BACK (v15) =======================
 function updateProfileBtn(){
   const p = currentProfile();
-  if($('profileBtn') && p) $('profileBtn').textContent = p.icon + ' ' + p.name + ' ▾';
+  if($('profileBtn') && p){
+    $('profileBtn').innerHTML = '<span class="prof-name">' + escHtml(p.icon + ' ' + p.name) + '</span><span class="prof-caret" aria-hidden="true">▾</span>';
+  }
 }
 function profileStatsSummary(pid){
   try{
@@ -1488,16 +1511,29 @@ function renderProfileModal(welcome){
     '</button>';
   }).join('');
   list.querySelectorAll('[data-pid]').forEach(b=>{
-    b.onclick = ()=>{ switchProfile(b.dataset.pid); $('profileModal').style.display='none'; SHOW_FIRST_LAUNCH=false; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+    b.onclick = ()=>{
+      const ok = switchProfile(b.dataset.pid);
+      if(ok !== false){ $('profileModal').style.display='none'; SHOW_FIRST_LAUNCH=false; }
+      if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+    };
   });
 }
 function switchProfile(pid){
-  if(!PROFILES.list.some(p=>p.id===pid)) return;
+  if(!PROFILES.list.some(p=>p.id===pid)) return false;
   penalizeIfDirty();
   exitSandbox(true); cancelBlitzRun();
   if(pid !== PROFILE_ID){
     save(); saveNotes(); saveBlitz(); saveStudyTime(); savePatches(); savePosErr(); savePosM(); saveDailyStat(); savePrefs(); saveGapSkip(); saveProfileTiers(); saveRevlog();
     flushDirtyStorageNow();
+    const stillDirty = (typeof hasDirtyProfileStores === 'function')
+      ? hasDirtyProfileStores()
+      : (typeof DIRTY_STORE !== 'undefined' && [...DIRTY_STORE].some(k => k !== 'profiles'));
+    if(stillDirty){
+      setMsg('⚠️ Could not save current profile data — free storage or export a backup before switching profiles.', 'bad');
+      showToast('Profile switch aborted: unsaved data');
+      render();
+      return false;
+    }
     PROFILE_ID = pid; PROFILES.active = pid; saveProfiles();
     scheduleNativeMirror();
   }
@@ -1508,6 +1544,18 @@ function switchProfile(pid){
   if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
   if($('statsPanel')) $('statsPanel').style.display='none';
   if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+  if($('filterPanel')){
+    $('filterPanel').style.display='none';
+    if(window.__syncFilterBtn) window.__syncFilterBtn();
+    else if($('filterTogBtn')) $('filterTogBtn').classList.remove('on');
+  }
+  if($('helpModal')) $('helpModal').style.display='none';
+  if($('promoModal')) $('promoModal').style.display='none';
+  if(document.querySelectorAll){
+    document.querySelectorAll('.drawer.open').forEach(d=>d.classList.remove('open'));
+    document.querySelectorAll('.tb-tabs button.on').forEach(x=>x.classList.remove('on'));
+  }
+  if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   S.treePreviewPos=null; S.treePreviewLast=null; S.treePreviewSide=null; S.startReason=''; S.lastFinish=null; S.sessionStats={done:0,lockedIn:0,goalToasted:false}; S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); sessionSec=0; sessionLastActiveAt=Date.now(); sessionDayKey=localDayKey(); GAME_SCAN=null;
   loadPrefsForProfile();
   loadStorage();
@@ -1541,6 +1589,7 @@ function switchProfile(pid){
   updateBackupStatus(); renderStudyTime(); updateProfileBtn(); applyAdvToolsUI();
   setMsg('Switched to '+currentProfile().name,'info');
   startLine(true);
+  return true;
 }
 
 // ======================= v16: TOAST, FINISH CARD & 2-LEVEL REPERTOIRE CUSTOMIZER =======================
@@ -1632,10 +1681,10 @@ function buildFinishCardHtml(){
   if(r.leech) his.push('<span class="leech">Leech · '+r.lapses+' lapses</span>');
   else if(isStubborn) his.push('<span class="leech">Stubborn · '+r.lapses+' lapses</span>');
   if(lf.lastWrong){
-    his.push('<button id="fcCheckWrongBtn" style="padding:2px 8px;font-size:11px;border-radius:6px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer">Check '+escHtml(lf.lastWrong.badSan)+'</button>');
+    his.push('<button id="fcCheckWrongBtn" type="button" class="fc-act fc-act-acc">Check '+escHtml(lf.lastWrong.badSan)+'</button>');
   }
   if(isStubborn && S.line && S.line.keys){
-    his.push('<button id="fcFixWeakBtn" style="padding:2px 8px;font-size:11px;border-radius:6px;border:1px solid var(--bad);background:transparent;color:var(--ink);cursor:pointer">⚡ Fix weak move</button>');
+    his.push('<button id="fcFixWeakBtn" type="button" class="fc-act fc-act-bad">⚡ Fix weak move</button>');
   }
   const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
 
@@ -1767,6 +1816,9 @@ $('board').addEventListener('pointerup', e=>{
   onTap(d.fromSq);
 });
 $('board').addEventListener('pointercancel', cleanupDrag);
+$('board').addEventListener('lostpointercapture', cleanupDrag);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden') cleanupDrag(); });
+window.addEventListener('blur', cleanupDrag);
 
 
 $('q').addEventListener('input',renderResults);
@@ -1842,9 +1894,6 @@ if($('autoNextBtn')) $('autoNextBtn').addEventListener('click',()=>{ S.autoNext=
 if($('idea')) $('idea').addEventListener('pointerdown', cancelAutoNext);
 if($('sbDiff')) $('sbDiff').addEventListener('change',e=>{ S.sparDiff=e.target.value; savePrefs(); SF_FEN=''; runSandboxEngine(); });
 $('sandboxBtn').addEventListener('click',()=>{ if(S.sandbox) exitSandbox(); else enterSandbox(); });
-if($('sbUndoBtn')) $('sbUndoBtn').addEventListener('click',sbUndo);
-if($('sbResetBtn')) $('sbResetBtn').addEventListener('click',sbReset);
-if($('sbExitBtn')) $('sbExitBtn').addEventListener('click',()=>exitSandbox());
 $('sbUndoBtn2').addEventListener('click',sbUndo);
 $('sbRedoBtn2').addEventListener('click',sbRedo);
 $('sbResetBtn2').addEventListener('click',sbReset);
@@ -1974,6 +2023,7 @@ $('aiPatchFile').addEventListener('change',e=>{
   const f=e.target.files[0]; if(!f) return;
   const rd=new FileReader();
   rd.onload=()=>{ $('aiPatchText').value=rd.result; $('aiCheckBtn').click(); };
+  rd.onerror=()=>{ $('aiPreview').style.display='block'; $('aiPreview').innerHTML='<div class="pv-err">❌ Could not read patch file.</div>'; setMsg('❌ Could not read patch file.','bad'); render(); };
   rd.readAsText(f); e.target.value='';
 });
 $('aiCheckBtn').addEventListener('click',()=>{
@@ -2017,33 +2067,92 @@ $('aiCheckBtn').addEventListener('click',()=>{
     box.innerHTML=`<div class="pv-err">❌ Invalid JSON: ${escHtml(e.message)}</div>`;
   }
 });
+function checkBatchCoreConflict(idx, side, gid, selfId, c){
+  const map = idx && idx[side];
+  if(!map || !c || !Array.isArray(c.moves)) return null;
+  const inAct = S.activeGids.includes(gid);
+  for(let k = (side === 'w' ? 0 : 1); k < c.moves.length; k += 2){
+    const arr = map.get(c.keys[k]); if(!arr) continue;
+    const mv = c.moves[k];
+    for(const e of arr){
+      if(e.id === selfId) continue;
+      if(inAct ? !S.activeGids.includes(e.gid) : e.gid !== gid) continue;
+      if(e.move.from === mv.from && e.move.to === mv.to && (e.move.promo || '') === (mv.promo || '')) continue;
+      return { ply: k, san: e.san, line: { id: e.id, n: e.n }, lineIds: [e.id] };
+    }
+  }
+  return null;
+}
+function recordBatchCore(idx, side, gid, id, name, c){
+  const map = idx && idx[side];
+  if(!map || !c || !Array.isArray(c.moves)) return;
+  for(let k = (side === 'w' ? 0 : 1); k < c.moves.length; k += 2){
+    let arr = map.get(c.keys[k]);
+    if(!arr){ arr = []; map.set(c.keys[k], arr); }
+    arr.push({ gid, id, n: name, move: c.moves[k], san: c.sans[k] });
+  }
+}
 $('aiApplyBtn').addEventListener('click',async()=>{
   if(!PENDING_AI_PATCH) return;
   penalizeIfDirty();
   const {add, update, remove}=PENDING_AI_PATCH;
+  const effData = getEffectiveData();
   const effById=new Map();
-  getEffectiveData().forEach(g=>g.lines.forEach(l=>effById.set(l.id, l)));
+  const gidByLineId=new Map();
+  const grpById=new Map(effData.map(g=>[g.id, g]));
+  effData.forEach(g=>g.lines.forEach(l=>{ effById.set(l.id, l); gidByLineId.set(l.id, g.id); }));
   const baseById=new Map();
   DATA.forEach(g=>g.lines.forEach(l=>baseById.set(l.id, {g, l})));
   let tierCh=false;
   const swappedToAlt=new Set();
+  const acceptedCoreIdx={w:new Map(), b:new Map()};
+  const acceptedCoreIds=new Set();
+  const batchDemotes=[];
+  let removedCnt=0;
   remove.forEach(id=>{
+    if(typeof id !== 'string' || !effById.has(id)) return;
+    removedCnt++;
     PATCHES.added=PATCHES.added.filter(x=>x.id!==id);
     delete PATCHES.updated[id];
     if(PROFILE_TIERS[id]){ delete PROFILE_TIERS[id]; tierCh=true; }
     if(!PATCHES.removed.includes(id)) PATCHES.removed.push(id);
   });
   update.forEach(u=>{
+    if(!u || typeof u.id !== 'string') return;
     const cf=u._conflict, res=u._res||'alt';
     delete u._conflict; delete u._res;
+    const oldL=effById.get(u.id);
+    const gid=gidByLineId.get(u.id);
+    const gObj=gid ? grpById.get(gid) : null;
+    const merged=oldL ? Object.assign({}, oldL, u) : Object.assign({}, u);
+    const compiled=(gObj && merged.k!=='p' && merged.m) ? compile({...merged, side:gObj.side}) : null;
+    const validComp=compiled && !compiled.err ? compiled : null;
     if(cf){
       if(res==='swap'){
-        (cf.lineIds || [cf.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); });
-        delete PROFILE_TIERS[u.id]; swappedToAlt.delete(u.id);
-        u.t='core'; tierCh=true;
+        const intra=(gObj && validComp) ? checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, u.id, validComp) : null;
+        if(intra){
+          u.t='alt';
+          batchDemotes.push(`"${merged.n||u.id}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+        } else {
+          (cf.lineIds || [cf.lineId]).forEach(cid => {
+            if(typeof cid==='string' && !acceptedCoreIds.has(cid)){ PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); tierCh=true; }
+          });
+          delete PROFILE_TIERS[u.id]; swappedToAlt.delete(u.id);
+          u.t='core'; tierCh=true;
+        }
       } else { u.t='alt'; }
+    } else if(gObj && validComp && (u.t || (oldL && oldL.t) || (merged.k==='p'?'trap':'core')) === 'core'){
+      const intra=checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, u.id, validComp);
+      if(intra){
+        u.t='alt';
+        batchDemotes.push(`"${merged.n||u.id}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+      }
     }
-    const oldL=effById.get(u.id);
+    const finalEffT = u.t || (oldL && oldL.t) || (merged.k==='p'?'trap':'core');
+    if(finalEffT==='core' && merged.k!=='p' && gObj && validComp){
+      recordBatchCore(acceptedCoreIdx, gObj.side, gObj.id, u.id, merged.n||u.id, validComp);
+      acceptedCoreIds.add(u.id);
+    }
     if(u.resetSrs || (u.m && oldL && u.m !== oldL.m)){
       syncSrsOnLineMoveChange(u.id, oldL ? oldL.m : '', u.m || '', !!u.resetSrs);
     }
@@ -2053,17 +2162,39 @@ $('aiApplyBtn').addEventListener('click',async()=>{
     else PATCHES.updated[u.id]=Object.assign({}, PATCHES.updated[u.id]||{}, u);
   });
   add.forEach(a=>{
+    if(!a || typeof a.id !== 'string') return;
     const cf=a._conflict, res=a._res||'alt';
     delete a._conflict; delete a._res;
+    const gObj=grpById.get(a.gid) || allGroups().find(x=>x.id===a.gid);
+    const compiled=(gObj && a.k!=='p' && a.m) ? compile({...a, side:gObj.side}) : null;
+    const validComp=compiled && !compiled.err ? compiled : null;
     if(cf){
       if(res==='swap'){
-        (cf.lineIds || [cf.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); });
-        delete PROFILE_TIERS[a.id]; swappedToAlt.delete(a.id);
-        a.t='core'; tierCh=true;
+        const intra=(gObj && validComp) ? checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, a.id, validComp) : null;
+        if(intra){
+          a.t='alt';
+          batchDemotes.push(`"${a.n||a.id}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+        } else {
+          (cf.lineIds || [cf.lineId]).forEach(cid => {
+            if(typeof cid==='string' && !acceptedCoreIds.has(cid)){ PROFILE_TIERS[cid]='alt'; swappedToAlt.add(cid); tierCh=true; }
+          });
+          delete PROFILE_TIERS[a.id]; swappedToAlt.delete(a.id);
+          a.t='core'; tierCh=true;
+        }
       }
       else { a.t='alt'; }
     } else if(!a.t){
       a.t = (a.k==='p') ? 'trap' : 'core';
+    }
+    if(a.t==='core' && a.k!=='p' && gObj && validComp){
+      const intra=checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, a.id, validComp);
+      if(intra){
+        a.t='alt';
+        batchDemotes.push(`"${a.n||a.id}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+      } else {
+        recordBatchCore(acceptedCoreIdx, gObj.side, gObj.id, a.id, a.n||a.id, validComp);
+        acceptedCoreIds.add(a.id);
+      }
     }
     const oldL = effById.get(a.id);
     const baseHit = baseById.get(a.id);
@@ -2090,7 +2221,9 @@ $('aiApplyBtn').addEventListener('click',async()=>{
   const savedDisk = await persistRepertoireToDisk();
   PENDING_AI_PATCH=null; $('aiApplyBtn').disabled=true; $('aiPatchText').value=''; $('aiPreview').style.display='none';
   buildTabs(); buildStructSel(); buildSel();
-  setMsg(`✅ AI Patch applied (+${add.length} / ~${update.length} / -${remove.length})`+(savedDisk?' · Saved to repertoire.js!':''),'ok');
+  const demMsg = batchDemotes.length ? (` · ⚠️ ${batchDemotes.length} conflicting swap(s) set to Alt`) : '';
+  if(batchDemotes.length) showToast(`${batchDemotes.length} conflicting line(s) demoted to Alt`);
+  setMsg(`✅ AI Patch applied (+${add.length} / ~${update.length} / -${removedCnt})`+demMsg+(savedDisk?' · Saved to repertoire.js!':''),batchDemotes.length?'info':'ok');
   startLine(true);
 });
 
@@ -2101,6 +2234,7 @@ $('pgnFile').addEventListener('change',e=>{
   const f=e.target.files[0]; if(!f) return;
   const rd=new FileReader();
   rd.onload=()=>{ $('pgnText').value=rd.result; $('pgnParseBtn').click(); };
+  rd.onerror=()=>{ $('pgnPreview').style.display='block'; $('pgnPreview').innerHTML='<div class="pv-err">❌ Could not read PGN file.</div>'; setMsg('❌ Could not read PGN file.','bad'); render(); };
   rd.readAsText(f); e.target.value='';
 });
 $('pgnParseBtn').addEventListener('click',()=>{
@@ -2176,13 +2310,44 @@ $('pgnImportBtn').addEventListener('click',async()=>{
   const chosenRecs=PARSED_PGN.filter(r=>r.checked);
   if(!chosenRecs.length) return;
   penalizeIfDirty();
+  const grpById = new Map(allGroups().map(g=>[g.id, g]));
+  const acceptedCoreIdx = {w:new Map(), b:new Map()};
+  const acceptedCoreIds = new Set();
+  const batchDemotes = [];
   let tierCh=false;
   chosenRecs.forEach(r=>{
+    const gObj = grpById.get(r.line.gid);
+    const compiled = (gObj && r.line.k!=='p' && r.line.m) ? compile({...r.line, side:gObj.side}) : null;
+    const validComp = compiled && !compiled.err ? compiled : null;
+    const wantCore = r.conflict ? (r.res==='swap') : (!r.line.t || r.line.t==='core');
     if(r.conflict){
-      if(r.res==='swap'){ (r.conflict.lineIds || [r.conflict.lineId]).forEach(cid => { PROFILE_TIERS[cid]='alt'; }); delete PROFILE_TIERS[r.line.id]; r.line.t='core'; tierCh=true; }
-      else { r.line.t='alt'; }
+      if(r.res==='swap'){
+        const intra = (gObj && validComp) ? checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, r.line.id, validComp) : null;
+        if(intra){
+          r.line.t='alt';
+          batchDemotes.push(`"${r.line.n}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+        } else {
+          (r.conflict.lineIds || [r.conflict.lineId]).forEach(cid => {
+            if(typeof cid==='string' && !acceptedCoreIds.has(cid)){ PROFILE_TIERS[cid]='alt'; tierCh=true; }
+          });
+          if(PROFILE_TIERS[r.line.id]){ delete PROFILE_TIERS[r.line.id]; tierCh=true; }
+          r.line.t='core';
+        }
+      } else {
+        r.line.t='alt';
+      }
     } else if(!r.line.t){
       r.line.t=(r.line.k==='p')?'trap':'core';
+    } else if(wantCore && gObj && validComp){
+      const intra = checkBatchCoreConflict(acceptedCoreIdx, gObj.side, gObj.id, r.line.id, validComp);
+      if(intra){
+        r.line.t='alt';
+        batchDemotes.push(`"${r.line.n}" → Alt (conflicts with batch Core "${intra.line.n}")`);
+      }
+    }
+    if(r.line.t==='core' && r.line.k!=='p' && gObj && validComp){
+      recordBatchCore(acceptedCoreIdx, gObj.side, gObj.id, r.line.id, r.line.n, validComp);
+      acceptedCoreIds.add(r.line.id);
     }
     PATCHES.added.push(r.line);
   });
@@ -2198,7 +2363,9 @@ $('pgnImportBtn').addEventListener('click',async()=>{
   buildTabs(); buildStructSel(); buildSel();
   const pgnG=getEffectiveData().find(x=>x.id===gid);
   const pgnAudit=pgnG?auditGroupLines(pgnG.id,pgnG.side,pgnG.lines):[];
-  setMsg(`✅ Imported ${chosen.length} line${chosen.length>1?'s':''} from PGN`+(pgnAudit.length?` · ⚠️ ${pgnAudit.length} audit note(s) — check Share & Sync`:'')+(savedDisk?' · Saved to repertoire.js!':''),pgnAudit.length?'info':'ok');
+  const demMsg = batchDemotes.length ? (` · ⚠️ ${batchDemotes.length} conflicting swap(s) set to Alt`) : '';
+  if(batchDemotes.length) showToast(`${batchDemotes.length} conflicting line(s) demoted to Alt`);
+  setMsg(`✅ Imported ${chosen.length} line${chosen.length>1?'s':''} from PGN`+demMsg+(pgnAudit.length?` · ⚠️ ${pgnAudit.length} audit note(s) — check Share & Sync`:'')+(savedDisk?' · Saved to repertoire.js!':''),(pgnAudit.length||batchDemotes.length)?'info':'ok');
   startLine(true);
 });
 
@@ -2233,6 +2400,7 @@ $('impPackFile').addEventListener('change',e=>{
     try{ await importRepertoirePack(rd.result); }
     catch(err){ setMsg('❌ Pack import failed: '+err.message,'bad'); render(); }
   };
+  rd.onerror=()=>{ setMsg('❌ Could not read pack file.','bad'); render(); };
   rd.readAsText(f); e.target.value='';
 });
 if($('pgnExpFmt')) $('pgnExpFmt').addEventListener('change',e=>{
@@ -2315,6 +2483,7 @@ $('importFile').addEventListener('change',e=>{
     try{ if(await applySavePayload(rd.result)){ setMsg('✅ Imported '+f.name,'ok'); render(); } }
     catch(err){ setMsg('❌ Import failed: '+err.message,'bad'); render(); }
   };
+  rd.onerror=()=>{ setMsg('❌ Could not read backup file.','bad'); render(); };
   rd.readAsText(f); e.target.value='';
 });
 $('clearPatchBtn').addEventListener('click',()=>{
@@ -2336,8 +2505,14 @@ $('clearPatchBtn').addEventListener('click',()=>{
 
 // Desktop keyboard shortcuts
 document.addEventListener('keydown',e=>{
-  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'||e.target.tagName==='SELECT') return;
   if(e.ctrlKey || e.metaKey || e.altKey) return;
+  const tgt = e.target;
+  const tagN = (tgt && tgt.tagName) ? tgt.tagName.toUpperCase() : '';
+  if(tagN==='INPUT'||tagN==='TEXTAREA'||tagN==='SELECT'||(tgt && tgt.isContentEditable)) return;
+  if(typeof isDrillUiPaused==='function' && isDrillUiPaused()) return;
+  if(['repModal','helpModal','profileModal','statsPanel','treePanel','filterPanel'].some(id=>{ const el=$(id); return el && el.style.display!=='none'; })) return;
+  if(document.querySelector && document.querySelector('.drawer.open')) return;
+  if((e.key===' '||e.key==='Enter') && (tagN==='BUTTON'||tagN==='A')) return;
   if(e.key==='ArrowLeft'&&!S.sandbox&&S.mode!=='blitz'&&(S.mode==='learn'||S.done||S.graded)){ e.preventDefault(); jumpToPly(S.ply-1); }
   else if(e.key==='ArrowRight'&&!S.sandbox&&S.mode!=='blitz'&&(S.mode==='learn'||S.done||S.graded)){ e.preventDefault(); jumpToPly(S.ply+1); }
   else if((e.key==='h'||e.key==='H')&&S.mode!=='blitz'&&!S.sandbox){ $('hintBtn').click(); }
@@ -2423,11 +2598,14 @@ updateBackupStatus();
   }
   btn.onclick = () => {
     const open = panel.style.display === 'none';
-    if(open){ if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree(); if($('statsPanel')) $('statsPanel').style.display='none'; if($('statsTogBtn')) $('statsTogBtn').classList.remove('on'); }
     panel.style.display = open ? 'block' : 'none';
+    if(open){
+      if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree();
+      if($('statsPanel')) $('statsPanel').style.display='none';
+      if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+    }
     syncFilterBtn();
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
-    if(open && $('q')) setTimeout(()=>$('q').focus(), 50);
   };
   ['filt','structSel','q'].forEach(id=>{
     const el=$(id); if(el) el.addEventListener('click', ()=>setTimeout(syncFilterBtn, 20));
@@ -2672,7 +2850,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
   setInterval(()=>{
     if(document.visibilityState !== 'visible') return;
     if(Date.now() - lastTouch > 35000) return;
-    const modalOpen = ['profileModal','repModal','helpModal','statsPanel','treePanel'].some(id=>{ const el=$(id); return el && el.style.display!=='none'; });
+    const modalOpen = ['profileModal','repModal','helpModal','statsPanel','treePanel','filterPanel'].some(id=>{ const el=$(id); return el && el.style.display!=='none'; });
     const drawerOpen = !!(document.querySelector && document.querySelector('.drawer.open'));
     if(modalOpen || drawerOpen) return;
     const nowTick = Date.now();
@@ -2980,7 +3158,7 @@ function buildStructureRowsHtml(coreLines, now){
         if(!pe || !pe.moves) continue;
         const st = posErrStatus(pe, now);
         if(!st || (!showFixed && st.tier==='fixed')) continue;
-        const mEntries = Object.entries(pe.moves).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
+        const mEntries = Object.entries(pe.moves).filter(([,v])=>v && typeof v==='object').sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0));
         if(!mEntries.length) continue;
         const [badSan, info] = mEntries[0];
         const totalCnt = mEntries.reduce((s,[,v])=>s+(v.cnt||0), 0);
@@ -3124,19 +3302,25 @@ function buildStructureRowsHtml(coreLines, now){
         '<div class="st-box"><div class="k">Blitz Best</div><div class="v">'+BLITZ_REC.bestScore+' (🔥 '+BLITZ_REC.bestStreak+')</div></div>' +
       '</div>' +
       buildStatsM2CardHtml(coreLines, now) +
-      buildStatsM3CardsHtml(now) +
-      '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span style="display:flex;gap:4px">' +
-        (mistakes.length?'<button id="stSpotAllBtn" class="st-sel" style="color:var(--acc);border-color:var(--acc)">⚡ Spot Drill</button>':'') +
-        '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +
-        '<button id="stFixBtn" class="st-sel">'+(showFixed?'Incl. Fixed':'Active Only')+'</button>' +
-      '</span></div>' + mHtml +
-      '<div class="st-sec st-grp-hd">' +
-        '<div class="st-seg" role="group" aria-label="Breakdown view">' +
-          '<button type="button" class="st-seg-btn'+(grpView==='opening'?' on':'')+'" data-st-gview="opening" aria-pressed="'+(grpView==='opening'?'true':'false')+'">By Opening</button>' +
-          '<button type="button" class="st-seg-btn'+(grpView==='struct'?' on':'')+'" data-st-gview="struct" aria-pressed="'+(grpView==='struct'?'true':'false')+'">By Structure</button>' +
+      '<div class="st-m3-grid">' + buildStatsM3CardsHtml(now) + '</div>' +
+      '<div class="st-lists-grid">' +
+        '<div class="st-list-col">' +
+          '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span class="st-sec-btns">' +
+            (mistakes.length?'<button id="stSpotAllBtn" class="st-sel st-spot-btn">⚡ Spot Drill</button>':'') +
+            '<button id="stScopeBtn" class="st-sel">'+(scope==='all'?'Active':'This Tab')+'</button>' +
+            '<button id="stFixBtn" class="st-sel">'+(showFixed?'Incl. Fixed':'Active Only')+'</button>' +
+          '</span></div>' + mHtml +
         '</div>' +
-        (grpView==='opening' ? '<button id="stGrpTogBtn" class="st-sel">'+(showAllGrp?'All':'Active Only')+'</button>' : '') +
-      '</div>' + grpRows;
+        '<div class="st-list-col">' +
+          '<div class="st-sec st-grp-hd">' +
+            '<div class="st-seg" role="group" aria-label="Breakdown view">' +
+              '<button type="button" class="st-seg-btn'+(grpView==='opening'?' on':'')+'" data-st-gview="opening" aria-pressed="'+(grpView==='opening'?'true':'false')+'">By Opening</button>' +
+              '<button type="button" class="st-seg-btn'+(grpView==='struct'?' on':'')+'" data-st-gview="struct" aria-pressed="'+(grpView==='struct'?'true':'false')+'">By Structure</button>' +
+            '</div>' +
+            (grpView==='opening' ? '<button id="stGrpTogBtn" class="st-sel">'+(showAllGrp?'All':'Active Only')+'</button>' : '') +
+          '</div>' + grpRows +
+        '</div>' +
+      '</div>';
 
     $('stCloseBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
     panel.querySelectorAll('[data-stab]').forEach(b=>b.onclick=()=>{ subTab=b.dataset.stab; renderStatsPanel(); });
@@ -3329,6 +3513,7 @@ renderActiveMixChips();
     const f=e.target.files && e.target.files[0]; if(!f) return;
     const rd=new FileReader();
     rd.onload=()=>{ $('gmText').value=String(rd.result||''); $('gmAnalyzeBtn').click(); };
+    rd.onerror=()=>{ const o=$('gmOut'); if(o){ o.style.display='block'; o.innerHTML='<div class="pv-err">Could not read .pgn file.</div>'; } setMsg('❌ Could not read .pgn file.','bad'); render(); };
     rd.readAsText(f); e.target.value='';
   });
   $('gmAnalyzeBtn').addEventListener('click', ()=>{
@@ -3360,10 +3545,19 @@ renderActiveMixChips();
     const name=($('newProfName').value||'').trim();
     if(!name) return;
     const slug=name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16)||('p'+Date.now().toString(36));
-    if(PROFILES.list.some(p=>p.id===slug)){ switchProfile(slug); modal.style.display='none'; SHOW_FIRST_LAUNCH=false; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return; }
+    if(PROFILES.list.some(p=>p.id===slug)){
+      if(switchProfile(slug) === false) return;
+      modal.style.display='none'; SHOW_FIRST_LAUNCH=false; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return;
+    }
+    const prevList = PROFILES.list.slice();
     PROFILES.list.push({id:slug, name, icon:'♟', preset:'custom'});
     saveProfiles(); $('newProfName').value='';
-    switchProfile(slug); modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+    if(switchProfile(slug) === false){
+      PROFILES.list = prevList;
+      saveProfiles();
+      return;
+    }
+    modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
     openRepCustomizer(true);
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   };

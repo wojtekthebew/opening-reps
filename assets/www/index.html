@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Opening Reps v34</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -12,18 +12,18 @@
     <div class="hleft">
       <h1>♞ Opening Reps</h1>
       <span class="ver">v34</span>
-      <button id="profileBtn" class="prof-pill" title="Switch player profile">♞ Nara ▾</button>
+      <button id="profileBtn" type="button" class="prof-pill" title="Switch player profile"><span class="prof-name">♞ Nara</span><span class="prof-caret" aria-hidden="true">▾</span></button>
     </div>
+    <div id="status"></div>
     <div class="hright">
-      <div id="status"></div>
-      <button id="flipBtn" class="iconBtn" title="Flip Board (F)">🔄</button>
-      <button id="themeBtn" class="iconBtn" title="Switch Board Theme (T)">🎨</button>
-      <button id="muteBtn" class="iconBtn" title="Toggle Sound">🔊</button>
-      <button id="helpBtn" class="iconBtn" title="Gestures">?</button>
+      <button id="flipBtn" type="button" class="iconBtn" aria-label="Flip board" title="Flip Board (F)">🔄</button>
+      <button id="themeBtn" type="button" class="iconBtn" aria-label="Switch board theme" title="Switch Board Theme (T)">🎨</button>
+      <button id="muteBtn" type="button" class="iconBtn" aria-label="Toggle sound" title="Toggle Sound">🔊</button>
+      <button id="helpBtn" type="button" class="iconBtn" aria-label="Gestures and tips" title="Gestures">?</button>
     </div>
   </header>
   <div id="tabs"></div>
-  <div class="row">
+  <div class="row line-row">
     <select id="lineSel"></select>
     <div class="seg" id="modeSeg">
       <button data-mode="drill" class="on">Drill</button>
@@ -31,16 +31,16 @@
       <button data-mode="blitz">Blitz</button>
     </div>
   </div>
-  <div class="row" style="margin-top:4px;flex-wrap:wrap">
+  <div class="row ctl-row">
     <button id="startModeBtn" class="pillTog" title="Start point in Drill: Smart / Full / Branch">Start: Smart</button>
     <button id="spotDrillBtn" class="pillTog" title="Drill only your recurring wrong moves">⚡ Spot Drill</button>
     <button id="sandboxBtn" class="pillTog" title="Free-play both sides offline from the current position">Sandbox</button>
     <button id="treeTogBtn" class="pillTog" title="Browse opening move tree">Tree</button>
     <button id="statsTogBtn" class="pillTog" title="Progress, wrong moves &amp; settings">Stats</button>
     <button id="filterTogBtn" class="pillTog" title="Toggle search, filters &amp; active openings">Filter</button>
-    <div style="flex:1"></div>
+    <div class="ctl-spacer"></div>
     <span id="diskBadge" style="display:none" title="Auto-saving progress.json and repertoire.js to disk">💾 Disk Sync</span>
-    <span id="patchBadge" style="font-size:11px;color:var(--acc);display:none"></span>
+    <span id="patchBadge" style="display:none"></span>
   </div>
   <div id="filterPanel" style="display:none">
     <div class="row">
@@ -112,42 +112,48 @@
     </div>
   </div>
 
-  <div id="title"></div>
-  <div id="submeta"></div>
-  <div id="msg"></div>
-  <div id="mvNoteBox" class="mv-note" style="display:none"></div>
-  <div id="altBranchBar"></div>
-  <div id="dailyBar" style="display:none"></div>
-  <div id="startHintBar" style="display:none"></div>
-  <div id="turnProg" style="display:none"></div>
-  <div id="boardWrap">
-    <div id="board"></div>
-    <svg id="planSvg" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
+  <div class="col-top">
+    <div id="title"></div>
+    <div id="submeta"></div>
+    <div id="msg"></div>
+    <div id="mvNoteBox" class="mv-note" style="display:none"></div>
+    <div id="altBranchBar"></div>
+    <div id="dailyBar" style="display:none"></div>
+    <div id="startHintBar" style="display:none"></div>
+    <div id="turnProg" style="display:none"></div>
   </div>
-  <div class="btns" id="drillBtns">
-    <button id="hintBtn">Hint</button>
-    <button id="checkWrongBtn" style="display:none" title="Inspect your wrong move with offline Stockfish">Check</button>
-    <button id="restartBtn">↺ Restart</button>
-    <button id="nextBtn" class="pri">Next ▶</button>
+  <div class="col-board">
+    <div id="boardWrap">
+      <div id="board"></div>
+      <svg id="planSvg" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div class="btns" id="drillBtns">
+      <button id="hintBtn">Hint</button>
+      <button id="checkWrongBtn" style="display:none" title="Inspect your wrong move with offline Stockfish">Check</button>
+      <button id="restartBtn">↺ Restart</button>
+      <button id="nextBtn" class="pri">Next ▶</button>
+    </div>
+    <div class="btns" id="learnBtns" style="display:none">
+      <button id="prevPlyBtn">◀ Step</button>
+      <button id="nextPlyBtn">Step ▶</button>
+      <button id="learnBranchBtn" style="display:none" title="Jump to opponent's defining branch move">Branch</button>
+      <button id="sparBtn2">⚔️ Spar</button>
+    </div>
+    <div id="sbEngine"><div class="eng-top"><span class="eng-score" id="engScore">0.0</span><div class="eng-bar"><div class="eng-fill" id="engFill"></div></div><span id="engDepth" style="font-size:11px;color:var(--mute)">d0</span></div><div class="eng-pv" id="engPv">Engine ready...</div></div>
+    <div class="btns" id="sbBtnsBelow" style="display:none">
+      <button id="sbUndoBtn2">↩ Undo</button>
+      <button id="sbRedoBtn2">↪ Redo</button>
+      <button id="sbResetBtn2">↺ Reset</button>
+      <button id="sbExitBtn2">✕ Exit</button>
+    </div>
   </div>
-  <div class="btns" id="learnBtns" style="display:none;margin-top:-4px">
-    <button id="prevPlyBtn">◀ Step</button>
-    <button id="nextPlyBtn">Step ▶</button>
-    <button id="learnBranchBtn" style="display:none" title="Jump to opponent's defining branch move">Branch</button>
-    <button id="sparBtn2">⚔️ Spar</button>
+  <div class="col-info">
+    <div id="moves"></div>
+    <div id="bookBar"></div>
+    <div id="idea"></div>
+    <div id="stats"></div>
+    <div id="timeStat"></div>
   </div>
-  <div id="sbEngine"><div class="eng-top"><span class="eng-score" id="engScore">0.0</span><div class="eng-bar"><div class="eng-fill" id="engFill"></div></div><span id="engDepth" style="font-size:11px;color:var(--mute)">d0</span></div><div class="eng-pv" id="engPv">Engine ready...</div></div>
-  <div class="btns" id="sbBtnsBelow" style="display:none">
-    <button id="sbUndoBtn2">↩ Undo</button>
-    <button id="sbRedoBtn2">↪ Redo</button>
-    <button id="sbResetBtn2">↺ Reset</button>
-    <button id="sbExitBtn2">✕ Exit</button>
-  </div>
-  <div id="moves"></div>
-  <div id="bookBar"></div>
-  <div id="idea"></div>
-  <div id="stats"></div>
-  <div id="timeStat"></div>
 
   <!-- Tools: From Games, AI Sync, PGN Study Importer, Share & Backup -->
   <div class="toolbox">
@@ -162,8 +168,8 @@
     <!-- Drawer 0: Expand from my games -->
     <div id="dr-games" class="drawer">
       <div style="font-size:12px;color:var(--mute)">Sync recent Lichess games (cached offline, up to 150) or load a <code>.pgn</code>. Spots recall lapses, unseen book hits, opponent sidelines, transpositions, hesitations &amp; blind spots.</div>
-      <div class="drow">
-        <input id="gmUser" type="text" aria-label="Lichess username" placeholder="Lichess username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" style="flex:1;min-width:110px">
+      <div class="drow gm-top-row">
+        <input id="gmUser" type="text" aria-label="Lichess username" placeholder="Lichess username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         <button type="button" id="gmFetchBtn" class="pri">🌐 Fetch Lichess</button>
         <button type="button" id="gmLoadBtn">📂 Load .pgn</button>
         <button type="button" id="gmClearBtn" style="display:none" title="Clear locally cached Lichess games">Clear</button>
@@ -210,8 +216,8 @@
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--mute);margin-bottom:3px">
           <span id="aiOutInfo">Full export</span>
           <div style="display:flex;gap:5px">
-            <button id="aiSelOutBtn" style="background:#2a3038;color:var(--acc);border:1px solid #3b424d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">Select All</button>
-            <button id="aiCloseOutBtn" style="background:#2a3038;color:var(--mute);border:1px solid #3b424d;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">Hide</button>
+            <button id="aiSelOutBtn" type="button" class="ai-out-btn acc">Select All</button>
+            <button id="aiCloseOutBtn" type="button" class="ai-out-btn">Hide</button>
           </div>
         </div>
         <textarea id="aiOutText" readonly style="height:100px"></textarea>
@@ -256,7 +262,7 @@
 
     <!-- Drawer 3: Share Repertoire & Sync Progress -->
     <div id="dr-bak" class="drawer">
-      <div class="bak-status" id="bakStatus"><span>💾 Backup status...</span><button id="quickBakBtn" class="pri" style="padding:3px 9px;font-size:11.5px;border-radius:6px;cursor:pointer">💾 Quick Backup</button></div>
+      <div class="bak-status" id="bakStatus"><span>💾 Backup status...</span><button id="quickBakBtn" type="button" class="pri bak-btn">💾 Quick Backup</button></div>
       <div class="drow" style="margin-bottom:8px">
         <button id="auditTabBtn">🔍 Audit Current Tab</button>
         <button id="auditAllBtn">🔍 Audit All Tabs</button>
@@ -311,9 +317,9 @@
   </div>
 
   <!-- Gestures & Tips Modal -->
-  <div id="helpModal" class="modal-bg" style="display:none">
+  <div id="helpModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle" style="display:none">
     <div class="modal-card">
-      <div class="modal-hd"><span>Gestures &amp; Tips</span><button id="helpCloseBtn" class="iconBtn">✕</button></div>
+      <div class="modal-hd"><span id="helpModalTitle">Gestures &amp; Tips</span><button id="helpCloseBtn" type="button" class="iconBtn" aria-label="Close">✕</button></div>
       <ul class="modal-list">
         <li><b>Move pieces:</b> Drag or tap a piece, then tap a target square.</li>
         <li><b>Profiles:</b> Tap the player pill at the top to switch between Nara, Yatta, or custom profiles with separate SRS and openings.</li>
@@ -326,9 +332,9 @@
   </div>
 
   <!-- Profile Switcher / First-Launch Picker Modal -->
-  <div id="profileModal" class="modal-bg" style="display:none">
+  <div id="profileModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="profModalTitle" style="display:none">
     <div class="modal-card">
-      <div class="modal-hd"><span id="profModalTitle">Switch Profile</span><button id="profCloseBtn" class="iconBtn">✕</button></div>
+      <div class="modal-hd"><span id="profModalTitle">Switch Profile</span><button id="profCloseBtn" type="button" class="iconBtn" aria-label="Close">✕</button></div>
       <div style="font-size:12.5px;color:var(--mute);margin-bottom:10px">Each profile keeps its own active openings, SRS intervals, mistakes, notes, and study time.</div>
       <div id="profList" class="prof-list"></div>
       <button id="profCustomizeBtn" class="ext-btn" style="width:100%;margin-top:8px">✏️ Pick Core &amp; Sidelines</button>
@@ -340,9 +346,9 @@
   </div>
 
   <!-- v16: 2-Level Core & Sidelines Repertoire Customizer Modal -->
-  <div id="repModal" class="modal-bg" style="display:none">
+  <div id="repModal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="repModalTitle" style="display:none">
     <div class="modal-card rep-card">
-      <div class="modal-hd"><span id="repModalTitle">Core &amp; Sidelines</span><button id="repCloseBtn" class="iconBtn">✕</button></div>
+      <div class="modal-hd"><span id="repModalTitle">Core &amp; Sidelines</span><button id="repCloseBtn" type="button" class="iconBtn" aria-label="Close">✕</button></div>
       <div id="repSummary" class="rep-summary"></div>
       <div id="repPresets" class="rep-presets"></div>
       <div id="repWarn" class="act-warn" style="display:none"></div>

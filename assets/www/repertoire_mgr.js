@@ -516,16 +516,31 @@ async function importRepertoirePack(raw){
   let incomingLines = 0;
   const validGids = new Set(allGroups().map(g=>g.id));
   const newGroups = [];
+  const validTiers = new Set(['core','extra','trap','alt']);
+  const validKinds = new Set(['','g','p']);
+  const isUnsafeKey = k => k==='__proto__' || k==='constructor' || k==='prototype';
+  const isBadId = k => typeof k !== 'string' || !k.trim() || isUnsafeKey(k);
+  const hasUnsafeOwnKey = o => Object.keys(o).some(isUnsafeKey);
   groups.forEach(g=>{
-    if(!g.id) throw new Error('Missing group id');
+    if(!g || typeof g !== 'object' || Array.isArray(g) || hasUnsafeOwnKey(g) || isBadId(g.id)) throw new Error('Missing or invalid group id');
     if(!validGids.has(g.id)){
-      if(g.name && (g.side==='w'||g.side==='b')){
+      if(typeof g.name==='string' && g.name.trim() && (g.side==='w'||g.side==='b')){
+        if(g.k!==undefined && !validKinds.has(g.k)) throw new Error('Invalid group kind k="'+g.k+'" for: '+g.id);
         const ng = {id:g.id, name:g.name, side:g.side, ...(g.k?{k:g.k}:{}), lines:[]};
         newGroups.push(ng);
         validGids.add(g.id);
       } else throw new Error('Unknown group id: '+g.id);
     }
+    if(g.lines!==undefined && !Array.isArray(g.lines)) throw new Error('Invalid lines array in group: '+g.id);
     (g.lines||[]).forEach(l=>{
+      if(!l || typeof l !== 'object' || Array.isArray(l) || hasUnsafeOwnKey(l)) throw new Error('Invalid line entry in group: '+g.id);
+      if(isBadId(l.id)) throw new Error('Missing or invalid line id in group: '+g.id);
+      if(typeof l.n !== 'string' || !l.n.trim()) throw new Error('Missing line name (n) for: '+l.id);
+      if(typeof l.m !== 'string' || !l.m.trim()) throw new Error('Missing line moves (m) for: '+l.id);
+      if(l.k!==undefined && !validKinds.has(l.k)) throw new Error('Invalid kind k="'+l.k+'" for: '+l.id);
+      if(l.t!==undefined && !validTiers.has(l.t)) throw new Error('Invalid tier t="'+l.t+'" for: '+l.id);
+      if(l.p!==undefined && (!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeOwnKey(l.p))) throw new Error('Invalid plan object (p) for: '+l.id);
+      if(l.c!==undefined && (!l.c || typeof l.c !== 'object' || Array.isArray(l.c) || hasUnsafeOwnKey(l.c))) throw new Error('Invalid comments object (c) for: '+l.id);
       const c=compile(l);
       if(c.err) throw new Error('Illegal move in pack: '+c.err);
       incomingLines++;
@@ -545,7 +560,9 @@ async function importRepertoirePack(raw){
   }
   const eff = getEffectiveData();
   const byId = new Map();
-  eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, l)));
+  eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g, l})));
+  const baseById = new Map();
+  DATA.forEach(g=>g.lines.forEach(l=>baseById.set(l.id, {g, l})));
   let added=0, updated=0, removed=0, tierCh=false;
 
   groups.forEach(ig=>{
@@ -563,19 +580,51 @@ async function importRepertoirePack(raw){
       });
     }
     (ig.lines||[]).forEach(il=>{
-      const ex = byId.get(il.id);
-      if(!ex){
+      const safeIl = {id:il.id, n:il.n, m:il.m, i:typeof il.i==='string'?il.i:''};
+      if(il.k!==undefined) safeIl.k=il.k;
+      if(il.t!==undefined) safeIl.t=il.t;
+      if(il.p!==undefined) safeIl.p=il.p;
+      if(il.c!==undefined) safeIl.c=il.c;
+      const exEntry = byId.get(il.id);
+      if(!exEntry){
         PATCHES.removed = PATCHES.removed.filter(id=>id!==il.id);
         PATCHES.added = PATCHES.added.filter(x=>x.id!==il.id);
-        PATCHES.added.push({gid:ig.id, ...il});
+        const baseHit = baseById.get(il.id);
+        if(baseHit && baseHit.g.id === ig.id){
+          PATCHES.updated[il.id] = Object.assign({}, PATCHES.updated[il.id]||{}, safeIl);
+        } else {
+          PATCHES.added.push({gid:ig.id, ...safeIl});
+        }
         added++;
-      } else if(ex.m!==il.m || ex.n!==il.n || (ex.i||'')!==(il.i||'') || (ex.k||'')!==(il.k||'') || (ex.t||'')!==(il.t||'') || JSON.stringify(ex.p||{})!==JSON.stringify(il.p||{}) || JSON.stringify(ex.c||{})!==JSON.stringify(il.c||{})){
-        if(il.m && ex.m !== il.m) syncSrsOnLineMoveChange(il.id, ex.m, il.m, false);
-        if(il.t && PROFILE_TIERS[il.id]){ delete PROFILE_TIERS[il.id]; tierCh=true; }
-        const inAdd = PATCHES.added.find(x=>x.id===il.id);
-        if(inAdd) Object.assign(inAdd, {gid:ig.id, ...il});
-        else PATCHES.updated[il.id] = Object.assign({}, PATCHES.updated[il.id]||{}, il);
-        updated++;
+      } else {
+        const ex = exEntry.l;
+        const movedGroup = exEntry.g.id !== ig.id;
+        if(movedGroup || ex.m!==safeIl.m || ex.n!==safeIl.n || (ex.i||'')!==(safeIl.i||'') || (ex.k||'')!==(safeIl.k||'') || (ex.t||'')!==(safeIl.t||'') || JSON.stringify(ex.p||{})!==JSON.stringify(safeIl.p||{}) || JSON.stringify(ex.c||{})!==JSON.stringify(safeIl.c||{})){
+          if(safeIl.m && ex.m !== safeIl.m) syncSrsOnLineMoveChange(il.id, ex.m, safeIl.m, false);
+          if(safeIl.t && PROFILE_TIERS[il.id]){ delete PROFILE_TIERS[il.id]; tierCh=true; }
+          const baseHit = baseById.get(il.id);
+          if(movedGroup){
+            if(baseHit && baseHit.g.id === ig.id){
+              PATCHES.removed = PATCHES.removed.filter(id=>id!==il.id);
+              PATCHES.added = PATCHES.added.filter(x=>x.id!==il.id);
+              PATCHES.updated[il.id] = Object.assign({}, PATCHES.updated[il.id]||{}, safeIl);
+            } else if(baseHit){
+              delete PATCHES.updated[il.id];
+              if(!PATCHES.removed.includes(il.id)) PATCHES.removed.push(il.id);
+              PATCHES.added = PATCHES.added.filter(x=>x.id!==il.id);
+              PATCHES.added.push({gid:ig.id, ...safeIl});
+            } else {
+              const inAdd = PATCHES.added.find(x=>x.id===il.id);
+              if(inAdd) Object.assign(inAdd, {gid:ig.id, ...safeIl});
+              else PATCHES.added.push({gid:ig.id, ...safeIl});
+            }
+          } else {
+            const inAdd = PATCHES.added.find(x=>x.id===il.id);
+            if(inAdd) Object.assign(inAdd, {gid:ig.id, ...safeIl});
+            else PATCHES.updated[il.id] = Object.assign({}, PATCHES.updated[il.id]||{}, safeIl);
+          }
+          updated++;
+        }
       }
     });
   });
@@ -607,11 +656,14 @@ function validateAIPatch(raw){
   const byId=new Map();
   eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g,l})));
 
-  const excludeIds = new Set([...remove, ...update.filter(u => (u.t && u.t !== 'core') || u.m).map(u => u.id), ...add.filter(a=>a.id).map(a=>a.id)]);
+  const excludeIds = new Set([...remove.filter(id=>typeof id==='string'&&id.trim()), ...update.filter(u => u && typeof u==='object' && ((u.t && u.t !== 'core') || u.m)).map(u => u.id), ...add.filter(a=>a && typeof a==='object' && a.id).map(a=>a.id)]);
   const batchIdx = {w:new Map(), b:new Map()};
-  const checkBatchConflict = (side, gid, selfId, c) => {
-    const map = batchIdx[side];
+  const swapBatchIdx = {w:new Map(), b:new Map()};
+  const checkConflictIdx = (idxMap, side, gid, selfId, c) => {
+    const map = idxMap[side];
     const inAct = S.activeGids.includes(gid);
+    let first = null;
+    const hitIds = [];
     for(let k=(side==='w'?0:1); k<c.moves.length; k+=2){
       const arr = map.get(c.keys[k]); if(!arr) continue;
       const mv = c.moves[k];
@@ -619,20 +671,35 @@ function validateAIPatch(raw){
         if(e.id===selfId) continue;
         if(inAct ? !S.activeGids.includes(e.gid) : e.gid!==gid) continue;
         if(e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||'')) continue;
-        return { ply:k, san:e.san, line:{id:e.id, n:e.n}, lineIds:[e.id] };
+        if(!first) first = { ply:k, san:e.san, line:{id:e.id, n:e.n} };
+        if(!hitIds.includes(e.id)) hitIds.push(e.id);
       }
     }
-    return null;
+    return first ? { ...first, lineIds:hitIds } : null;
   };
-  const addToBatchIdx = (side, gid, id, n, c) => {
-    const map = batchIdx[side];
+  const checkBatchConflict = (side, gid, selfId, c) => checkConflictIdx(batchIdx, side, gid, selfId, c);
+  const addToConflictIdx = (idxMap, side, gid, id, n, c) => {
+    const map = idxMap[side];
     for(let k=(side==='w'?0:1); k<c.moves.length; k+=2){
       let arr = map.get(c.keys[k]);
       if(!arr){ arr=[]; map.set(c.keys[k], arr); }
       arr.push({gid, id, n, move:c.moves[k], san:c.sans[k]});
     }
   };
+  const addToBatchIdx = (side, gid, id, n, c) => addToConflictIdx(batchIdx, side, gid, id, n, c);
+  const recordSwapConflict = (item, label, side, gid, id, c, cf) => {
+    item._conflict = { ply: cf.ply, newSan: c.sans[cf.ply], oldSan: cf.san, lineId: cf.line.id, lineName: cf.line.n, lineIds: cf.lineIds, count: cf.lineIds.length };
+    item._res = 'alt';
+    const bcf = checkConflictIdx(swapBatchIdx, side, gid, id, c);
+    if(bcf){
+      const mv = Math.floor(bcf.ply/2)+1+(bcf.ply%2?'...':'.');
+      item._conflict.batchConflict = { ply: bcf.ply, newSan: c.sans[bcf.ply], oldSan: bcf.san, lineId: bcf.line.id, lineName: bcf.line.n, lineIds: bcf.lineIds };
+      warns.push(`Intra-batch Core conflict: "${label}" (${mv}${c.sans[bcf.ply]}) also conflicts with "${bcf.line.n}" (${mv}${bcf.san}) — if both are swapped to Core, only one can stay Core (the later item will remain Alt).`);
+    }
+    addToConflictIdx(swapBatchIdx, side, gid, id, label, c);
+  };
   add.forEach((a,idx)=>{
+    if(!a || typeof a !== 'object' || Array.isArray(a)){ errs.push(`Add #${idx+1}: invalid entry`); return; }
     if(!a.gid || !validGids.has(a.gid)) errs.push(`Add #${idx+1}: invalid gid "${a.gid}" (valid: ${[...validGids].join(', ')})`);
     if(!a.n || !a.m) errs.push(`Add #${idx+1}: missing name (n) or moves (m)`);
     if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${a.k}" (use "", "g", or "p")`);
@@ -648,24 +715,25 @@ function validateAIPatch(raw){
             : findCoreConflictRaw(g.side, c.keys, c.moves, a.id, {sameGidOnly:g.id, excludeIds}))
             || checkBatchConflict(g.side, g.id, a.id, c);
           if(cf){
-            a._conflict = { ply: cf.ply, newSan: c.sans[cf.ply], oldSan: cf.san, lineId: cf.line.id, lineName: cf.line.n, lineIds: cf.lineIds, count: cf.lineIds.length };
-            a._res = 'alt';
             const msg = cf.lineIds.length > 1
               ? `Core conflict: "${a.n}" plays ${c.sans[cf.ply]} where ${cf.lineIds.length} Core lines (e.g. "${cf.line.n}") play ${cf.san} — pick resolution below.`
               : `Core conflict: "${a.n}" plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san} — pick resolution below.`;
             warns.push(msg);
+            recordSwapConflict(a, a.n, g.side, g.id, a.id, c, cf);
           } else {
             addToBatchIdx(g.side, g.id, a.id, a.n, c);
           }
         }
       }
     }
-    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${a.t}" (use core, extra, trap)`);
+    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${a.t}" (use core, extra, trap, alt)`);
   });
   update.forEach((u,idx)=>{
+    if(!u || typeof u !== 'object' || Array.isArray(u)){ errs.push(`Update #${idx+1}: invalid entry`); return; }
     if(!u.id || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${u.id}"`);
     else {
       if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${u.k}" (use "", "g", or "p")`);
+      if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${u.t}" (use core, extra, trap, alt)`);
       const entry = byId.get(u.id);
       const merged = {...entry.l, ...u};
       delete u._conflict; delete u._res;
@@ -681,9 +749,8 @@ function validateAIPatch(raw){
               : findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {sameGidOnly:g.id, excludeIds}))
               || checkBatchConflict(g.side, g.id, u.id, c);
             if(cf){
-              u._conflict = { ply: cf.ply, newSan: c.sans[cf.ply], oldSan: cf.san, lineId: cf.line.id, lineName: cf.line.n, lineIds: cf.lineIds, count: cf.lineIds.length };
-              u._res = 'alt';
               warns.push(`Core conflict on update "${merged.n}": plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san}.`);
+              recordSwapConflict(u, merged.n, g.side, g.id, u.id, c, cf);
             } else {
               addToBatchIdx(g.side, g.id, u.id, merged.n, c);
             }
@@ -692,8 +759,9 @@ function validateAIPatch(raw){
       }
     }
   });
-  remove.forEach(id=>{
-    if(!byId.has(id)) warns.push(`Remove "${id}": not found (ignored).`);
+  remove.forEach((id,idx)=>{
+    if(typeof id !== 'string' || !id.trim()) errs.push(`Remove #${idx+1}: invalid id (must be a non-empty string).`);
+    else if(!byId.has(id)) warns.push(`Remove "${id}": not found (ignored).`);
   });
 
   if(!errs.length){
@@ -1541,6 +1609,8 @@ function refreshLiveScanResolution(scanObj){
 function recomputeGameScan(){
   if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length){
     GAME_SCAN = analyzeGames(GAME_CACHE.games, GAME_CACHE.user, S.gmFilter);
+  } else if(typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.source === 'raw'){
+    if(typeof refreshLiveScanResolution === 'function') refreshLiveScanResolution(GAME_SCAN);
   } else {
     GAME_SCAN = null;
   }
@@ -1643,7 +1713,7 @@ function renderRepCustomizer(){
     warn.style.display = 'block';
     warn.innerHTML = '<b>Conflict in active Core:</b> ' + conflicts.slice(0,3).map(c=>{
       const mv = Math.floor(c.ply/2)+1+(c.ply%2?'...':'.');
-      return escHtml(c.a.group)+' ('+mv+' '+c.sanA+') vs '+escHtml(c.b.group)+' ('+mv+' '+c.sanB+')';
+      return escHtml(c.a.group)+' ('+mv+' '+escHtml(c.sanA)+') vs '+escHtml(c.b.group)+' ('+mv+' '+escHtml(c.sanB)+')';
     }).join(' · ');
   } else {
     warn.style.display = 'none';
@@ -1676,7 +1746,7 @@ function renderRepCustomizer(){
       }).join('') +
     '</div>') : '';
 
-    return '<div class="rm-grp'+(cf?' conflict':'')+'">' +
+    return '<div class="rm-grp'+(cf?' conflict':'')+(exp?' is-exp':'')+'">' +
       '<div class="rm-top">' +
         '<div class="rm-info"><div class="rm-name">'+escHtml(g.name)+'</div><div class="rm-cnt">'+gc+' Core · '+gs+' Side'+(go?' · '+go+' skip':'')+'</div></div>' +
         (gm!=='off' ? '<button class="rm-star'+(isFocused?' on':'')+'" data-rfocus="'+escHtml(g.id)+'" title="Focus opening (2:1 new-line priority)">'+(isFocused?'★':'☆')+'</button>' : '') +
@@ -1733,7 +1803,7 @@ function renderRepCustomizer(){
     };
   });
   body.querySelectorAll('[data-rq]').forEach(inp=>{
-    inp.oninput = () => { REP_UI.qByGid[inp.dataset.rq] = inp.value; const pos=inp.selectionStart; const gid=inp.dataset.rq; renderRepCustomizer(); const nx=body.querySelector('[data-rq="'+gid+'"]'); if(nx){ nx.focus(); try{ nx.setSelectionRange(pos,pos); }catch(e){} } };
+    inp.oninput = () => { REP_UI.qByGid[inp.dataset.rq] = inp.value; const pos=inp.selectionStart; const gid=inp.dataset.rq; renderRepCustomizer(); let nx=null; const rqs=body.querySelectorAll('[data-rq]'); for(let i=0;i<rqs.length;i++){ if(rqs[i].dataset.rq===gid){ nx=rqs[i]; break; } } if(nx){ nx.focus(); try{ nx.setSelectionRange(pos,pos); }catch(e){} } };
   });
   body.querySelectorAll('[data-rba]').forEach(b=>{
     b.onclick = () => {

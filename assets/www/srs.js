@@ -247,7 +247,14 @@ function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
   }
   if(forceReset){
     invalidateDivergingPosOnMoveChange(oldM, newM, true);
-    delete ST[id]; refreshDailySnap(); save(); return 'reset';
+    delete ST[id];
+    if(typeof S !== 'undefined' && S){
+      if(Array.isArray(S.retryQ)) S.retryQ = S.retryQ.filter(x => x !== id);
+      if(S.retryPly && typeof S.retryPly === 'object') delete S.retryPly[id];
+      if(S.retryLeft && typeof S.retryLeft === 'object') delete S.retryLeft[id];
+      if(S.spotOnly && typeof S.spotOnly.delete === 'function') S.spotOnly.delete(id);
+    }
+    refreshDailySnap(); save(); return 'reset';
   }
   const oldT = parseMoveTokens(oldM), newT = parseMoveTokens(newM);
   if(oldT.length === newT.length && oldT.every((t,i)=>t===newT[i])) return 'same';
@@ -306,7 +313,7 @@ function gradeAnki(l, quality, opts){
   const before = {
     state: r.state, ivl: r.ivl||0, S: r.S||0, D: r.D||5.0, ease: r.ease||2.5,
     lastRev: r.lastRev||0, reps: r.reps||0, lapses: r.lapses||0, prevIvl: r.prevIvl||0,
-    postRelearnS: r.postRelearnS||0, step: r.step||0, due: r.due||0, s: r.s||0, leech: r.leech||0,
+    postRelearnS: r.postRelearnS||0, step: r.step||0, due: r.due||0, s: r.s||0, leech: r.leech||0, seen: r.seen?1:0,
     hardRun: r.hardRun||0, partialRun: r.partialRun||0, dDay: r.dDay||'', dDayBump: r.dDayBump||0,
     warmupPending: r.warmupPending?1:0, learnTs: r.learnTs||0, partialTs: r.partialTs||0, prePartialD: r.prePartialD||0, pendingS: r.pendingS||0,
     extPending: r.extPending?1:0, extFromPly: r.extFromPly||0, modTs: r.modTs||0
@@ -338,7 +345,7 @@ function gradeAnki(l, quality, opts){
     const steps = cfg.learnSteps;
     const curStep = Math.min(r.step||0, steps.length - 1);
     const earlyTol = Math.min(5 * MIN, steps[curStep] * MIN * 0.5);
-    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < earlyTol)));
+    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
     if(q === 'good'){
@@ -404,7 +411,7 @@ function gradeAnki(l, quality, opts){
     const rSteps = cfg.relearnSteps;
     const curStep = Math.min(r.step||0, rSteps.length - 1);
     const earlyTol = Math.min(5 * MIN, rSteps[curStep] * MIN * 0.5);
-    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < earlyTol)));
+    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
     if(q === 'good'){
@@ -473,8 +480,8 @@ function gradeAnki(l, quality, opts){
     const wasDue = !prevDue || prevDue <= now;
     R = fsrsR(elapsedDays, prevS);
     const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
-    const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && (now - r.learnTs) < extTol)));
-    const isReviewWarm = !!(r.learnTs && (now - r.learnTs) < 5 * MIN);
+    const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < extTol)));
+    const isReviewWarm = !!(r.learnTs && now >= r.learnTs && (now - r.learnTs) < 5 * MIN);
     const isExtEarly = !!(r.extPending && prevDue > now && (prevDue - now) > extTol);
     delete r.warmupPending;
     const awaitingPartialConfirm = !!(r.partialTs && !isSameStudyDay);
@@ -491,8 +498,8 @@ function gradeAnki(l, quality, opts){
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
         delete r.extPending;
-        r.S = Math.max(1, prevS);
-        r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+        r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
+        r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         r.due = snapToStudyDay(now, r.ivl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
       } else if(isReviewWarm){
@@ -547,8 +554,8 @@ function gradeAnki(l, quality, opts){
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
         delete r.extPending;
-        r.S = Math.max(1, prevS);
-        r.ivl = Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+        r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
+        r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         r.due = snapToStudyDay(now, r.ivl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
       } else if(isReviewWarm){
@@ -696,6 +703,7 @@ function overrideLastGrade(mode, opts){
   if(b.extPending) r.extPending = 1; else delete r.extPending;
   if(b.extFromPly) r.extFromPly = b.extFromPly; else delete r.extFromPly;
   if(b.modTs) r.modTs = b.modTs; else delete r.modTs;
+  if(b.seen) r.seen = 1; else delete r.seen;
   if(mode === 'easy'){
     const ep = easyPreviewIvl(b, now, cfg);
     r.state = 'review'; r.step = 0;
@@ -711,7 +719,7 @@ function overrideLastGrade(mode, opts){
     }
     r.lastRev = now; r.modTs = now;
     r.s = Math.max(1, (b.s||0) + 1);
-    if(b.state === 'review' && r.s >= 3 && (r.lapses || 0) > 0){
+    if(b.state === 'review' && !b.extPending && r.s >= 3 && (r.lapses || 0) > 0){
       r.lapses--;
       if(r.lapses < cfg.leechAt) r.leech = 0;
     }
@@ -756,7 +764,9 @@ function overrideLastGrade(mode, opts){
       waitMin = cfg.learnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     }
-    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.modTs = now;
+    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+    if(!(b.state === 'review' && b.extPending)) delete r.extFromPly;
+    r.modTs = now;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     r.ease = mirrorEaseFromD(r.D);
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
@@ -865,17 +875,18 @@ function seedPosM(){
   let ch = false;
   const now = Date.now();
   Object.keys(POS_ERR).forEach(pk=>{
+    if(pk === '_migrated' || !isSafeMapKey(pk)) return;
     const e = POS_ERR[pk];
-    if(pk !== '_migrated' && e && (e.streak||0) >= 3 && !POS_M[pk]){
+    if(isPlainObj(e) && (e.streak||0) >= 3 && !hasOwn(POS_M, pk)){
       const s0 = e.streak >= 5 ? 25 : e.streak >= 4 ? 12 : 6;
       POS_M[pk] = { ok:e.streak, last:e.lastOk || now, bad:0, S:s0 };
       ch = true;
     }
   });
   Object.keys(POS_M).forEach(pk=>{
-    if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled') return;
+    if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled' || !isSafeMapKey(pk)) return;
     const e = POS_M[pk];
-    if(!e || typeof e !== 'object') return;
+    if(!isPlainObj(e)) return;
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
     if(!e.last && (e.ok||0) >= 3){ e.last = now; ch = true; }
   });
@@ -909,14 +920,19 @@ function seedPosM(){
   }
   if(ch) savePosM();
 }
-function mergePosM(inc){
-  Object.keys(inc||{}).forEach(pk=>{
-    if(pk === '_m33ScReconciled'){ POS_M._m33ScReconciled = 1; return; }
-    if(pk === '_m33DrReconciled'){ POS_M._m33DrReconciled = 1; return; }
-    const a=inc[pk]; if(!a || typeof a!=='object') return;
-    const c=POS_M[pk];
-    if(!c || typeof c !== 'object'){
-      POS_M[pk]={ok:a.ok||0, last:a.last||0, bad:a.bad||0, S:a.S||posStability(a), ...(a.mv?{mv:a.mv}:{})};
+function mergePosMInto(base, inc){
+  const out = sanitizePosMMap(base);
+  if(!isPlainObj(inc)) return out;
+  Object.keys(inc).forEach(pk=>{
+    if(!isSafeMapKey(pk)) return;
+    if(pk === '_m33ScReconciled'){ out._m33ScReconciled = 1; return; }
+    if(pk === '_m33DrReconciled'){ out._m33DrReconciled = 1; return; }
+    const rawA = inc[pk];
+    const a = sanitizePosMEntry(rawA);
+    if(!a) return;
+    const c = hasOwn(out, pk) && isPlainObj(out[pk]) ? out[pk] : null;
+    if(!c){
+      out[pk] = a;
       return;
     }
     const prevOk = c.ok || 0;
@@ -925,25 +941,30 @@ function mergePosM(inc){
     const aBad = a.bad || 0, cBad = c.bad || 0;
     const aFailedLatest = !!(aBad && aBad >= aLast);
     const cFailedLatest = !!(cBad && cBad >= cLast);
+    const rawAS = (typeof rawA.S === 'number' && Number.isFinite(rawA.S) && rawA.S > 0) ? rawA.S : 0;
     if(aLast > cLast){
       const moveChanged = !!(a.mv && c.mv && a.mv !== c.mv);
       c.ok = a.ok || 0;
       c.last = aLast;
-      const aS = a.S || posStability(a);
-      c.S = aFailedLatest ? (a.S || 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
+      const aS = rawAS > 0 ? rawAS : posStability(a);
+      c.S = aFailedLatest ? (rawAS > 0 ? rawAS : 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
       if(aFailedLatest) delete c.mv;
       else if(a.mv) c.mv = a.mv;
     } else if(aLast === cLast){
-      if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = a.S || 0.5; delete c.mv; }
+      if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = rawAS > 0 ? rawAS : 0.5; delete c.mv; }
       else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
       else {
         c.ok = Math.max(prevOk, a.ok || 0);
-        c.S = Math.max(prevS, a.S || posStability(a));
+        c.S = Math.max(prevS, rawAS > 0 ? rawAS : posStability(a));
         if(a.mv || c.mv) c.mv = a.mv || c.mv;
       }
     }
     c.bad = Math.max(cBad, aBad);
   });
+  return out;
+}
+function mergePosM(inc){
+  POS_M = mergePosMInto(POS_M, inc);
   savePosM();
 }
 function migratePosKeysForLegalEp(){
@@ -964,8 +985,8 @@ function migratePosKeysForLegalEp(){
 }
 
 function queueDueReviews(now){ return ALL.filter(l=>isQueueLine(l)&&!isNew(l)&&isDue(l,now)); }
-function effectiveNewCap(){
-  const now=Date.now(), base=getDailyNewCap();
+function effectiveNewCap(nowOpt){
+  const now=(typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now(), base=getDailyNewCap();
   const dueArr=queueDueReviews(now), dueIds=new Set(dueArr.map(l=>l.id));
   let workedRev=0;
   if(DAILY_STAT && DAILY_STAT.day===localDayKey(new Date(now)) && DAILY_STAT.snap && DAILY_STAT.snap.v===6){
@@ -979,7 +1000,7 @@ function effectiveNewCap(){
   }
   const dueRev=dueArr.length + workedRev;
   const auto = dueRev>30 ? 0 : (dueRev>15 ? Math.ceil(base/2) : base);
-  return auto + getTodayNewBonus();
+  return auto + getTodayNewBonus(now);
 }
 function budgetSec(){ return (S.budgetMin||25)*60; }
 function todaySec(){ return (STUDY_TIME.days && STUDY_TIME.days[localDayKey()]) || 0; }
@@ -1086,12 +1107,12 @@ function snapLineCostSec(l, eff){
   const r = recOf(l);
   return isLearning(r) ? Math.round(eff * 2.5) : eff;
 }
-function ensureDailySnap(){
-  const dk=localDayKey();
+function ensureDailySnap(nowOpt){
+  const now=(typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const dk=localDayKey(new Date(now));
   if(DAILY_STAT.day===dk && DAILY_STAT.snap && DAILY_STAT.snap.v===6) return DAILY_STAT.snap;
   if(!ALL.length) return null;
-  const now=Date.now();
-  const newAllow=Math.min(effectiveNewCap(), getNewToday() + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
+  const newAllow=Math.min(effectiveNewCap(now), getNewToday(now) + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
   const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
   const allDue=queueDueReviews(now);
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
@@ -1135,7 +1156,7 @@ function refreshDailySnap(){
   });
   const doneRevCount=doneIds.filter(id=>oldRevSet.has(id)).length;
   const pendingRevIds=pendingIds.filter(id=>oldRevSet.has(id) || !!recOf(byId.get(id)).extPending);
-  const newAllow=Math.min(effectiveNewCap(), getNewToday() + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
+  const newAllow=Math.min(effectiveNewCap(now), getNewToday(now) + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
   const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
   const allDue=queueDueReviews(now).filter(l=>!oldNewSet.has(l.id));
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
@@ -1155,8 +1176,9 @@ function refreshDailySnap(){
   saveDailyStat();
 }
 function dailyProgress(nowOpt){
-  const sn=ensureDailySnap(); if(!sn) return {done:0,target:0,left:0,rolled:0,estSec:0};
-  const now=nowOpt||Date.now(), eff=effLineSec(), rollover=nextStudyDayStart(now), byId=new Map(ALL.map(l=>[l.id,l]));
+  const now=(typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const sn=ensureDailySnap(now); if(!sn) return {done:0,target:0,left:0,rolled:0,estSec:0};
+  const eff=effLineSec(), rollover=nextStudyDayStart(now), byId=new Map(ALL.map(l=>[l.id,l]));
   const idSet=new Set();
   let done=0, tgt=0, estSec=0;
   (sn.ids||[]).forEach(id=>{
@@ -1175,7 +1197,7 @@ function dailyProgress(nowOpt){
     else estSec += snapLineCostSec(l, eff);
   });
   const newTarget=Math.max(sn.newAllow||0, trackedNew.length);
-  const untrackedStarted=Math.max(0, Math.min(getNewToday(), sn.newAllow||0) - trackedNew.length);
+  const untrackedStarted=Math.max(0, Math.min(getNewToday(now), sn.newAllow||0) - trackedNew.length);
   const totalNewDone=Math.min(newTarget, newDone + untrackedStarted);
   estSec += Math.max(0, newTarget - trackedNew.length - untrackedStarted) * eff * 2;
   const totalDone=done + totalNewDone;
@@ -1190,7 +1212,7 @@ function noteLineTime(sec){
 function checkDailyGoal(){
   const now=Date.now(), dk=localDayKey(new Date(now)), p=dailyProgress(now);
   let newlyHit=false;
-  if((p.left===0 || isBudgetHit()) && DAILY_STAT.lastGoalDay!==dk){
+  if(((p.target>0 && p.left===0) || isBudgetHit()) && DAILY_STAT.lastGoalDay!==dk){
     const yk=(typeof prevStudyDayKey==='function') ? prevStudyDayKey(now) : localDayKey(new Date(now-DAY));
     DAILY_STAT.streak=(DAILY_STAT.lastGoalDay===yk)?((DAILY_STAT.streak||0)+1):1;
     DAILY_STAT.lastGoalDay=dk;

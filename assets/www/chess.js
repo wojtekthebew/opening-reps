@@ -32,7 +32,7 @@ function attacked(pos,s,by){
   for(let i=0;i<64;i++){const p=pos.b[i]; if(p&&colorOf(p)===by&&attacks(pos,i,s)) return true;}
   return false;
 }
-function inCheck(pos,c){ return attacked(pos,pos.b.indexOf(c==='w'?'K':'k'),c==='w'?'b':'w'); }
+function inCheck(pos,c){ const s=pos.b.indexOf(c==='w'?'K':'k'); if(s<0) return false; return attacked(pos,s,c==='w'?'b':'w'); }
 
 function canMove(pos,from,to){
   const p=pos.b[from]; if(!p||colorOf(p)!==pos.turn||from===to) return false;
@@ -358,12 +358,15 @@ function parseFEN(fen){
   for(let i=0;i<8;i++){
     let f=0; const r=7-i;
     for(const ch of rows[i]){
-      if(/\d/.test(ch)) f+=+ch;
-      else { if(f>7) return null; b[r*8+f]=ch; f++; }
+      if(/[1-8]/.test(ch)) f+=+ch;
+      else if(/^[pnbrqkPNBRQK]$/.test(ch)){ if(f>7) return null; b[r*8+f]=ch; f++; }
+      else return null;
     }
+    if(f!==8) return null;
   }
   const cs=parts[2]||'-';
-  return {b, turn:parts[1]==='b'?'b':'w', cr:{K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0}, ep:(parts[3]&&parts[3]!=='-')?sqi(parts[3]):-1};
+  const epStr=(parts[3]&&/^[a-h][36]$/.test(parts[3]))?parts[3]:'';
+  return {b, turn:parts[1]==='b'?'b':'w', cr:{K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0}, ep:epStr?sqi(epStr):-1};
 }
 
 function tokenizePgnBody(body){
@@ -397,14 +400,14 @@ function tokenizePgnBody(body){
 function parsePgnTree(tokensArr){
   const root={san:null, children:[], comment:'', bad:false};
   let idx=0;
-  function parseSeq(parent){
+  function parseSeq(parent, depth){
     let cur=parent, prevParent=parent, pendingCom='';
     while(idx<tokensArr.length){
       const tk=tokensArr[idx];
-      if(tk.t===')'){ idx++; return; }
+      if(tk.t===')'){ idx++; if(depth===0) continue; return; }
       if(tk.t==='('){
         idx++;
-        parseSeq(prevParent);
+        parseSeq(prevParent, depth+1);
         continue;
       }
       if(tk.t==='com'){
@@ -427,7 +430,7 @@ function parsePgnTree(tokensArr){
       }
     }
   }
-  parseSeq(root);
+  parseSeq(root, 0);
   return root;
 }
 
@@ -437,7 +440,10 @@ function parsePgnStudy(raw, gid, opts){
   const side=g.side;
   const games=splitPgnGames(raw);
   const results=[], warns=[];
-  const existingMoves=new Set((g.ok||[]).map(l=>l.sans.map(x=>x.replace(/[+#!?]/g,'')).join(' ')));
+  const canonSansOf=mvs=>{ let p=startPos(); return mvs.map(m=>{ const s=moveToSAN(p,m); p=makeMove(p,m); return s; }); };
+  const sigOf=sansArr=>sansArr.map(x=>x.replace(/[+#!?]/g,'')).join(' ');
+  const buildExistSet=grp=>new Set((grp.ok||[]).map(l=>sigOf(l.moves?canonSansOf(l.moves):l.sans)));
+  const existingMoves=buildExistSet(g);
   const batchMoves=new Set();
 
   games.forEach((gm, gIdx)=>{
@@ -456,7 +462,7 @@ function parsePgnStudy(raw, gid, opts){
     const root=parsePgnTree(toks);
     const leaves=[];
     const gObj=grpList.find(x=>x.id===lineGid)||g;
-    const exist=lineGid===gid?existingMoves:new Set((gObj.ok||[]).map(l=>l.sans.map(x=>x.replace(/[+#!?]/g,'')).join(' ')));
+    const exist=lineGid===gid?existingMoves:buildExistSet(gObj);
 
     function walk(node, path, lastComment, arrows, plyComments){
       const kids=node.children;
@@ -486,7 +492,7 @@ function parsePgnStudy(raw, gid, opts){
         const endSide=(sans.length%2===1)?'w':'b';
         if(endSide!==lineSide) sans.pop();
       }
-      const sig=sans.map(x=>x.replace(/[+#!?]/g,'')).join(' ');
+      const sig=sigOf(sans);
       const bKey=lineGid+'|'+sig;
       if(sans.length<=prefix.length || exist.has(sig) || batchMoves.has(bKey)) return;
       const mStr=formatMovesStr(sans);
@@ -503,7 +509,13 @@ function parsePgnStudy(raw, gid, opts){
       }
       const c=compile(cand);
       if(c.err){ warns.push('Skipped illegal branch: '+c.err); return; }
-      batchMoves.add(bKey);
+      const canonSans=canonSansOf(c.moves);
+      const canonSig=sigOf(canonSans);
+      const canonBKey=lineGid+'|'+canonSig;
+      if(exist.has(canonSig) || batchMoves.has(canonBKey)) return;
+      cand.m=formatMovesStr(canonSans);
+      if(leaves.length>1) cand.n=`${chapName} (#${lIdx+1}: ${canonSans.slice(Math.max(0,canonSans.length-3)).join(' ')})`;
+      batchMoves.add(canonBKey);
       results.push({line:cand, plies:c.moves.length, checked:true});
     });
   });

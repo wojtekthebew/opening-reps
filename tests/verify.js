@@ -226,6 +226,7 @@ function createAppEnv(opts = {}) {
 
   let timerSeq = 1;
   const timers = new Map();
+  const intervals = [];
   const win = {
     localStorage,
     document,
@@ -242,13 +243,17 @@ function createAppEnv(opts = {}) {
       return id;
     },
     clearTimeout(id) { timers.delete(id); },
-    setInterval() { return timerSeq++; },
+    setInterval(fn, ms) {
+      const id = timerSeq++;
+      intervals.push({ id, fn, ms });
+      return id;
+    },
     clearInterval() {},
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
     Blob: class { constructor(parts, o) { this.parts = parts; this.type = o && o.type; } },
     File: class { constructor(parts, name, o) { this.parts = parts; this.name = name; this.type = o && o.type; } },
     FileReader: class {},
-    fetch: async () => ({ ok: false }),
+    fetch: opts.fetch || (async () => ({ ok: false })),
     Math: Object.create(Math),
     Date: FakeDate,
     console,
@@ -289,7 +294,7 @@ function createAppEnv(opts = {}) {
   }
 
   return {
-    win, ctx, els, getEl, lsData,
+    win, ctx, els, getEl, lsData, docListeners, timers, intervals,
     eval: (expr) => vm.runInContext(expr, ctx),
     getNow: () => fakeNow,
     setNow: (ms) => { fakeNow = ms; },
@@ -6075,6 +6080,1378 @@ test('v33 SRS audit fixes (#1-#11): intro switch, lastId snap, same-day OTB proo
     };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v33 SRS audit assertion failed: ' + k));
+});
+
+test('Iter 1 SRS-01, SRS-06 & UI-10: hasDirtyProfileStores, switchProfile quota abort & overlay close, loadStorage warning, retry exhaustion & dirty prefs/newDay/newCap/lastBak', () => {
+  const env = createAppEnv();
+  const warnings = [];
+  const origWarn = env.win.console.warn;
+  env.win.console = Object.assign({}, origWarn ? env.win.console : console, {
+    warn: (...args) => warnings.push(args.join(' '))
+  });
+  const res = env.eval(`(() => {
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+    const now = Date.now();
+    // Seed a second profile 'yatta'
+    PROFILES.list = [
+      { id: 'nara', name: 'Nara', preset: 'nara' },
+      { id: 'yatta', name: 'Yatta', preset: 'yatta' }
+    ];
+    PROFILE_ID = 'nara';
+    PROFILES.active = 'nara';
+    saveProfiles();
+    ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1 } };
+    save();
+    flushDirtyStorageNow();
+
+    // hasDirtyProfileStores semantics
+    DIRTY_STORE.clear();
+    const dirtyEmpty = hasDirtyProfileStores();
+    DIRTY_STORE.add('profiles');
+    const dirtyProfilesOnly = hasDirtyProfileStores();
+    DIRTY_STORE.add('st');
+    const dirtyWithSt = hasDirtyProfileStores();
+    DIRTY_STORE.clear();
+
+    // switchProfile aborts on QuotaExceededError without altering PROFILE_ID or dropping DIRTY_STORE
+    const origSetItem = localStorage.setItem.bind(localStorage);
+    let throwQuota = true;
+    localStorage.setItem = (k, v) => {
+      if (throwQuota) { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+      return origSetItem(k, v);
+    };
+    const origToastCalls = [];
+    const prevToast = typeof showToast === 'function' ? showToast : null;
+    showToast = (m) => { origToastCalls.push(String(m)); if (prevToast) prevToast(m); };
+
+    ST[l0.id].reps = 99;
+    const swAborted = switchProfile('yatta');
+    const keptProfile = PROFILE_ID === 'nara';
+    const keptDirty = DIRTY_STORE.has('st') && hasDirtyProfileStores();
+    const abortToastOk = origToastCalls.some(m => /unsaved data/i.test(m));
+    const abortMsgOk = /Could not save/i.test(S.msg || '');
+
+    // Direct loadStorage() while 'st' and 'profiles' are dirty records warning + preserves 'profiles'
+    DIRTY_STORE.clear();
+    DIRTY_STORE.add('profiles');
+    DIRTY_STORE.add('st');
+    window.__lastDroppedDirtyStores = null;
+    loadStorage();
+    const droppedRecorded = Array.isArray(window.__lastDroppedDirtyStores) && window.__lastDroppedDirtyStores.includes('st');
+    const keptProfilesAfterLoad = DIRTY_STORE.has('profiles') && !DIRTY_STORE.has('st');
+    const statusErrAfterLoad = $('status').className === 'err' && $('status').dataset.storageErr === '1';
+
+    // Retry exhaustion warning after 5 retries on DIRTY_STORE
+    DIRTY_STORE.clear();
+    origToastCalls.length = 0;
+    $('status').textContent = ''; $('status').className = ''; delete $('status').dataset.storageErr;
+    ST = { [l0.id]: { state:'review', reps:4, ivl:8, S:8, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1 } };
+    markStoreDirty('st');
+    for (let i = 0; i < DIRTY_RETRY_DELAYS.length; i++) {
+      flushDirtyStorageNow();
+    }
+    const midStatusErr = $('status').className === 'err';
+    // Final flush after retries exhausted MUST warn loudly
+    flushDirtyStorageNow();
+    const exhaustedStatusOk = $('status').className === 'err' && /Storage full or blocked/i.test($('status').textContent || '') && $('status').dataset.storageErr === '1';
+    const exhaustedToastOk = origToastCalls.some(m => /Storage full or blocked/i.test(m));
+
+    // Quota failures on savePrefs, setDailyNewCap, bumpNewToday, saveLastBackupTs, markBackupDone
+    DIRTY_STORE.clear();
+    S.budgetMin = 35;
+    savePrefs();
+    const prefsQueued = DIRTY_STORE.has('prefs');
+
+    setDailyNewCap(12);
+    const newCapQueued = DIRTY_STORE.has('newCap') && getDailyNewCap() === 12;
+
+    bumpNewToday(l0.id);
+    const newDayQueued = DIRTY_STORE.has('newDay') && getNewToday() >= 1;
+
+    const bakTs = now - 1234;
+    const bakOkFalse = saveLastBackupTs(bakTs) === false;
+    const lastBakQueued = DIRTY_STORE.has('lastBak');
+    DIRTY_STORE.delete('lastBak');
+    markBackupDone();
+    const markBakQueued = DIRTY_STORE.has('lastBak');
+
+    // Recover storage & flush: clears DIRTY_STORE, writes queued values, clears #status storageErr
+    throwQuota = false;
+    flushDirtyStorageNow();
+    const recoveredClean = DIRTY_STORE.size === 0 && !hasDirtyProfileStores() && $('status').dataset.storageErr === undefined && $('status').className === '';
+    const prefsPersisted = JSON.parse(localStorage.getItem(pKey('prefs')) || '{}').budgetMin === 35;
+    const capPersisted = localStorage.getItem(pKey('newCap')) === '12';
+    const dayPersisted = (JSON.parse(localStorage.getItem(pKey('newDay')) || '{}').count || 0) >= 1;
+    const bakPersisted = +(localStorage.getItem(pKey('lastBak')) || 0) >= bakTs;
+
+    // UI-10: successful switchProfile closes #filterPanel, #helpModal, #promoModal, and .drawer.open / .tb-tabs button.on
+    const fp = $('filterPanel'), hm = $('helpModal'), pm = $('promoModal'), ftb = $('filterTogBtn');
+    fp.style.display = 'block';
+    hm.style.display = 'flex';
+    pm.style.display = 'flex';
+    ftb.classList.add('on');
+    const mockDrawer = { classList: { removed: false, remove(c) { if (c === 'open') this.removed = true; } } };
+    const mockTabBtn = { classList: { removed: false, remove(c) { if (c === 'on') this.removed = true; } } };
+    const origQsa = document.querySelectorAll;
+    document.querySelectorAll = (sel) => {
+      if (sel === '.drawer.open') return [mockDrawer];
+      if (sel === '.tb-tabs button.on') return [mockTabBtn];
+      return origQsa.call(document, sel);
+    };
+    let swOk = false;
+    try {
+      swOk = switchProfile('yatta') !== false;
+    } finally {
+      document.querySelectorAll = origQsa;
+      localStorage.setItem = origSetItem;
+    }
+    const overlaysClosedOnSwitch = swOk && PROFILE_ID === 'yatta' &&
+      fp.style.display === 'none' && !ftb.classList.contains('on') &&
+      hm.style.display === 'none' && pm.style.display === 'none' &&
+      mockDrawer.classList.removed && mockTabBtn.classList.removed;
+
+    return {
+      dirtyEmpty: !dirtyEmpty,
+      dirtyProfilesOnly: !dirtyProfilesOnly,
+      dirtyWithSt,
+      swAborted: swAborted === false,
+      keptProfile, keptDirty, abortToastOk, abortMsgOk,
+      droppedRecorded, keptProfilesAfterLoad, statusErrAfterLoad,
+      exhaustedStatusOk, exhaustedToastOk,
+      prefsQueued, newCapQueued, newDayQueued, bakOkFalse, lastBakQueued, markBakQueued,
+      recoveredClean, prefsPersisted, capPersisted, dayPersisted, bakPersisted,
+      overlaysClosedOnSwitch,
+      midStatusErrNotPremature: midStatusErr === false
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS-01/06/UI-10 failed: ' + k));
+  assert(warnings.some(w => /unsaved changes/i.test(w)), 'loadStorage() must emit console.warn when dropping dirty profile stores');
+});
+
+test('Iter 1 SRS-02 & SRS-03: proto guards, shape/range sanitization & zero partial mutation in mergePosM/applySavePayload/tierOf/loadStorage', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+    const now = Date.now();
+    const okPk = l0.keys[0];
+
+    // 1. tierOf rejects Object.prototype keys
+    const tToString = tierOf({ id: 'toString', k: '' });
+    const tCtor = tierOf({ id: 'constructor', k: 'p' });
+    const tProto = tierOf({ id: '__proto__', t: 'extra' });
+    const tHasOwn = tierOf({ id: 'hasOwnProperty', k: '' });
+    const tierSafe = tToString === 'core' && tCtor === 'trap' && tProto === 'extra' && tHasOwn === 'core';
+
+    // 2. mergePosM rejects __proto__/toString/constructor/arrays/negative/NaN and preserves valid entries
+    POS_M = {};
+    let posMSaveCnt = 0;
+    const origSavePosM = savePosM;
+    savePosM = () => { posMSaveCnt++; origSavePosM(); };
+    const maliciousPm = JSON.parse('{"__proto__":{"polluted":1,"ok":9},"toString":{"ok":9},"constructor":{"ok":9},"valueOf":{"ok":9},"hasOwnProperty":{"ok":9},"' + okPk + '":{"ok":4,"S":12,"last":' + now + ',"bad":0,"mv":"e2-e4"},"badArr":[1,2],"badNeg":{"ok":-5,"S":-2,"last":-1}}');
+    mergePosM(maliciousPm);
+    const protoCleanPm = ({}).polluted === undefined &&
+      !Object.prototype.hasOwnProperty.call(POS_M, '__proto__') &&
+      !Object.prototype.hasOwnProperty.call(POS_M, 'toString') &&
+      !Object.prototype.hasOwnProperty.call(POS_M, 'constructor') &&
+      !Object.prototype.hasOwnProperty.call(POS_M, 'valueOf') &&
+      !Object.prototype.hasOwnProperty.call(POS_M, 'hasOwnProperty');
+    const validPmKept = POS_M[okPk] && POS_M[okPk].ok === 4 && POS_M[okPk].S === 12 && !POS_M.badArr;
+    // Atomic staging: throwing getter on mergePosM leaves POS_M unchanged and skips savePosM
+    const beforePmSnap = JSON.stringify(POS_M);
+    const beforeSaveCnt = posMSaveCnt;
+    const throwingPm = { [okPk]: { ok: 99, S: 99, last: now + 10000 } };
+    Object.defineProperty(throwingPm, 'boom', { enumerable: true, get() { throw new Error('mid-merge boom'); } });
+    let mergeThrew = false;
+    try { mergePosM(throwingPm); } catch (e) { mergeThrew = true; }
+    const mergeAtomicOk = mergeThrew && JSON.stringify(POS_M) === beforePmSnap && posMSaveCnt === beforeSaveCnt;
+    savePosM = origSavePosM;
+
+    // 3. isValidStRec / mergeMaps reject invalid shapes, negative/non-finite fields & D > 10
+    const healthyRec = { state:'review', reps:5, ivl:15, S:15, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - DAY, lapses:0, s:3, seen:1, modTs: now - DAY };
+    const badStSamples = [
+      null, [], 'str', 42,
+      { state:'review', reps:-1, ivl:5, S:5, D:5, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:-10, S:5, D:5, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:5, S:-5, D:5, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:5, S:5, D:999, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:5, S:5, D:-1, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:5, S:NaN, D:5, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:Infinity, S:5, D:5, lastRev:now, modTs:now+1000 },
+      { state:'review', reps:2, ivl:5, S:5, D:5, due:-10, lastRev:now, modTs:now+1000 }
+    ];
+    const allBadRejected = badStSamples.every(x => !isValidStRec(x));
+    const incCorrupt = JSON.parse('{"__proto__":{"state":"review","reps":9},"toString":{"state":"review","reps":9}}');
+    incCorrupt[l0.id] = { state:'review', reps:-1, ivl:-10, S:-5, D:999, lastRev: now + DAY, modTs: now + DAY };
+    const mergedSt = mergeMaps({ [l0.id]: healthyRec }, incCorrupt);
+    const healthyPreserved = mergedSt[l0.id] && mergedSt[l0.id].reps === 5 && mergedSt[l0.id].S === 15 && mergedSt[l0.id].D === 5 &&
+      !Object.prototype.hasOwnProperty.call(mergedSt, '__proto__') && !Object.prototype.hasOwnProperty.call(mergedSt, 'toString');
+
+    // 4. applySavePayload rejects st:null, st:[], invalid roots with zero partial mutation
+    ST = { [l0.id]: healthyRec };
+    POS_M = { [okPk]: { ok: 3, S: 10, last: now - DAY, bad: 0, mv: 'e2-e4' } };
+    POS_ERR = { _migrated: 1, [okPk]: { streak: 1, lastOk: now - 2*DAY } }; // intentionally missing .moves locally
+    NOTES = { [l0.id]: 'keep note' };
+    BLITZ_REC = { bestScore: 7, bestStreak: 4 };
+    STUDY_TIME = { totalSec: 120, days: { '2026-12-27': 120 } };
+    PROFILE_TIERS = { [l0.id]: 'core' };
+    REVLOG = [{ ts: now - DAY, id: l0.id, gid: l0.gid, q: 'good' }];
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    const snapGlobals = () => JSON.stringify({ ST, POS_M, POS_ERR, NOTES, BLITZ_REC, STUDY_TIME, PROFILE_TIERS, REVLOG, PATCHES });
+    const beforeAll = snapGlobals();
+    const badPayloads = [
+      '{"st":null,"notes":{"x":"mutated"},"posM":{"p":{"ok":9}}}',
+      '{"st":[],"notes":{"x":"mutated"}}',
+      '[]',
+      '123',
+      'null',
+      'not-json{'
+    ];
+    let badThrowCnt = 0;
+    for (const bp of badPayloads) {
+      try { await applySavePayload(bp); } catch (e) { badThrowCnt++; }
+    }
+    const zeroPartialMutation = badThrowCnt === badPayloads.length && snapGlobals() === beforeAll;
+
+    // 5. applySavePayload MERGE sanitizes proto keys, null posErr.moves.e4, local missing .moves, arrays, negative/non-finite blitz/time & bad revlog
+    const origConfirm = window.confirm;
+    window.confirm = () => true; // MERGE
+    const advPayload = '{"st":{"' + l0.id + '":{"state":"review","reps":-5,"ivl":-10,"S":-5,"D":999,"lastRev":' + now + ',"modTs":' + (now+1000) + '},"__proto__":{"state":"review","reps":1}},"posM":{"__proto__":{"ok":9},"toString":{"ok":9},"arr":[1]},"posErr":{"__proto__":{"moves":{}},"' + okPk + '":{"streak":2,"lastOk":' + now + ',"moves":{"e4":null,"__proto__":{"cnt":9},"a3":{"cnt":2,"last":' + now + ',"first":' + now + '}}},"badArr":[]},"tiers":{"__proto__":"off","constructor":"off","x":"bogus","' + l0.id + '":"alt"},"notes":{"__proto__":"pwn","constructor":"pwn","n1":"ok"},"time":{"totalSec":1e309,"days":{"__proto__":99,"2026-12-26":-5,"2026-12-28":45}},"blitz":{"bestScore":"abc","bestStreak":-3},"revlog":["str",[],{"id":"","ts":123},{"id":"x","ts":"999"},{"id":"y","ts":-5},{"id":"' + l0.id + '","ts":' + now + ',"q":"good"}],"patches":{"added":["bad",{},{"id":"__proto__","gid":"sc","n":"P","m":"1.e4 e5"}],"removed":[123,"__proto__","ok_rem"],"updated":{"__proto__":{"n":"x"},"toString":{"n":"y"}}}}';
+    let appliedOk = false;
+    try { appliedOk = await applySavePayload(advPayload); } finally { window.confirm = origConfirm; }
+    const noGlobalPollution = ({}).polluted === undefined && ({}).pwn === undefined && ({}).cnt === undefined;
+    const stStillHealthy = ST[l0.id].reps === 5 && ST[l0.id].S === 15 && ST[l0.id].D === 5;
+    const posErrSanitized = POS_ERR[okPk] && POS_ERR[okPk].moves && POS_ERR[okPk].moves.e4 === undefined &&
+      POS_ERR[okPk].moves.a3 && POS_ERR[okPk].moves.a3.cnt === 2 &&
+      !Object.prototype.hasOwnProperty.call(POS_ERR[okPk].moves, '__proto__') && !POS_ERR.badArr;
+    const tiersSanitized = PROFILE_TIERS[l0.id] === 'alt' && PROFILE_TIERS.x === undefined &&
+      !Object.prototype.hasOwnProperty.call(PROFILE_TIERS, '__proto__') &&
+      !Object.prototype.hasOwnProperty.call(PROFILE_TIERS, 'constructor');
+    const notesSanitized = NOTES.n1 === 'ok' && NOTES[l0.id] === 'keep note' && !Object.prototype.hasOwnProperty.call(NOTES, '__proto__');
+    const timeSanitized = Number.isFinite(STUDY_TIME.totalSec) && STUDY_TIME.totalSec === 120 && STUDY_TIME.days['2026-12-28'] === 45 && STUDY_TIME.days['2026-12-26'] === undefined;
+    const blitzSanitized = Number.isFinite(BLITZ_REC.bestScore) && BLITZ_REC.bestScore === 7 && Number.isFinite(BLITZ_REC.bestStreak) && BLITZ_REC.bestStreak === 4;
+    const revlogSanitized = REVLOG.length === 2 && REVLOG.every(e => e && typeof e === 'object' && !Array.isArray(e) && typeof e.id === 'string' && typeof e.ts === 'number' && Number.isFinite(e.ts) && e.ts > 0);
+    const patchesSanitized = Array.isArray(PATCHES.added) && PATCHES.added.length === 0 &&
+      Array.isArray(PATCHES.removed) && PATCHES.removed.length === 0 &&
+      PATCHES.updated && !Array.isArray(PATCHES.updated) &&
+      !Object.prototype.hasOwnProperty.call(PATCHES.updated, '__proto__') &&
+      !Object.prototype.hasOwnProperty.call(PATCHES.updated, 'toString');
+
+    // 6. loadStorage() array/shape guards
+    localStorage.setItem(pKey('patches'), JSON.stringify({ added: 'bad', removed: [123, '__proto__', l0.id], updated: [] }));
+    localStorage.setItem(pKey('posErr'), '{"' + okPk + '":{"moves":null},"badStr":"oops","__proto__":{"moves":{}}}');
+    localStorage.setItem(pKey('posM'), '[]');
+    localStorage.setItem(pKey('notes'), '[]');
+    localStorage.setItem(pKey('tiers'), '{"constructor":"core","x":"bogus","y":"alt"}');
+    localStorage.setItem(pKey('daily'), JSON.stringify({ day: '2026-12-28', streak: -3, bonusNew: 'x', snap: null }));
+    localStorage.setItem(pKey('blitz'), JSON.stringify({ bestScore: 'abc', bestStreak: -1 }));
+    localStorage.setItem(pKey('time'), '{"totalSec":1e309,"days":[]}');
+    localStorage.setItem(pKey('revlog'), JSON.stringify(['str', [], { id: 'a', ts: '123' }, { id: 'b', ts: 1000 }]));
+    localStorage.setItem(pKey('st'), JSON.stringify({ [l0.id]: { state: 'review', reps: -2, ivl: -1, S: -1, D: 999 } }));
+    loadStorage();
+    const loadPatchesOk = Array.isArray(PATCHES.added) && PATCHES.updated && !Array.isArray(PATCHES.updated) && PATCHES.removed.length === 1 && PATCHES.removed[0] === l0.id;
+    const loadPosErrOk = POS_ERR && !Array.isArray(POS_ERR) && !POS_ERR.badStr &&
+      !Object.prototype.hasOwnProperty.call(POS_ERR, '__proto__') &&
+      !!POS_ERR[okPk] && typeof POS_ERR[okPk].moves === 'object' && POS_ERR[okPk].moves !== null && !Array.isArray(POS_ERR[okPk].moves) &&
+      Object.keys(POS_ERR[okPk].moves).length === 0;
+    const loadPosMOk = POS_M && typeof POS_M === 'object' && !Array.isArray(POS_M);
+    const loadNotesOk = NOTES && typeof NOTES === 'object' && !Array.isArray(NOTES);
+    const loadTiersOk = PROFILE_TIERS.y === 'alt' && PROFILE_TIERS.x === undefined && !Object.prototype.hasOwnProperty.call(PROFILE_TIERS, 'constructor');
+    const loadDailyOk = DAILY_STAT.streak === 0 && DAILY_STAT.bonusNew === 0;
+    const loadBlitzOk = BLITZ_REC.bestScore === 0 && BLITZ_REC.bestStreak === 0;
+    const loadTimeOk = STUDY_TIME.totalSec === 0 && STUDY_TIME.days && !Array.isArray(STUDY_TIME.days);
+    const loadRevlogOk = REVLOG.length === 1 && REVLOG[0].id === 'b' && REVLOG[0].ts === 1000;
+    const loadStOk = ST[l0.id] === undefined;
+
+    return {
+      tierSafe, protoCleanPm, validPmKept, mergeAtomicOk,
+      allBadRejected, healthyPreserved, zeroPartialMutation,
+      appliedOk, noGlobalPollution, stStillHealthy, posErrSanitized,
+      tiersSanitized, notesSanitized, timeSanitized, blitzSanitized, revlogSanitized, patchesSanitized,
+      loadPatchesOk, loadPosErrOk, loadPosMOk, loadNotesOk, loadTiersOk, loadDailyOk, loadBlitzOk, loadTimeOk, loadRevlogOk, loadStOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS-02/03 failed: ' + k));
+});
+
+test('Iter 1 SRS-04 & SRS-05: partial-storage hydration & MainActivity JVM snapshot overwrite/lock + lifecycle/scheme guards', () => {
+  // 1. storage.js partial-storage hydration: PROFILES_KEY exists without .st while readAtomicSnapshot() holds .st
+  function runWithStorageProxy(initialKv, snapObj) {
+    const lsData = new Map(Object.entries(initialKv));
+    const rawStorage = {
+      getItem(k) { return lsData.has(k) ? lsData.get(k) : null; },
+      setItem(k, v) { lsData.set(String(k), String(v)); },
+      removeItem(k) { lsData.delete(k); },
+      clear() { lsData.clear(); },
+      key(i) { return [...lsData.keys()][i] || null; },
+      get length() { return lsData.size; }
+    };
+    const proxyStorage = new Proxy(rawStorage, {
+      ownKeys() { return [...lsData.keys()]; },
+      getOwnPropertyDescriptor(t, prop) {
+        if (lsData.has(prop)) return { value: lsData.get(prop), enumerable: true, configurable: true, writable: true };
+        return Reflect.getOwnPropertyDescriptor(t, prop);
+      },
+      get(t, prop) {
+        if (prop in t) return typeof t[prop] === 'function' ? t[prop].bind(t) : t[prop];
+        return lsData.has(prop) ? lsData.get(prop) : undefined;
+      }
+    });
+    const els = new Map();
+    const getEl = (id) => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };
+    const win = {
+      localStorage: proxyStorage,
+      document: { hidden: false, head: makeEl('head'), body: makeEl('body'), documentElement: makeEl('html'), getElementById: getEl, createElement: t => makeEl('', t), createDocumentFragment: () => makeEl('', '#fragment'), createElementNS: (_n, t) => makeEl('', t), querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, execCommand() { return true; } },
+      navigator: { userAgent: 'NodeVM', clipboard: { writeText: async () => {} } },
+      location: { protocol: 'https:', hostname: 'appassets.androidplatform.net', href: 'https://appassets.androidplatform.net/index.html' },
+      confirm: () => true, alert() {}, scrollTo() {}, addEventListener() {}, removeEventListener() {},
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+      Blob: class {}, File: class {}, FileReader: class {}, fetch: async () => ({ ok: false }),
+      AndroidBridge: {
+        readAtomicSnapshot: () => JSON.stringify(snapObj),
+        writeAtomicSnapshot() {}
+      },
+      Math: Object.create(Math), Date, console,
+      btoa: s => Buffer.from(s, 'binary').toString('base64'),
+      atob: s => Buffer.from(s, 'base64').toString('binary'),
+      JSON, Object, Array, Map, Set, Promise, Number, String, Boolean, RegExp, Error, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent, escape, unescape
+    };
+    win.window = win; win.self = win;
+    const ctx = vm.createContext(win);
+    for (const f of ['repertoire.js', 'chess.js', 'storage.js']) {
+      vm.runInContext(fs.readFileSync(path.join(WWW, f), 'utf8'), ctx, { filename: f });
+    }
+    vm.runInContext('loadStorage();', ctx);
+    return { lsData, ctx };
+  }
+
+  const profJson = JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', preset: 'nara' }] });
+  const snapSt = JSON.stringify({ sc_3d6: { state: 'review', reps: 4, ivl: 12, S: 12, D: 5, ease: 2.5, due: 1798000000000, lastRev: 1797900000000, lapses: 0, s: 3, seen: 1 } });
+  const hydrated = runWithStorageProxy(
+    { '__v29_origin_migrated': '1', 'reps.profiles.v1': profJson },
+    { v: 29, ts: 200, kv: { 'reps.profiles.v1': profJson, 'reps.p.nara.st': snapSt } }
+  );
+  assert(hydrated.lsData.get('reps.p.nara.st') === snapSt, 'partial localStorage (PROFILES_KEY without .st) must hydrate .st from atomic snapshot');
+  assert.strictEqual(vm.runInContext('ST.sc_3d6 && ST.sc_3d6.reps', hydrated.ctx), 4, 'hydrated .st must be loaded into ST');
+
+  const localSt = JSON.stringify({ sc_3d6: { state: 'review', reps: 9, ivl: 30, S: 30, D: 5, ease: 2.5, due: 1799000000000, lastRev: 1798900000000, lapses: 0, s: 6, seen: 1 } });
+  const keptLocal = runWithStorageProxy(
+    { '__v29_origin_migrated': '1', 'reps.profiles.v1': profJson, 'reps.p.nara.st': localSt },
+    { v: 29, ts: 100, kv: { 'reps.profiles.v1': profJson, 'reps.p.nara.st': snapSt } }
+  );
+  assert.strictEqual(vm.runInContext('ST.sc_3d6 && ST.sc_3d6.reps', keptLocal.ctx), 9, 'existing localStorage .st must NOT be overwritten by snapshot');
+
+  // 2. MainActivity.java static lifecycle/scheme/SDK-23 invariants
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const javaSrc = fs.readFileSync(javaPath, 'utf8');
+  assert(!/@Override\s+public\s+boolean\s+shouldOverrideUrlLoading\s*\(\s*WebView\s+\w+\s*,\s*WebResourceRequest/.test(javaSrc),
+    'must omit @Override on shouldOverrideUrlLoading(WebView, WebResourceRequest)');
+  for (const keep of ['reps_atomic_v29.json', 'origin_migrated_v29.flag', 'legacy_file_origin_v28.json', 'writeAtomicSnapshotForce']) {
+    assert(javaSrc.includes(keep), `MainActivity.java missing ${keep}`);
+  }
+  assert(javaSrc.includes('if (task == null || ioPool.isShutdown())'), 'submitIo must check ioPool.isShutdown()');
+  assert(javaSrc.includes('catch (RejectedExecutionException e)'), 'submitIo must catch RejectedExecutionException');
+  const directExecCount = (javaSrc.match(/\bioPool\.execute\s*\(/g) || []).length;
+  assert.strictEqual(directExecCount, 1, 'only submitIo() should call ioPool.execute() directly');
+  assert(javaSrc.includes('if (!originMigrationInProgress || originMigrationCommitted) return;'), 'completeOriginMigration must guard against duplicate/post-migration calls');
+  assert(javaSrc.includes('if (!originMigrationInProgress) return;'), 'fallbackFileUrlMigration must guard on originMigrationInProgress');
+  assert(javaSrc.includes('"https".equalsIgnoreCase(u.getScheme()) && APP_HOST.equalsIgnoreCase(u.getHost())'), 'shouldInterceptRequest must require https scheme');
+  assert(javaSrc.includes('"content".equals(lowerScheme) || "intent".equals(lowerScheme)') && javaSrc.includes('"javascript".equals(lowerScheme) || "data".equals(lowerScheme)'), 'handleExternalUri must block dangerous schemes');
+
+  const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert(manifest.includes('android:versionCode="50"') && manifest.includes('android:versionName="1.34.0"'), 'AndroidManifest version must remain v34 (50 / 1.34.0)');
+
+  // 3. Real JVM runner for shouldRejectSnapshotOverwrite() & writeSnapshotAtomicallyLocked()
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v34_java_snap_'));
+  try {
+    const driverPath = path.join(tmpDir, 'SnapshotGuardDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+import java.io.File;
+import java.io.IOException;
+public class SnapshotGuardDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+    public static void main(String[] args) throws Exception {
+        File dir = new File(args[0], "snapwork");
+        check(dir.mkdirs(), "mkdirs snapwork");
+        File target = new File(dir, "reps_atomic_v29.json");
+
+        String rich = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{\\\\\\"sc_3d6\\\\\\":{\\\\\\"reps\\\\\\":4}}\\"}}";
+        String emptyKv = "{\\"v\\":29,\\"kv\\":{}}";
+        String noSt = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\"}}";
+        String resetEmptySt = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{}\\"}}";
+        String unicodeStKey = "{\\"v\\":29,\\"kv\\":{\\"reps.p.nara.\\\\u0073t\\":\\"{}\\"}}";
+
+        check(MainActivity.shouldRejectSnapshotOverwrite(rich, emptyKv, false), "must reject empty kv overwrite of non-empty .st");
+        check(MainActivity.shouldRejectSnapshotOverwrite(rich, noSt, false), "must reject missing .st overwrite of non-empty .st");
+        check(MainActivity.shouldRejectSnapshotOverwrite(rich, "", false), "must reject empty payload");
+        check(MainActivity.shouldRejectSnapshotOverwrite(rich, "{bad", false), "must reject malformed payload");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(rich, emptyKv, true), "force=true must allow overwrite");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(rich, resetEmptySt, false), "explicit {} .st reset must be allowed");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(rich, unicodeStKey, false), "unicode-escaped .st key must be recognized");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(resetEmptySt, emptyKv, false), "empty .st may be overwritten");
+
+        // Rejected overwrite keeps currentCached unchanged and does not touch disk
+        String r1 = MainActivity.writeSnapshotAtomicallyLocked(target, rich, emptyKv, false, MainActivity.DEFAULT_FILE_OPS);
+        check(rich.equals(r1), "rejected overwrite must return currentCached unchanged");
+        check(!target.exists(), "rejected overwrite must not write target");
+
+        // Failing disk write keeps currentCached unchanged
+        MainActivity.AtomicFileOps failOps = new MainActivity.AtomicFileOps() {
+            @Override public boolean rename(File src, File dst) { return false; }
+            @Override public void copyAndSync(File src, File dst) throws IOException { throw new IOException("disk full"); }
+        };
+        String r2 = MainActivity.writeSnapshotAtomicallyLocked(target, rich, resetEmptySt, false, failOps);
+        check(rich.equals(r2), "failed disk write must keep currentCached unchanged");
+
+        // Successful write updates cached snapshot
+        String r3 = MainActivity.writeSnapshotAtomicallyLocked(target, rich, resetEmptySt, false, MainActivity.DEFAULT_FILE_OPS);
+        check(resetEmptySt.equals(r3), "successful write must return new payload");
+        check(resetEmptySt.equals(MainActivity.readFileUtf8Locked(target)), "target must contain new payload");
+        System.out.println("SNAP_GUARD_OK");
+    }
+}`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const androidJar = '/opt/android-sdk/platforms/android-34/android.jar';
+    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
+    const out = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.SnapshotGuardDriver', tmpDir], { encoding: 'utf8' });
+    assert(out.includes('SNAP_GUARD_OK'), 'SnapshotGuardDriver did not print SNAP_GUARD_OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Iter 2 I2-ST-397: non-enumerable Storage mock uses localStorage.key(i) (skipping null) to avoid snapshot read & secondary-key resurrection', () => {
+  function runNonEnumStorage(initialKv, snapObj, includeNullKey) {
+    const lsData = new Map(Object.entries(initialKv));
+    let readCalls = 0;
+    const keyList = () => {
+      const keys = [...lsData.keys()];
+      return includeNullKey ? [null, ...keys] : keys;
+    };
+    const nonEnumStorage = {
+      getItem(k) { return lsData.has(k) ? lsData.get(k) : null; },
+      setItem(k, v) { lsData.set(String(k), String(v)); },
+      removeItem(k) { lsData.delete(k); },
+      clear() { lsData.clear(); },
+      key(i) { const ks = keyList(); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+      get length() { return keyList().length; }
+    };
+    const els = new Map();
+    const getEl = (id) => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };
+    const win = {
+      localStorage: nonEnumStorage,
+      document: { hidden: false, head: makeEl('head'), body: makeEl('body'), documentElement: makeEl('html'), getElementById: getEl, createElement: t => makeEl('', t), createDocumentFragment: () => makeEl('', '#fragment'), createElementNS: (_n, t) => makeEl('', t), querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, execCommand() { return true; } },
+      navigator: { userAgent: 'NodeVM', clipboard: { writeText: async () => {} } },
+      location: { protocol: 'https:', hostname: 'appassets.androidplatform.net', href: 'https://appassets.androidplatform.net/index.html' },
+      confirm: () => true, alert() {}, scrollTo() {}, addEventListener() {}, removeEventListener() {},
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+      Blob: class {}, File: class {}, FileReader: class {}, fetch: async () => ({ ok: false }),
+      AndroidBridge: {
+        readAtomicSnapshot: () => { readCalls++; return JSON.stringify(snapObj); },
+        writeAtomicSnapshot() {}
+      },
+      Math: Object.create(Math), Date, console,
+      btoa: s => Buffer.from(s, 'binary').toString('base64'),
+      atob: s => Buffer.from(s, 'base64').toString('binary'),
+      JSON, Object, Array, Map, Set, Promise, Number, String, Boolean, RegExp, Error, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent, escape, unescape
+    };
+    win.window = win; win.self = win;
+    const ctx = vm.createContext(win);
+    for (const f of ['repertoire.js', 'chess.js', 'storage.js']) {
+      vm.runInContext(fs.readFileSync(path.join(WWW, f), 'utf8'), ctx, { filename: f });
+    }
+    vm.runInContext('loadStorage();', ctx);
+    return { readCalls, lsData, ctx, enumKeys: Object.keys(nonEnumStorage) };
+  }
+
+  const profJson = JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', preset: 'nara' }] });
+  const localSt = JSON.stringify({ sc_3d6: { state: 'review', reps: 9, ivl: 30, S: 30, D: 5, ease: 2.5, due: 1799000000000, lastRev: 1798900000000, lapses: 0, s: 6, seen: 1 } });
+  const snapSt = JSON.stringify({ sc_3d6: { state: 'review', reps: 4, ivl: 12, S: 12, D: 5, ease: 2.5, due: 1798000000000, lastRev: 1797900000000, lapses: 0, s: 3, seen: 1 } });
+  const snapNotes = '{"fromSnap":"yes"}';
+
+  const existing = runNonEnumStorage(
+    { '__v29_origin_migrated': '1', 'reps.profiles.v1': profJson, 'reps.p.nara.st': localSt },
+    { v: 29, ts: 200, kv: { 'reps.profiles.v1': profJson, 'reps.p.nara.st': snapSt, 'reps.p.nara.notes': snapNotes } },
+    true
+  );
+  assert(!existing.enumKeys.includes('reps.p.nara.st'), 'mock Storage keys must be non-enumerable');
+  assert.strictEqual(existing.readCalls, 0, 'existing .st discovered via key(i) (skipping null) must skip readAtomicSnapshot()');
+  assert.strictEqual(vm.runInContext('ST.sc_3d6 && ST.sc_3d6.reps', existing.ctx), 9, 'existing .st must remain intact');
+  assert.strictEqual(existing.lsData.get('reps.p.nara.notes'), undefined, 'deleted secondary key notes must NOT be resurrected when .st exists');
+
+  const missing = runNonEnumStorage(
+    { '__v29_origin_migrated': '1', 'reps.profiles.v1': profJson },
+    { v: 29, ts: 200, kv: { 'reps.profiles.v1': profJson, 'reps.p.nara.st': snapSt, 'reps.p.nara.notes': snapNotes } },
+    true
+  );
+  assert.strictEqual(missing.readCalls, 1, 'missing .st must still call readAtomicSnapshot()');
+  assert.strictEqual(missing.lsData.get('reps.p.nara.st'), snapSt, 'missing .st must hydrate from snapshot');
+  assert.strictEqual(vm.runInContext('ST.sc_3d6 && ST.sc_3d6.reps', missing.ctx), 4, 'hydrated .st must load into ST');
+  assert.strictEqual(missing.lsData.get('reps.p.nara.notes'), snapNotes, 'secondary key notes should hydrate alongside missing .st');
+});
+
+test('Iter 2 SRS-08: raw GAME_SCAN survives REPLACE (with/without patches), patch-bearing MERGE & saveNewLine; non-raw nulled; REPLACE recomputeGameScan runs once after activeGids filter', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+    const scLapLine = ALL.find(l => l.id === 'sc_potter_bb4');
+    if (!scLapLine) return { foundScLapLine: false };
+    const now = Date.now();
+    const d2 = new Date(now - 2 * DAY);
+    const ymd = d2.getUTCFullYear() + '.' + String(d2.getUTCMonth() + 1).padStart(2, '0') + '.' + String(d2.getUTCDate()).padStart(2, '0');
+    const hh = String(d2.getUTCHours()).padStart(2, '0');
+    const mm = String(d2.getUTCMinutes()).padStart(2, '0');
+    const ss = String(d2.getUTCSeconds()).padStart(2, '0');
+    const rawPgn = [
+      '[Event "Rated Rapid game"]',
+      '[White "nara"]',
+      '[Black "opp"]',
+      '[Date "' + ymd + '"]',
+      '[UTCDate "' + ymd + '"]',
+      '[UTCTime "' + hh + ':' + mm + ':' + ss + '"]',
+      '[TimeControl "600+0"]',
+      '[Result "0-1"]',
+      '',
+      '1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 5. Nb3 Bb4+ 6. c3 Be7 7. Bd3 Nf6 0-1'
+    ].join('\\n');
+
+    const seedRawUnresolved = () => {
+      GAME_CACHE = { user: '', games: [], newestTs: 0 };
+      POS_M = {};
+      POS_ERR = { _migrated: 1 };
+      PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+      S.activeGids = ['sc'];
+      rebuildRepertoire();
+      ST = {
+        [l0.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 },
+        [scLapLine.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 }
+      };
+      GAME_SCAN = analyzeGames(rawPgn, 'nara', S.gmFilter);
+      return !!GAME_SCAN && GAME_SCAN.source === 'raw' && GAME_SCAN.lapses.size > 0 && [...GAME_SCAN.lapses.values()].some(e => !e.resolved);
+    };
+    const allResolvedRaw = () => !!GAME_SCAN && GAME_SCAN.source === 'raw' && GAME_SCAN.lapses.size > 0 && [...GAME_SCAN.lapses.values()].every(e => e.resolved === true);
+
+    const origConfirm = window.confirm;
+    const runReplace = async (payloadObj) => {
+      let cCall = 0;
+      window.confirm = () => { cCall++; return cCall === 2; }; // Cancel MERGE -> OK REPLACE
+      try { return await applySavePayload(JSON.stringify(payloadObj)); }
+      finally { window.confirm = origConfirm; }
+    };
+    const runMerge = async (payloadObj) => {
+      window.confirm = () => true; // MERGE
+      try { return await applySavePayload(JSON.stringify(payloadObj)); }
+      finally { window.confirm = origConfirm; }
+    };
+
+    // 1. REPLACE WITHOUT obj.patches preserves raw GAME_SCAN & refreshes resolution
+    const rawBefore1 = seedRawUnresolved();
+    const repNoP = await runReplace({ st: {
+      [scLapLine.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 1000, lapses:0, s:4, seen:1 }
+    } });
+    const rawAfterReplaceNoPatches = repNoP && allResolvedRaw();
+
+    // 2. REPLACE WITH obj.patches preserves raw GAME_SCAN & refreshes resolution
+    const rawBefore2 = seedRawUnresolved();
+    const repWithP = await runReplace({
+      st: {
+        [scLapLine.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 900, lapses:0, s:4, seen:1 }
+      },
+      patches: {
+        groups: [],
+        added: [{ id: 'raw_rep_patch', gid: 'sc', n: 'Raw Rep Patch', m: '1.e4 e5 2.Nf3 Nc6 3.h3' }],
+        updated: {},
+        removed: []
+      }
+    });
+    const rawAfterReplaceWithPatches = repWithP && allResolvedRaw() && PATCHES.added.some(a => a.id === 'raw_rep_patch');
+
+    // 3. Patch-bearing MERGE preserves raw GAME_SCAN & refreshes resolution
+    const rawBefore3 = seedRawUnresolved();
+    const mergeWithP = await runMerge({
+      st: {
+        [scLapLine.id]: { state:'review', reps:7, ivl:14, S:14, D:5, ease:2.5, due: now + 6*DAY, lastRev: now - 800, modTs: now - 800, lapses:0, s:5, seen:1 }
+      },
+      patches: {
+        groups: [],
+        added: [{ id: 'raw_merge_patch', gid: 'sc', n: 'Raw Merge Patch', m: '1.e4 e5 2.Nf3 Nc6 3.a3' }],
+        updated: {},
+        removed: []
+      }
+    });
+    const rawAfterMergeWithPatches = mergeWithP && allResolvedRaw() && PATCHES.added.some(a => a.id === 'raw_merge_patch');
+
+    // 4. saveNewLine() preserves raw GAME_SCAN & refreshes resolution
+    const rawBefore4 = seedRawUnresolved();
+    ST[scLapLine.id].lastRev = now - 700;
+    ST[scLapLine.id].s = 5;
+    const savedLine = saveNewLine('sc', ['e4','e5','Nf3','Nc6','a3','a6','h3'], 'Raw SaveNew Test', '');
+    const rawAfterSaveNewLine = !!savedLine && allResolvedRaw();
+
+    // 5. Non-raw empty-cache GAME_SCAN (source === 'cache') is still nulled by recomputeGameScan()
+    GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    GAME_SCAN = { source: 'cache', lapses: new Map(), hesitations: new Map(), unseenByLineId: new Map() };
+    recomputeGameScan();
+    const nonRawCacheNulled = GAME_SCAN === null;
+
+    // 6. REPLACE with non-empty GAME_CACHE.games: recomputeGameScan runs EXACTLY once AND S.activeGids is filtered first
+    const gObj = { id: 'g_srs08_i2', ts: now - 2*DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4+','c3','Be7','Bd3','Nf6'], clk: null };
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    POS_M = {};
+    POS_ERR = { _migrated: 1 };
+    ST = { [scLapLine.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 } };
+    GAME_CACHE = { user: 'nara', games: [gObj], newestTs: gObj.ts };
+    S.activeGids = ['removed_custom_gid', 'sc'];
+    const origRecomp = recomputeGameScan;
+    const origRebuild = rebuildRepertoire;
+    let recompCount = 0;
+    let rebuildGids = null;
+    let recompGids = null;
+    recomputeGameScan = function() {
+      recompCount++;
+      recompGids = S.activeGids.slice();
+      return origRecomp.apply(this, arguments);
+    };
+    rebuildRepertoire = function() {
+      rebuildGids = S.activeGids.slice();
+      return origRebuild.apply(this, arguments);
+    };
+    let replaceScOk = false;
+    try {
+      replaceScOk = await runReplace({ st: {
+        [scLapLine.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 500, lapses:0, s:4, seen:1 }
+      } });
+    } finally {
+      recomputeGameScan = origRecomp;
+      rebuildRepertoire = origRebuild;
+    }
+    const replaceCacheOnceOk = replaceScOk && recompCount === 1 &&
+      JSON.stringify(rebuildGids) === JSON.stringify(['sc']) &&
+      JSON.stringify(recompGids) === JSON.stringify(['sc']) &&
+      !!GAME_SCAN && GAME_SCAN.source === 'cache' && GAME_SCAN.lapses.size > 0 &&
+      [...GAME_SCAN.lapses.values()].every(e => e.resolved === true);
+
+    // 7. REPLACE with only invalid activeGid falls back to [allGroups()[0].id] before recomputeGameScan(), reflected in scan classification
+    const firstGid = allGroups()[0].id;
+    POS_M = {};
+    ST = { [scLapLine.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 } };
+    S.activeGids = ['removed_custom_gid'];
+    let recompCountFb = 0;
+    let rebuildGidsFb = null;
+    let recompGidsFb = null;
+    recomputeGameScan = function() {
+      recompCountFb++;
+      recompGidsFb = S.activeGids.slice();
+      return origRecomp.apply(this, arguments);
+    };
+    rebuildRepertoire = function() {
+      rebuildGidsFb = S.activeGids.slice();
+      return origRebuild.apply(this, arguments);
+    };
+    let replaceFbOk = false;
+    try {
+      replaceFbOk = await runReplace({ st: {
+        [scLapLine.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 400, lapses:0, s:4, seen:1 }
+      } });
+    } finally {
+      recomputeGameScan = origRecomp;
+      rebuildRepertoire = origRebuild;
+    }
+    const replaceFallbackActiveOk = replaceFbOk && firstGid !== 'sc' && recompCountFb === 1 &&
+      JSON.stringify(rebuildGidsFb) === JSON.stringify([firstGid]) &&
+      JSON.stringify(recompGidsFb) === JSON.stringify([firstGid]) &&
+      !!GAME_SCAN && GAME_SCAN.source === 'cache' && GAME_SCAN.lapses.size === 0;
+    GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    GAME_SCAN = null;
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+
+    return {
+      foundScLapLine: true,
+      rawBefore1, rawAfterReplaceNoPatches,
+      rawBefore2, rawAfterReplaceWithPatches,
+      rawBefore3, rawAfterMergeWithPatches,
+      rawBefore4, rawAfterSaveNewLine,
+      nonRawCacheNulled,
+      replaceCacheOnceOk,
+      replaceFallbackActiveOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Iter 2 SRS-08 failed: ' + k));
+});
+
+test('Iter 1 SRS-07: cross-profile async race guard in initDiskSync() & persistRepertoireToDisk() + disk.notes/blitz sanitization', async () => {
+  const mkDeferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  let pingDef = mkDeferred(), progDef = mkDeferred(), repDef = mkDeferred();
+  const env = createAppEnv({
+    protocol: 'http:',
+    hostname: 'localhost',
+    fetch: (url) => {
+      if (url === '/api/ping') return pingDef.promise;
+      if (url === '/api/progress') return progDef.promise;
+      if (url === '/api/repertoire') return repDef.promise;
+      return Promise.resolve({ ok: false });
+    }
+  });
+  const res = await env.eval(`(async () => {
+    const l0 = ALL.filter(isQueueLine)[0];
+    const now = Date.now();
+    return { l0Id: l0.id, now };
+  })()`);
+
+  // Case 1: switch PROFILE_ID mid-flight during initDiskSync() before /api/progress resolves
+  env.eval(`
+    PROFILE_ID = 'nara';
+    ST = {}; NOTES = {}; BLITZ_REC = { bestScore: 0, bestStreak: 0 };
+  `);
+  const pSyncRace = env.eval(`initDiskSync()`);
+  pingDef.resolve({ ok: true, json: async () => ({ ok: true }) });
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  env.eval(`
+    PROFILE_ID = 'yatta';
+    ST = { yatta_keep: { state:'review', reps:2, ivl:4, S:4, D:5, ease:2.5, due:${res.now}+86400000, lastRev:${res.now}-86400000, lapses:0, s:1, seen:1 } };
+    NOTES = { yatta_note: 'stay' };
+    BLITZ_REC = { bestScore: 10, bestStreak: 3 };
+  `);
+  progDef.resolve({
+    ok: true,
+    json: async () => ({
+      st: { [res.l0Id]: { state: 'review', reps: 9, ivl: 20, S: 20, D: 5, ease: 2.5, due: res.now + 86400000, lastRev: res.now, lapses: 0, s: 5, seen: 1 } },
+      notes: JSON.parse('{"__proto__":"pwn","nara_note":"leak"}'),
+      blitz: { bestScore: 999, bestStreak: 99 }
+    })
+  });
+  await pSyncRace;
+  assert.strictEqual(env.eval(`!!ST.yatta_keep && !ST['${res.l0Id}']`), true, 'stale /api/progress must not pollute switched profile ST');
+  assert.strictEqual(env.eval(`NOTES.yatta_note === 'stay' && !NOTES.nara_note`), true, 'stale /api/progress must not pollute switched profile NOTES');
+  assert.strictEqual(env.eval(`BLITZ_REC.bestScore === 10 && BLITZ_REC.bestStreak === 3`), true, 'stale /api/progress must not overwrite switched profile BLITZ_REC');
+
+  // Case 2: persistRepertoireToDisk() ignores {ok:true} if PROFILE_ID switched mid-flight
+  env.eval(`
+    DISK_MODE = true;
+    PROFILE_ID = 'nara';
+    PATCHES = { added: [{ id: 'p_keep', gid: 'sc', n: 'Keep', m: '1.e4 e5' }], updated: {}, removed: [], groups: [] };
+  `);
+  const pRepRace = env.eval(`persistRepertoireToDisk()`);
+  env.eval(`PROFILE_ID = 'yatta';`);
+  repDef.resolve({ ok: true, json: async () => ({ ok: true }) });
+  const repRes = await pRepRace;
+  assert.strictEqual(repRes, false, 'persistRepertoireToDisk must return false after profile switch');
+  assert.strictEqual(env.eval(`PATCHES.added.length === 1 && PATCHES.added[0].id === 'p_keep'`), true, 'switched profile PATCHES must not be wiped');
+
+  // Case 3: same-profile initDiskSync sanitizes disk.notes & disk.blitz
+  pingDef = mkDeferred(); progDef = mkDeferred();
+  env.eval(`
+    PROFILE_ID = 'nara';
+    ST = {}; NOTES = {}; BLITZ_REC = { bestScore: 5, bestStreak: 2 };
+  `);
+  const pSyncSan = env.eval(`initDiskSync()`);
+  pingDef.resolve({ ok: true, json: async () => ({ ok: true }) });
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  progDef.resolve({
+    ok: true,
+    json: async () => ({
+      st: { [res.l0Id]: { state: 'review', reps: 3, ivl: 6, S: 6, D: 5, ease: 2.5, due: res.now + 86400000, lastRev: res.now, lapses: 0, s: 2, seen: 1 } },
+      notes: JSON.parse('{"__proto__":"pwn","toString":"bad","okNote":"good"}'),
+      blitz: { bestScore: 'abc', bestStreak: 7 }
+    })
+  });
+  await pSyncSan;
+  assert.strictEqual(env.eval(`({}).pwn === undefined && !Object.prototype.hasOwnProperty.call(NOTES, '__proto__') && !Object.prototype.hasOwnProperty.call(NOTES, 'toString') && NOTES.okNote === 'good'`), true, 'disk.notes must be sanitized');
+  assert.strictEqual(env.eval(`BLITZ_REC.bestScore === 5 && BLITZ_REC.bestStreak === 7`), true, 'disk.blitz must sanitize non-finite/non-numeric bestScore while keeping valid bestStreak');
+});
+
+test('Iter 1 SRS-08..SRS-13: REPLACE/reset/forceReset cleanup, GAME_SCAN refresh, empty queue goal, backward clock skew, extPending caps, override guards & nowOpt', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+    const now = Date.now();
+    const pk0 = l0.keys[0];
+
+    // SRS-08a: applySavePayload() REPLACE clears retry/spot/finish/runUndo/misclick/restart + refreshes GAME_SCAN when GAME_CACHE has games
+    const scLapLine = ALL.find(l => l.id === 'sc_potter_bb4') || l0;
+    ST = { [l0.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:3, seen:1 },
+           [scLapLine.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 } };
+    S.retryQ = [l0.id]; S.retryPly = { [l0.id]: 2 }; S.retryLeft = { [l0.id]: 1 };
+    S.spotOnly = new Set([l0.id]); S.spotDrill = true; S.spotQueue = [{ line: l0, ply: 0, key: pk0 }]; S.spotCur = S.spotQueue[0];
+    S.lastFinish = { line: l0 }; S.runUndo = { snap: 1 }; S.misclickSnap = { snap: 1 }; S.restartArmedUntil = now + 5000;
+    const gObj = { id: 'g_srs08', ts: now - 2*DAY, side: 'w', speed: 'rapid', rated: true, oppElo: 1200, score: 0, initSec: 600, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb4+','c3','Be7','Bd3','Nf6'], clk: null };
+    GAME_CACHE = { user: 'nara', games: [gObj], newestTs: gObj.ts };
+    recomputeGameScan();
+    const hadUnresolvedBefore = !!GAME_SCAN && GAME_SCAN.lapses.size > 0 && [...GAME_SCAN.lapses.values()].some(e => !e.resolved);
+    const origConfirm = window.confirm;
+    let cCall = 0;
+    window.confirm = () => { cCall++; return cCall === 2; }; // Cancel MERGE -> OK REPLACE
+    const repPayload = JSON.stringify({ st: {
+      [l0.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 1000, lapses:0, s:4, seen:1 },
+      [scLapLine.id]: { state:'review', reps:6, ivl:12, S:12, D:5, ease:2.5, due: now + 5*DAY, lastRev: now - 1000, lapses:0, s:4, seen:1 }
+    } });
+    let repOk = false;
+    try { repOk = await applySavePayload(repPayload); } finally { window.confirm = origConfirm; }
+    const replaceClearedOk = repOk && S.retryQ.length === 0 && Object.keys(S.retryPly).length === 0 &&
+      Object.keys(S.retryLeft).length === 0 && S.spotOnly.size === 0 && S.spotDrill === false &&
+      S.spotQueue.length === 0 && S.spotCur === null && S.lastFinish === null &&
+      S.misclickSnap === null && S.restartArmedUntil === 0;
+    const scanRefreshedOnReplace = hadUnresolvedBefore && !!GAME_SCAN && GAME_SCAN.lapses.size > 0 && [...GAME_SCAN.lapses.values()].every(e => e.resolved === true);
+    GAME_CACHE = { user: '', games: [], newestTs: 0 };
+
+    // Also test synthetic GAME_SCAN refresh via refreshLiveScanResolution() on MERGE (updatePatches=false)
+    GAME_SCAN = {
+      lapses: new Map([[l0.side + '|' + pk0, { key: l0.side + '|' + pk0, pk: pk0, k: 2, count: 1, lastTs: now - 2*DAY, line: l0, lines: [l0], resolved: false }]]),
+      hesitations: new Map(),
+      unseenByLineId: new Map()
+    };
+    window.confirm = () => true; // MERGE
+    try {
+      await applySavePayload(JSON.stringify({ st: { [l0.id]: { state:'review', reps:7, ivl:14, S:14, D:5, ease:2.5, due: now + 6*DAY, lastRev: now - 500, modTs: now - 500, lapses:0, s:5, seen:1 } } }));
+    } finally { window.confirm = origConfirm; }
+    const scanRefreshedOnMerge = !!GAME_SCAN && GAME_SCAN.lapses.get(l0.side + '|' + pk0).resolved === true;
+
+    // SRS-08b: resetAllSrsData() clears spot/finish/runUndo/newDay/GAME_SCAN
+    S.spotDrill = true; S.spotQueue = [{}]; S.spotCur = {}; S.lastFinish = {}; S.runUndo = {}; S.misclickSnap = {}; S.restartArmedUntil = now + 5000;
+    localStorage.setItem(pKey('newDay'), JSON.stringify({ date: localDayKey(), count: 3 }));
+    DIRTY_STORE.add('newDay');
+    window.confirm = () => true;
+    try { resetAllSrsData(); } finally { window.confirm = origConfirm; }
+    const resetClearedOk = S.spotDrill === false && S.spotQueue.length === 0 && S.spotCur === null &&
+      S.lastFinish === null && S.misclickSnap === null && S.restartArmedUntil === 0 &&
+      localStorage.getItem(pKey('newDay')) === null && !DIRTY_STORE.has('newDay') &&
+      !!GAME_SCAN && GAME_SCAN.lapses.get(l0.side + '|' + pk0).resolved === false;
+    GAME_SCAN = null;
+
+    // SRS-08c: syncSrsOnLineMoveChange(..., true) removes id from retryQ/retryPly/retryLeft/spotOnly
+    ST[l0.id] = { state:'review', reps:3, ivl:5, S:5, D:5, lastRev: now - DAY };
+    S.retryQ = [l0.id, 'other']; S.retryPly = { [l0.id]: 4, other: 2 }; S.retryLeft = { [l0.id]: 1, other: 1 };
+    S.spotOnly = new Set([l0.id, 'other']);
+    const syncRes = syncSrsOnLineMoveChange(l0.id, l0.m, '1.e4 c5', true);
+    const forceResetClearedOk = syncRes === 'reset' && !ST[l0.id] && !S.retryQ.includes(l0.id) && S.retryQ.includes('other') &&
+      S.retryPly[l0.id] === undefined && S.retryLeft[l0.id] === undefined && !S.spotOnly.has(l0.id) && S.spotOnly.has('other');
+
+    // SRS-09: checkDailyGoal() on empty queue (0/0) must NOT increment streak
+    const savedALL = ALL;
+    let emptyGoalOk = false;
+    try {
+      ALL = [];
+      DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+      const dp0 = dailyProgress(now);
+      const cg0 = checkDailyGoal();
+      emptyGoalOk = dp0.target === 0 && dp0.left === 0 && cg0 === false && DAILY_STAT.streak === 0 && DAILY_STAT.lastGoalDay === '';
+    } finally {
+      ALL = savedALL;
+    }
+
+    // SRS-10: backward clock skew (now < r.learnTs) must NOT trap warmup: true
+    ST[l0.id] = { state:'learning', reps:1, ivl:10/1440, S:0, D:5, due: now - 1000, lastRev: now - DAY, lapses:0, s:0, seen:1, warmupPending:1, learnTs: now + 60000 };
+    const skewLearn = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'relearning', reps:3, ivl:10/1440, S:2, D:6, due: now - 1000, lastRev: now - DAY, lapses:1, s:0, seen:1, warmupPending:1, learnTs: now + 60000, prevIvl:10 };
+    const skewRelearn = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'review', reps:4, ivl:12, S:12, D:5, due: now - 1000, lastRev: now - 13*DAY, lapses:0, s:3, seen:1, warmupPending:1, extPending:1, learnTs: now + 60000 };
+    const skewExt = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'review', reps:4, ivl:12, S:12, D:5, due: now - 1000, lastRev: now - 13*DAY, lapses:0, s:3, seen:1, learnTs: now + 60000 };
+    const skewRev = gradeAnki(l0, 'good', { now });
+    const clockSkewOk = !skewLearn.warmup && !skewRelearn.warmup && !skewExt.warmup && !skewRev.warmup;
+
+    // SRS-11: extPending review clamps S <= maxIvl*2 and ivl <= maxIvl on good and hard
+    const maxIvl = S.anki.maxIvl || 180;
+    ST[l0.id] = { state:'review', reps:8, ivl:9999, S:9999, D:5, due: now - 1000, lastRev: now - 100*DAY, lapses:0, s:5, seen:1, extPending:1, learnTs: now - 10*MIN };
+    const extCapGood = gradeAnki(l0, 'good', { now });
+    ST[l0.id] = { state:'review', reps:8, ivl:9999, S:9999, D:5, due: now - 1000, lastRev: now - 100*DAY, lapses:0, s:5, seen:1, extPending:1, learnTs: now - 10*MIN };
+    const extCapHard = gradeAnki(l0, 'hard', { now });
+    const extCapOk = extCapGood.S <= maxIvl * 2 && extCapGood.ivl <= maxIvl && extCapHard.S <= maxIvl * 2 && extCapHard.ivl <= maxIvl;
+
+    // SRS-12: before.seen, overrideLastGrade('easy') lapses-- guard on extPending, overrideLastGrade('shaky') extFromPly cleanup
+    ST[l0.id] = { state:'new', reps:0, ivl:0, S:0, D:5, due:0, lastRev:0, lapses:0, s:0, seen:0 };
+    const gUnseen = gradeAnki(l0, 'good', { now });
+    const seenCapturedZero = gUnseen.before.seen === 0;
+    ST[l0.id] = { state:'review', reps:6, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:8, leech:1, s:3, seen:1, extPending:1, extFromPly:6 };
+    const gExt = gradeAnki(l0, 'good', { now });
+    S.lastFinish = { mode:'drill', line:l0, before:gExt.before, res:gExt, q:'good', revlogIdx:-1 };
+    overrideLastGrade('easy', { now });
+    const extLapsesGuarded = ST[l0.id].lapses === 8 && ST[l0.id].leech === 1;
+    // overrideLastGrade('shaky') clears extFromPly when NOT b.extPending
+    ST[l0.id] = { state:'review', reps:6, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:1, s:3, seen:1, extFromPly:6 };
+    const gNoExt = gradeAnki(l0, 'good', { now });
+    S.lastFinish = { mode:'drill', line:l0, before:gNoExt.before, res:gNoExt, q:'good', revlogIdx:-1 };
+    overrideLastGrade('shaky', { now });
+    const extFromPlyCleared = ST[l0.id].extFromPly === undefined;
+    // overrideLastGrade('shaky') keeps extFromPly when b.state==='review' && b.extPending
+    ST[l0.id] = { state:'review', reps:6, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:1, s:3, seen:1, extPending:1, extFromPly:6 };
+    const gWithExt = gradeAnki(l0, 'good', { now });
+    S.lastFinish = { mode:'drill', line:l0, before:gWithExt.before, res:gWithExt, q:'good', revlogIdx:-1 };
+    overrideLastGrade('shaky', { now });
+    const extFromPlyKept = ST[l0.id].extFromPly === 6;
+
+    // SRS-13: nowOpt threading across 4 AM boundary + renderDailyBar < nextStudyDayStart(nowBar)
+    const after4am = new Date(2026, 11, 28, 6, 0, 0).getTime();
+    const before4am = new Date(2026, 11, 28, 2, 0, 0).getTime();
+    const realNowFn = Date.now;
+    let nowOptOk = false;
+    try {
+      Date.now = () => after4am;
+      DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay: localDayKey(new Date(before4am)), bonusNew: 3, snap: null, avgSec: 50 };
+      const capOldDay = effectiveNewCap(before4am);
+      const capNewDay = effectiveNewCap(after4am);
+      dailyProgress(before4am);
+      const snapDayOld = DAILY_STAT.day === localDayKey(new Date(before4am));
+      nowOptOk = capOldDay === capNewDay + 3 && snapDayOld;
+      // renderDailyBar excludes future REVLOG entry >= nextStudyDayStart(nowBar)
+      S.tab = 0; S.sandbox = false; S.mode = 'drill';
+      REVLOG = [{ ts: nextStudyDayStart(after4am) + 60000, id: l0.id, gid: l0.gid, q: 'good' }];
+      renderDailyBar();
+      const dbHtml = $('dailyBar').innerHTML || '';
+      nowOptOk = nowOptOk && !/1 drilled/.test(dbHtml);
+    } finally {
+      Date.now = realNowFn;
+    }
+
+    return {
+      replaceClearedOk, scanRefreshedOnReplace, scanRefreshedOnMerge, resetClearedOk, forceResetClearedOk,
+      emptyGoalOk, clockSkewOk, extCapOk,
+      seenCapturedZero, extLapsesGuarded, extFromPlyCleared, extFromPlyKept,
+      nowOptOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS-08..13 failed: ' + k));
+});
+
+test('Iter 1 DRILL-01..05 & DRILL-11..14: ungradedReplay guard, intra-batch conflict preview & apply demotion, invalid tier/remove, PGN canon, enterSandbox & promo cleanup', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const sc3d6 = ALL.find(l => l.id === 'sc_3d6');
+    const ph3nc6 = ALL.find(l => l.id === 'ph_3nc6');
+
+    // DRILL-01: canAutoSwitch suppressed during S.ungradedReplay (due Core line keeps FSRS credit)
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 };
+    const divPly = 6;
+    const altMv = ph3nc6.moves[divPly];
+    ST[sc3d6.id] = { state:'review', reps:4, ivl:10, S:10, D:5, ease:2.5, due: now - DAY, lastRev: now - 11*DAY, lapses:0, s:2, seen:1 };
+    ST[ph3nc6.id] = { state:'review', reps:5, ivl:14, S:14, D:4.8, ease:2.5, due: now - DAY, lastRev: now - 15*DAY, lapses:0, s:4, seen:1 };
+    S.sel = 'random'; S.mode = 'drill'; S.intro = false; S.extIntro = false; S.ungradedReplay = true; S.done = false; S.graded = false; S.altBranch = null; S.hideName = false;
+    S.line = sc3d6; S.ply = divPly; S.pos = startPos();
+    for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+    attemptMove(altMv.from, altMv.to, altMv.promo);
+    const drill01Ok = S.line.id === sc3d6.id && !!S.altBranch && S.altBranch.line.id === ph3nc6.id;
+
+    // DRILL-02 & DRILL-03: validateAIPatch intra-batch conflict warning + invalid update[].t & remove[]
+    const vBad = validateAIPatch(JSON.stringify({
+      update: [{ id: sc3d6.id, t: 'bogus_tier' }],
+      remove: [{ foo: 'bar' }, '', 'nonexistent_id_xyz']
+    }));
+    const drill03PreviewOk = vBad.errs.some(e => /bogus_tier/.test(e)) &&
+      vBad.errs.some(e => /Remove #1/.test(e)) &&
+      vBad.errs.some(e => /Remove #2/.test(e)) &&
+      vBad.warns.some(w => /nonexistent_id_xyz/.test(w) && /not found/i.test(w));
+
+    const vBatch = validateAIPatch(JSON.stringify({
+      add: [
+        { id: 'ib_swap_a', gid: 'sc', n: 'Swap A', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Bg5' },
+        { id: 'ib_swap_b', gid: 'sc', n: 'Swap B', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Be2' }
+      ]
+    }));
+    const drill02PreviewOk = vBatch.errs.length === 0 &&
+      vBatch.patch.add[0]._conflict && vBatch.patch.add[1]._conflict &&
+      !!vBatch.patch.add[1]._conflict.batchConflict &&
+      vBatch.warns.some(w => /Intra-batch Core conflict/.test(w));
+
+    // Apply-time intra-batch conflict check in aiApplyBtn (both set to swap -> 1st core, 2nd alt) + invalid remove[] skipped
+    vBatch.patch.add[0]._res = 'swap';
+    vBatch.patch.add[1]._res = 'swap';
+    vBatch.patch.remove = [{ bad: 1 }, 'does_not_exist'];
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    PENDING_AI_PATCH = vBatch.patch;
+    $('aiApplyBtn').click();
+    await Promise.resolve(); await Promise.resolve();
+    const aAfter = PATCHES.added.find(x => x.id === 'ib_swap_a');
+    const bAfter = PATCHES.added.find(x => x.id === 'ib_swap_b');
+    const drill02AiApplyOk = !!aAfter && aAfter.t === 'core' && !!bAfter && bAfter.t === 'alt' && PATCHES.removed.length === 0;
+
+    // Apply-time intra-batch conflict check in aiApplyBtn for update[] (both set to swap -> 1st core, 2nd alt)
+    PROFILE_TIERS = {};
+    PATCHES = {
+      added: [
+        { id: 'ib_upd_a', gid: 'sc', n: 'Upd A', m: '1.e4 e5 2.Nf3 Nc6 3.h3', t: 'alt' },
+        { id: 'ib_upd_b', gid: 'sc', n: 'Upd B', m: '1.e4 e5 2.Nf3 Nc6 3.a3', t: 'alt' }
+      ],
+      updated: {}, removed: [], groups: []
+    };
+    rebuildRepertoire();
+    const vUpdBatch = validateAIPatch(JSON.stringify({
+      update: [
+        { id: 'ib_upd_a', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Bg5', t: 'core' },
+        { id: 'ib_upd_b', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Be2', t: 'core' }
+      ]
+    }));
+    const drill02UpdPreviewOk = vUpdBatch.errs.length === 0 &&
+      vUpdBatch.patch.update[0]._conflict && vUpdBatch.patch.update[1]._conflict &&
+      !!vUpdBatch.patch.update[1]._conflict.batchConflict;
+    vUpdBatch.patch.update[0]._res = 'swap';
+    vUpdBatch.patch.update[1]._res = 'swap';
+    PENDING_AI_PATCH = vUpdBatch.patch;
+    $('aiApplyBtn').click();
+    await Promise.resolve(); await Promise.resolve();
+    const uAfterA = PATCHES.added.find(x => x.id === 'ib_upd_a');
+    const uAfterB = PATCHES.added.find(x => x.id === 'ib_upd_b');
+    const drill02AiUpdApplyOk = drill02UpdPreviewOk && !!uAfterA && uAfterA.t === 'core' && !!uAfterB && uAfterB.t === 'alt';
+
+    // Apply-time intra-batch conflict check in pgnImportBtn (both set to swap -> 1st core, 2nd alt)
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    rebuildRepertoire();
+    PARSED_PGN = [
+      { checked: true, res: 'swap', conflict: vBatch.patch.add[0]._conflict, line: { id: 'pgn_swap_a', gid: 'sc', n: 'PGN A', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Bg5', t: 'core' } },
+      { checked: true, res: 'swap', conflict: vBatch.patch.add[1]._conflict, line: { id: 'pgn_swap_b', gid: 'sc', n: 'PGN B', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nc3 Bb4 6.Be2', t: 'core' } }
+    ];
+    $('pgnImportBtn').click();
+    await Promise.resolve(); await Promise.resolve();
+    const pa = PATCHES.added.find(x => x.id === 'pgn_swap_a');
+    const pb = PATCHES.added.find(x => x.id === 'pgn_swap_b');
+    const drill02PgnApplyOk = !!pa && pa.t === 'core' && !!pb && pb.t === 'alt';
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    PROFILE_TIERS = {};
+    rebuildRepertoire();
+
+    // DRILL-04: parsePgnStudy canonicalizes 0-0, 0-0-0, e8Q and dedupes 0-0 vs O-O
+    const pgnCast = '[Event "C"]\\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. 0-0 Nf6\\n\\n[Event "C2"]\\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6';
+    const rCast = parsePgnStudy(pgnCast, 'sc', {});
+    const pgnLong = '[Event "L"]\\n1. d4 d5 2. Bf4 Nc6 3. Nc3 Bf5 4. Qd2 e6 5. 0-0-0';
+    const rLong = parsePgnStudy(pgnLong, 'sc', {});
+    const pgnPromo = '[Event "P"]\\n1. e4 d5 2. exd5 c6 3. dxc6 Nf6 4. cxb7 g6 5. bxa8Q';
+    const rPromo = parsePgnStudy(pgnPromo, 'sc', {});
+    const drill04Ok = rCast.results.length === 1 && /4\\.O-O\\b/.test(rCast.results[0].line.m) &&
+      rLong.results.length === 1 && /5\\.0-0-0/.test(rLong.results[0].line.m) === false && /5\\.O-O-O\\b/.test(rLong.results[0].line.m) &&
+      rPromo.results.length === 1 && /5\\.bxa8=Q/.test(rPromo.results[0].line.m);
+    // Also dedupe 0-0 against an existing O-O line in g.ok
+    const scDataGrp = DATA.find(g => g.id === 'sc');
+    const tmpExistOO = { id: 'tmp_exist_oo', n: 'Exist OO', m: '1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.O-O' };
+    scDataGrp.lines.push(tmpExistOO);
+    let drill04ExistDedupe = false;
+    try {
+      rebuildRepertoire();
+      const rDup = parsePgnStudy('[Event "Dup"]\\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. 0-0', 'sc', {});
+      drill04ExistDedupe = rDup.results.length === 0;
+    } finally {
+      const idx = scDataGrp.lines.indexOf(tmpExistOO);
+      if (idx >= 0) scDataGrp.lines.splice(idx, 1);
+      rebuildRepertoire();
+    }
+
+    // DRILL-05 & DRILL-13: enterSandbox clears misclickSnap/Timer/restartArmedUntil & sets usedHint mid-drill when !userTurn()
+    S.sandbox = false; S.mode = 'drill'; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.spotDrill = false; S.ungradedReplay = false;
+    S.line = sc3d6; S.ply = 1; S.pos = makeMove(startPos(), sc3d6.moves[0]); // Black to move on White line => !userTurn()
+    S.usedHint = false; S.plyHinted = new Set();
+    S.misclickSnap = { fake: 1 }; S.misclickTimer = 12345; S.restartArmedUntil = now + 10000;
+    enterSandbox(false);
+    const drill05Ok = S.misclickSnap === null && S.misclickTimer === 0 && S.restartArmedUntil === 0;
+    const drill13Ok = S.usedHint === true && S.plyHinted.size === 0;
+
+    // DRILL-14: #promoModal removed by exitSandbox() and startLine()
+    let promoRemovedExit = false, promoRemovedStart = false;
+    const pm = $('promoModal');
+    pm.remove = () => { promoRemovedExit = true; };
+    exitSandbox(true);
+    pm.remove = () => { promoRemovedStart = true; };
+    startLine(true);
+
+    // DRILL-11: transposed switch resets misclickUsed/startReason/spot in auto-switch AND #switchBranchBtn
+    S.mode = 'drill'; S.sel = 'random'; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+    S.line = sc3d6; S.ply = divPly; S.pos = startPos();
+    for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+    S.misclickUsed = true; S.startReason = 'due'; S.spot = true;
+    S.altBranch = { line: ph3nc6, move: altMv, nextPly: divPly + 1, transposed: true };
+    render();
+    $('switchBranchBtn').onclick();
+    const drill11BtnOk = S.misclickUsed === false && S.startReason === '' && S.spot === false;
+    // Transposed auto-switch via attemptMove
+    const origAltLine = altLine;
+    ST[ph3nc6.id] = { state:'review', reps:5, ivl:14, S:14, D:4.8, ease:2.5, due: now - DAY, lastRev: now - 15*DAY, lapses:0, s:4, seen:1 };
+    altLine = () => ({ line: ph3nc6, move: altMv, nextPly: divPly + 1, transposed: true });
+    let drill11AutoOk = false;
+    try {
+      S.mode = 'drill'; S.sel = 'random'; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+      S.line = sc3d6; S.ply = divPly; S.pos = startPos();
+      for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
+      S.misclickUsed = true; S.startReason = 'due'; S.spot = true; S.hideName = true;
+      attemptMove(altMv.from, altMv.to, altMv.promo);
+      drill11AutoOk = S.line.id === ph3nc6.id && S.misclickUsed === false && S.startReason === '' && S.spot === false;
+    } finally {
+      altLine = origAltLine;
+    }
+
+    // DRILL-12: startLine(true) clears per-run flags when pickLine() returns null
+    const origPick = pickLine;
+    pickLine = () => null;
+    let drill12Ok = false;
+    try {
+      S.sel = 'random'; S.altBranch = { fake: 1 }; S.intro = true; S.extIntro = true; S.ungradedReplay = true;
+      S.plyFailCnt = { 0: 2 }; S.plyHintLevel = { 0: 1 }; S.runUndo = { x: 1 }; S.startReason = 'stale';
+      S.lastWrong = { ply: 0 }; S.firstWrong = { ply: 0 };
+      startLine(true);
+      drill12Ok = S.line === null && S.altBranch === null && S.intro === false && S.extIntro === false &&
+        S.ungradedReplay === false && Object.keys(S.plyFailCnt).length === 0 && Object.keys(S.plyHintLevel).length === 0 &&
+        S.runUndo === null && S.startReason === '' && S.lastWrong === null && S.firstWrong === null;
+    } finally {
+      pickLine = origPick;
+    }
+
+    return {
+      drill01Ok, drill03PreviewOk, drill02PreviewOk, drill02AiApplyOk, drill02AiUpdApplyOk, drill02PgnApplyOk,
+      drill04Ok, drill04ExistDedupe, drill05Ok, drill13Ok, promoRemovedExit, promoRemovedStart,
+      drill11BtnOk, drill11AutoOk, drill12Ok
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'DRILL-01..05/11..14 failed: ' + k));
+});
+
+test('Iter 1 DRILL-06..10, DRILL-15, UI-13 & UI-22: escHtml conflicts, data-rq safe selector, .rm-grp.is-exp, parseFEN/inCheck, stray ), engine & importRepertoirePack', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    // DRILL-08: parseFEN rank/piece/ep & inCheck missing king
+    const fenOk = !!parseFEN('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    const fenShortRank = parseFEN('8/8/8/8/8/8/8/4 w - - 0 1') === null;
+    const fenLongRank = parseFEN('9/8/8/8/8/8/8/8 w - - 0 1') === null;
+    const fenZero = parseFEN('0/8/8/8/8/8/8/8 w - - 0 1') === null;
+    const fenBadPiece = parseFEN('X7/8/8/8/8/8/8/8 w - - 0 1') === null;
+    const fenBadEp = parseFEN('8/8/8/8/8/8/8/4K2k w - z9 0 1');
+    const fenGoodEp = parseFEN('8/8/8/8/8/8/8/4K2k w - e3 0 1');
+    const noKingNotInCheck = inCheck(parseFEN('8/8/8/8/8/8/8/7R b - - 0 1'), 'b') === false;
+    const drill08Ok = fenOk && fenShortRank && fenLongRank && fenZero && fenBadPiece &&
+      fenBadEp && fenBadEp.ep === -1 && fenGoodEp && fenGoodEp.ep === sqi('e3') && noKingNotInCheck;
+
+    // DRILL-09: stray ')' at depth 0 keeps trailing moves
+    const tree = parsePgnTree(tokenizePgnBody('1. e4 e5 ) 2. Nf3 Nc6'));
+    const walkMain = (n) => { const out = []; let c = n; while (c.children && c.children.length) { c = c.children[0]; out.push(c.san); } return out; };
+    const mainSans = walkMain(tree);
+    const drill09Ok = mainSans.join(' ') === 'e4 e5 Nf3 Nc6';
+
+    // DRILL-10: uciToMove invalid promo & onSfLine lowerbound/upperbound/-M0/cp -0
+    const promoPos = parseFEN('k7/4P3/8/8/8/8/8/4K3 w - - 0 1');
+    const badPromoK = uciToMove(promoPos, 'e7e8k') === null;
+    const goodPromoN = uciToMove(promoPos, 'e7e8n');
+    const nonPromoSuffix = uciToMove(startPos(), 'e2e4q') === null;
+    const engPos = parseFEN('k7/8/8/8/8/8/8/4K3 w - - 0 1');
+    S.sandbox = true; S.sbEngineOn = true; S.sbSpar = false; S.sbBasePos = engPos; S.sbBasePly = 0; S.sbHist = []; S.sbPly = 0;
+    SF_FEN = toFEN(engPos, 0);
+    SF_SEARCH_ID = 1; SF_ACTIVE_ID = 1;
+    SF_PV_MAP = {};
+    SF_PV_DEPTH = 0;
+    onSfLine('info depth 10 multipv 1 score cp 250 lowerbound pv e1e2');
+    onSfLine('info depth 10 multipv 1 score cp -250 upperbound pv e1e2');
+    const ignoredBounds = Object.keys(SF_PV_MAP).length === 0;
+    onSfLine('info depth 10 multipv 1 score mate -0 pv e1e2');
+    const mateZeroFmt = $('engScore').textContent === 'M0' && !$('engScore').textContent.includes('-M0');
+    onSfLine('info depth 10 multipv 1 score cp -0 pv e1e2');
+    const cpZeroFmt = $('engScore').textContent === '+0.00' && SF_PV_MAP[1] && SF_PV_MAP[1].val === 0;
+    S.sandbox = false;
+    const drill10Ok = badPromoK && !!goodPromoN && goodPromoN.promo === 'N' && nonPromoSuffix && ignoredBounds && mateZeroFmt && cpZeroFmt;
+
+    // DRILL-06 & UI-13: escHtml(c.sanA/sanB) and .rm-grp.is-exp when expanded
+    const origFindCf = findActiveConflicts;
+    findActiveConflicts = () => ({
+      conflicts: [{ ply: 0, sanA: '<img src=x>', sanB: '"bad"', a: { group: 'G1' }, b: { group: 'G2' } }],
+      conflictGids: new Set(['sc'])
+    });
+    REP_UI.expanded.add('sc');
+    let drill06Ok = false, ui13Ok = false;
+    try {
+      renderRepCustomizer();
+      const warnHtml = $('repWarn').innerHTML || '';
+      drill06Ok = warnHtml.includes('&lt;img src=x&gt;') && warnHtml.includes('&quot;bad&quot;') && !warnHtml.includes('<img src=x>');
+      const bodyHtml = $('repBody').innerHTML || '';
+      ui13Ok = /class="rm-grp[^"]*\\bis-exp\\b/.test(bodyHtml);
+    } finally {
+      findActiveConflicts = origFindCf;
+      REP_UI.expanded.delete('sc');
+    }
+
+    // DRILL-07 / UI-22: [data-rq] oninput matches special chars via querySelectorAll loop without calling body.querySelector
+    let rqFocused = false;
+    const oddGid = 'g"][x';
+    const rqInp = document.createElement('input');
+    rqInp.dataset = { rq: oddGid }; rqInp.value = 'test'; rqInp.selectionStart = 4;
+    rqInp.focus = () => { rqFocused = true; };
+    rqInp.setSelectionRange = () => {};
+    const repBody = $('repBody');
+    const origBodyQs = repBody.querySelector;
+    const origBodyQsa = repBody.querySelectorAll;
+    let bodyQsCalled = false;
+    repBody.querySelector = () => { bodyQsCalled = true; throw new Error('raw querySelector must not be called'); };
+    repBody.querySelectorAll = (sel) => sel === '[data-rq]' ? [rqInp] : [];
+    let drill07Ok = false;
+    try {
+      renderRepCustomizer();
+      rqInp.oninput();
+      drill07Ok = rqFocused === true && bodyQsCalled === false;
+    } finally {
+      repBody.querySelector = origBodyQs;
+      repBody.querySelectorAll = origBodyQsa;
+    }
+
+    // DRILL-15: importRepertoirePack validation + cross-group move of existing DATA line
+    const badPacks = [
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: '__proto__', name: 'Bad', side: 'w', lines: [] }] }),
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', lines: [{ id: '__proto__', n: 'X', m: '1.e4 e5' }] }] }),
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', lines: [{ id: 'ok1', n: '', m: '1.e4 e5' }] }] }),
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', lines: [{ id: 'ok1', n: 'X', m: '' }] }] }),
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', lines: [{ id: 'ok1', n: 'X', m: '1.e4 e5', t: 'bogus' }] }] }),
+      JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', lines: [{ id: 'ok1', n: 'X', m: '1.e4 e5', k: 'z' }] }] }),
+      '{"type":"nara-repertoire-pack","groups":[{"id":"sc","lines":[{"id":"ok1","n":"X","m":"1.e4 e5","__proto__":{"p":1}}]}]}',
+      '{"type":"nara-repertoire-pack","groups":[{"id":"sc","lines":[{"id":"ok1","n":"X","m":"1.e4 e5","c":{"__proto__":"bad"}}]}]}'
+    ];
+    let badPackRejects = 0;
+    for (const bp of badPacks) {
+      try { await importRepertoirePack(bp); } catch (e) { badPackRejects++; }
+    }
+    const scLine = DATA.find(g => g.id === 'sc').lines[0];
+    const targetGrp = DATA.find(g => g.id !== 'sc' && g.side === 'w');
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    const movePack = JSON.stringify({
+      type: 'nara-repertoire-pack',
+      groups: [{ id: targetGrp.id, lines: [{ id: scLine.id, n: scLine.n, m: scLine.m }] }]
+    });
+    await importRepertoirePack(movePack);
+    const movedOk = PATCHES.removed.includes(scLine.id) && PATCHES.added.some(a => a.id === scLine.id && a.gid === targetGrp.id);
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+    rebuildRepertoire();
+    const drill15Ok = badPackRejects === badPacks.length && movedOk && ({}).p === undefined;
+
+    return { drill08Ok, drill09Ok, drill10Ok, drill06Ok, ui13Ok, drill07Ok, drill15Ok };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'DRILL-06..10/15/UI-13/22 failed: ' + k));
+});
+
+test('Iter 1 UI-01, UI-08, UI-09, UI-11, UI-18 & CSS/HTML hygiene: null POS_ERR.moves, keydown guards, filterPanel timer pause, filterTogBtn ordering/focus & unmasked overflow-x', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0];
+    const now = Date.now();
+    const pk0 = l0.side === 'w' ? l0.keys[0] : l0.keys[1];
+
+    // UI-01: buildWrongMovesHtml, render, and collectMistakes (#statsPanel) survive null inside POS_ERR[pk].moves
+    POS_ERR = { _migrated: 1, [pk0]: { streak: 0, lastOk: 0, moves: { e4: null, a3: { cnt: 2, last: now - 1000, first: now - 2000 } } } };
+    S.line = l0; S.hideName = false; S.done = false; S.mode = 'drill'; S.sandbox = false;
+    const wmHtml = buildWrongMovesHtml(l0, recOf(l0));
+    render();
+    const subHtml = $('submeta').innerHTML || '';
+    $('statsPanel').style.display = 'none';
+    $('statsTogBtn').click();
+    const stHtml = $('statsPanel').innerHTML || '';
+    $('statsPanel').style.display = 'none';
+    const ui01Ok = wmHtml.includes('a3') && !wmHtml.includes('null') && subHtml.includes('a3') && !subHtml.includes('null') && stHtml.includes('a3');
+
+    // UI-18 & UI-11: filterTogBtn sets filterPanel.display='block' BEFORE window.__closeTree() and does NOT auto-focus #q
+    let qFocused = false;
+    $('q').focus = () => { qFocused = true; };
+    let panelDispDuringCloseTree = null;
+    const origCloseTree = window.__closeTree;
+    window.__closeTree = () => {
+      panelDispDuringCloseTree = $('filterPanel').style.display;
+      if (origCloseTree) origCloseTree();
+      else $('treePanel').style.display = 'none';
+    };
+    $('filterPanel').style.display = 'none';
+    $('treePanel').style.display = 'block';
+    $('filterTogBtn').onclick();
+    const ui18Ok = panelDispDuringCloseTree === 'block';
+    const ui11Ok = qFocused === false;
+    $('filterPanel').style.display = 'none';
+    $('treePanel').style.display = 'none';
+    window.__closeTree = origCloseTree;
+
+    return { ui01Ok, ui18Ok, ui11Ok };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'UI-01/11/18 failed: ' + k));
+
+  // UI-08: global keydown listener bails on open modal/panel/drawer and on Space/Enter from BUTTON/A/INPUT/SELECT/TEXTAREA
+  const keydownFns = env.docListeners.get('keydown') || [];
+  assert(keydownFns.length >= 1, 'ui.js must register document keydown listener');
+  env.eval(`S.done = true; S.graded = true; S.mode = 'drill'; S.sandbox = false; S.recallMode = false;`);
+  let advCount = 0;
+  env.win.advanceNextLine = () => { advCount++; };
+  let prevented = false;
+  const fireKey = (key, tagName = 'BODY') => {
+    prevented = false;
+    const ev = { key, target: { tagName, isContentEditable: false }, ctrlKey: false, metaKey: false, altKey: false, preventDefault() { prevented = true; } };
+    keydownFns.forEach(fn => fn(ev));
+  };
+  env.getEl('profileModal').style.display = 'flex';
+  fireKey(' ');
+  env.getEl('profileModal').style.display = 'none';
+  assert.strictEqual(advCount, 0, 'keydown Space must be ignored while #profileModal is open');
+
+  env.getEl('helpModal').style.display = 'flex';
+  fireKey(' ');
+  env.getEl('helpModal').style.display = 'none';
+  assert.strictEqual(advCount, 0, 'keydown Space must be ignored while #helpModal is open');
+
+  env.getEl('filterPanel').style.display = 'block';
+  fireKey('Enter');
+  env.getEl('filterPanel').style.display = 'none';
+  assert.strictEqual(advCount, 0, 'keydown Enter must be ignored while #filterPanel is open');
+
+  const origDocQs = env.win.document.querySelector;
+  env.win.document.querySelector = (sel) => sel === '.drawer.open' ? {} : origDocQs(sel);
+  fireKey(' ');
+  env.win.document.querySelector = origDocQs;
+  assert.strictEqual(advCount, 0, 'keydown Space must be ignored while .drawer.open is present');
+
+  fireKey(' ', 'BUTTON');
+  fireKey('Enter', 'A');
+  fireKey(' ', 'INPUT');
+  fireKey(' ', 'SELECT');
+  fireKey(' ', 'TEXTAREA');
+  assert.strictEqual(advCount, 0, 'keydown Space/Enter must not hijack BUTTON/A/INPUT/SELECT/TEXTAREA');
+
+  fireKey(' ', 'BODY');
+  assert.strictEqual(advCount, 1, 'keydown Space on BODY when done and unpaused should advance');
+  assert.strictEqual(prevented, true, 'keydown Space should call preventDefault when advancing');
+
+  // UI-09: initStudyTimer() 1s interval pauses when #filterPanel is visible and resumes when hidden
+  const timerObj = env.intervals.find(x => x.ms === 1000);
+  assert(timerObj, 'initStudyTimer must register a 1000ms setInterval');
+  env.win.document.visibilityState = 'visible';
+  env.getEl('repModal').style.display = 'none';
+  env.getEl('helpModal').style.display = 'none';
+  env.getEl('profileModal').style.display = 'none';
+  env.getEl('statsPanel').style.display = 'none';
+  env.getEl('treePanel').style.display = 'none';
+  env.getEl('filterPanel').style.display = 'block';
+  const beforeTick = env.eval(`STUDY_TIME.totalSec || 0`);
+  timerObj.fn();
+  assert.strictEqual(env.eval(`STUDY_TIME.totalSec || 0`), beforeTick, 'study timer must NOT tick while #filterPanel is open');
+  env.getEl('filterPanel').style.display = 'none';
+  timerObj.fn();
+  assert.strictEqual(env.eval(`STUDY_TIME.totalSec || 0`), beforeTick + 1, 'study timer must tick once #filterPanel closes');
+
+  // Hygiene: overflow-x hidden/clip absent from html/body/#app CSS rules, var(--text) absent, curly apostrophes absent, 8-script order intact, #sparBtn absent / #sparBtn2 present
+  const css = fs.readFileSync(path.join(WWW, 'style.css'), 'utf8');
+  const htmlBodyRule = css.match(/html\s*,\s*body\s*\{([^}]*)\}/);
+  const appRule = css.match(/(?:^|\n)\s*#app\s*\{([^}]*)\}/);
+  assert(htmlBodyRule && !/overflow-x\s*:\s*(hidden|clip)/i.test(htmlBodyRule[1]), 'html,body must not set overflow-x: hidden/clip');
+  assert(appRule && !/overflow-x\s*:\s*(hidden|clip)/i.test(appRule[1]), '#app must not set overflow-x: hidden/clip');
+  assert(!css.includes('var(--text)'), 'style.css must not contain undefined var(--text)');
+  for (const f of CODE_SCRIPTS) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert(!src.includes('var(--text)'), `${f} must not contain undefined var(--text)`);
+    assert(!/[\u2018\u2019]/.test(src), `${f} must not contain curly apostrophes`);
+  }
+  const html = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const scriptOrder = SCRIPTS.map(f => html.indexOf(`src="${f}"`));
+  assert(scriptOrder.every(i => i >= 0), 'all 8 scripts must be loaded in index.html');
+  for (let i = 1; i < scriptOrder.length; i++) assert(scriptOrder[i] > scriptOrder[i - 1], '8-script load order must stay exact');
+  assert(!html.includes('id="sparBtn"') && html.includes('id="sparBtn2"'), '#sparBtn must stay absent and #sparBtn2 present');
 });
 
 Promise.all(pendingTests).then(() => {
