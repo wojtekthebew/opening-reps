@@ -45,6 +45,29 @@ test('All 8 JS files pass node --check', () => {
   }
 });
 
+function resolveAndroidJar() {
+  const roots = [
+    process.env.ANDROID_SDK_ROOT && path.join(process.env.ANDROID_SDK_ROOT, 'platforms'),
+    process.env.ANDROID_HOME && path.join(process.env.ANDROID_HOME, 'platforms'),
+    '/opt/android-sdk/platforms',
+  ].filter(Boolean);
+  const candidates = [];
+  for (const r of roots) {
+    if (!fs.existsSync(r)) continue;
+    for (const entry of fs.readdirSync(r)) {
+      const m = entry.match(/^android-(\d+)$/);
+      if (!m) continue;
+      const jar = path.join(r, entry, 'android.jar');
+      if (fs.existsSync(jar)) candidates.push({ api: Number(m[1]), jar });
+    }
+  }
+  assert(candidates.length > 0, 'No Android SDK android.jar found under ' + roots.join(', '));
+  const api23 = candidates.find(c => c.api === 23);
+  if (api23) return api23.jar;
+  candidates.sort((a, b) => a.api - b.api);
+  return candidates[0].jar;
+}
+
 test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest', () => {
   const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
   const javaSrc = fs.readFileSync(javaPath, 'utf8');
@@ -53,11 +76,30 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
   for (const keep of ['reps_atomic_v29.json', 'origin_migrated_v29.flag', 'legacy_file_origin_v28.json', 'saveFileWithCallback', 'pendingSaveCallbacks']) {
     assert(javaSrc.includes(keep), `MainActivity.java missing ${keep}`);
   }
-  const outDir = '/tmp/v31_javac_check';
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  // Static SDK-23 API surface check (strip comments and string literals before scanning)
+  const stripped = javaSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const banned = [
+    [/\bFiles\./, 'java.nio.file.Files (API 26+)'],
+    [/\bPaths\./, 'java.nio.file.Paths (API 26+)'],
+    [/\bPath\.of\s*\(/, 'Path.of (Java 11+)'],
+    [/\bList\.of\s*\(/, 'List.of (Java 9+)'],
+    [/\bMap\.of\s*\(/, 'Map.of (Java 9+)'],
+    [/\bSet\.of\s*\(/, 'Set.of (Java 9+)'],
+    [/\.isBlank\s*\(/, 'String.isBlank (Java 11+)'],
+    [/\bgetOnBackInvokedDispatcher\b/, 'getOnBackInvokedDispatcher (API 33+)'],
+    [/\bWindowInsets\b/, 'WindowInsets modern APIs'],
+    [/\bvar\s+[A-Za-z_]/, 'Java var local type inference (Java 10+)'],
+  ];
+  for (const [re, label] of banned) {
+    assert(!re.test(stripped), `MainActivity.java uses disallowed post-SDK-23/Java-8 API: ${label}`);
+  }
+  const androidJar = resolveAndroidJar();
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_javac_check_'));
   try {
-    execFileSync('javac', ['-cp', '/opt/android-sdk/platforms/android-34/android.jar', '-d', outDir, javaPath], { stdio: 'pipe' });
+    execFileSync('javac', ['-cp', androidJar, '-d', outDir, javaPath], { stdio: 'pipe' });
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
@@ -157,6 +199,7 @@ function makeEl(id = '', tag = 'div') {
     focus() {},
     blur() {},
     select() {},
+    setSelectionRange() {},
     remove() {},
     appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
     insertBefore(c) { return el.appendChild(c); },
@@ -198,7 +241,7 @@ function createAppEnv(opts = {}) {
   const getEl = (id) => {
     if (!els.has(id)) {
       const e = makeEl(id);
-      if (id === 'filterPanel' || id === 'treePanel' || id === 'statsPanel' || id === 'repModal' || id === 'profileModal' || id === 'helpModal' || id === 'syncBox' || id === 'aiOutWrap') {
+      if (id === 'filterPanel' || id === 'treePanel' || id === 'statsPanel' || id === 'repModal' || id === 'profileModal' || id === 'helpModal' || id === 'promoModal' || id === 'syncBox' || id === 'aiOutWrap') {
         e.style.display = 'none';
       }
       if (id === 'aiIncBp' || id === 'aiIncCoach') e.checked = true;
@@ -208,6 +251,7 @@ function createAppEnv(opts = {}) {
   };
 
   const docListeners = new Map();
+  const winListeners = new Map();
   const document = {
     hidden: false,
     head: makeEl('head', 'head'),
@@ -235,8 +279,23 @@ function createAppEnv(opts = {}) {
     confirm: opts.confirm || (() => true),
     alert: () => {},
     scrollTo: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener(type, fn) {
+      if (typeof fn !== 'function') return;
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      const arr = winListeners.get(type);
+      if (!arr.includes(fn)) arr.push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    },
+    dispatchEvent(ev) {
+      const arr = (winListeners.get(ev && ev.type) || []).slice();
+      arr.forEach(fn => fn.call(win, ev));
+      return true;
+    },
     setTimeout(fn, ms) {
       const id = timerSeq++;
       timers.set(id, { fn, at: fakeNow + (ms || 0) });
@@ -294,14 +353,14 @@ function createAppEnv(opts = {}) {
   }
 
   return {
-    win, ctx, els, getEl, lsData, docListeners, timers, intervals,
+    win, ctx, els, getEl, lsData, docListeners, winListeners, timers, intervals,
     eval: (expr) => vm.runInContext(expr, ctx),
     getNow: () => fakeNow,
     setNow: (ms) => { fakeNow = ms; },
     advance: (ms) => { fakeNow += ms; },
     flushTimers: () => {
       const pending = [...timers.entries()].filter(([, t]) => t.at <= fakeNow);
-      pending.forEach(([id, t]) => { timers.delete(id); try { t.fn(); } catch (e) {} });
+      pending.forEach(([id, t]) => { timers.delete(id); t.fn(); });
     },
     flushAllTimers: () => {
       const pending = [...timers.entries()];
@@ -2751,6 +2810,7 @@ test('Bug fixes #8, #9, #10 (+ Phase A extras): Sandbox hint accounting, openLin
 
     // #10c: isDrillUiPaused & syncDrillPauseState prevent false Hesitation Nudge when panel/drawer is open
     S.sandbox = false;
+    $('profileModal').style.display = 'none';
     $('statsPanel').style.display = 'block';
     const pausedStats = isDrillUiPaused();
     S.lineT0 = now - 20000; S.linePausedMs = 0; S.lineHiddenAt = 0;
@@ -5525,8 +5585,8 @@ test('M5 Fixes #2, #8 & onPageFinished bridge: MainActivity.java JVM persistence
     'webView.loadUrl(APP_ENTRY) must only run after persistence succeeds');
   assert(javaSrc.includes('CodingErrorAction.REPORT'),
     'readSingleFileUtf8 must decode UTF-8 strictly with CodingErrorAction.REPORT');
-  assert(javaSrc.includes('boolean needsOriginMigration = readFileUtf8(migrationFlagFile()).isEmpty() && cachedAtomicSnapshot.isEmpty();'),
-    'onCreate must check migration flag usability via readFileUtf8().isEmpty() rather than .exists()');
+  assert(javaSrc.includes('boolean needsOriginMigration = !isOriginMigrationFlagValid(readFileUtf8(migrationFlagFile())) && cachedAtomicSnapshot.isEmpty();'),
+    'onCreate must check migration flag usability via !isOriginMigrationFlagValid(readFileUtf8(...)) rather than .exists()');
   assert(javaSrc.includes('if (jsonPayload == null || jsonPayload.isEmpty() || !isValidJsonObject(jsonPayload)) return;'),
     'writeAtomicSnapshot must reject invalid JSON before updating cachedAtomicSnapshot');
 
@@ -5790,7 +5850,7 @@ public class MainActivityTestDriver {
 }
 `;
     fs.writeFileSync(driverPath, driverSrc, 'utf8');
-    const androidJar = '/opt/android-sdk/platforms/android-34/android.jar';
+    const androidJar = resolveAndroidJar();
     execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
     const javaOut = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.MainActivityTestDriver', tmpDir], { encoding: 'utf8' });
     const m = javaOut.match(/SHIM_START\n([\s\S]*?)\nSHIM_END/);
@@ -6196,7 +6256,7 @@ test('Iter 1 SRS-01, SRS-06 & UI-10: hasDirtyProfileStores, switchProfile quota 
     const origQsa = document.querySelectorAll;
     document.querySelectorAll = (sel) => {
       if (sel === '.drawer.open') return [mockDrawer];
-      if (sel === '.tb-tabs button.on') return [mockTabBtn];
+      if (sel === '.tb-tabs button[data-dr].on') return [mockTabBtn];
       return origQsa.call(document, sel);
     };
     let swOk = false;
@@ -6515,7 +6575,7 @@ public class SnapshotGuardDriver {
     }
 }`;
     fs.writeFileSync(driverPath, driverSrc, 'utf8');
-    const androidJar = '/opt/android-sdk/platforms/android-34/android.jar';
+    const androidJar = resolveAndroidJar();
     execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
     const out = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.SnapshotGuardDriver', tmpDir], { encoding: 'utf8' });
     assert(out.includes('SNAP_GUARD_OK'), 'SnapshotGuardDriver did not print SNAP_GUARD_OK');
@@ -7223,11 +7283,15 @@ test('Iter 1 DRILL-06..10, DRILL-15, UI-13 & UI-22: escHtml conflicts, data-rq s
     const fenLongRank = parseFEN('9/8/8/8/8/8/8/8 w - - 0 1') === null;
     const fenZero = parseFEN('0/8/8/8/8/8/8/8 w - - 0 1') === null;
     const fenBadPiece = parseFEN('X7/8/8/8/8/8/8/8 w - - 0 1') === null;
-    const fenBadEp = parseFEN('8/8/8/8/8/8/8/4K2k w - z9 0 1');
-    const fenGoodEp = parseFEN('8/8/8/8/8/8/8/4K2k w - e3 0 1');
-    const noKingNotInCheck = inCheck(parseFEN('8/8/8/8/8/8/8/7R b - - 0 1'), 'b') === false;
+    const fenBadEp = parseFEN('8/8/8/8/8/8/8/4K2k w - z9 0 1') === null;
+    const fenBadEpRank = parseFEN('8/8/8/8/8/8/8/4K2k w - e3 0 1') === null;
+    const fenGoodEp = parseFEN('8/8/8/8/8/8/8/4K2k w - e6 0 1');
+    const fenNoKingNull = parseFEN('8/8/8/8/8/8/8/7R b - - 0 1') === null;
+    const noKingBoard = new Array(64).fill(null);
+    noKingBoard[sqi('h1')] = 'R';
+    const noKingNotInCheck = inCheck({ b: noKingBoard, turn: 'b', cr: { K: 0, Q: 0, k: 0, q: 0 }, ep: -1 }, 'b') === false;
     const drill08Ok = fenOk && fenShortRank && fenLongRank && fenZero && fenBadPiece &&
-      fenBadEp && fenBadEp.ep === -1 && fenGoodEp && fenGoodEp.ep === sqi('e3') && noKingNotInCheck;
+      fenBadEp && fenBadEpRank && fenGoodEp && fenGoodEp.ep === sqi('e6') && fenNoKingNull && noKingNotInCheck;
 
     // DRILL-09: stray ')' at depth 0 keeps trailing moves
     const tree = parsePgnTree(tokenizePgnBody('1. e4 e5 ) 2. Nf3 Nc6'));
@@ -7452,6 +7516,1087 @@ test('Iter 1 UI-01, UI-08, UI-09, UI-11, UI-18 & CSS/HTML hygiene: null POS_ERR.
   assert(scriptOrder.every(i => i >= 0), 'all 8 scripts must be loaded in index.html');
   for (let i = 1; i < scriptOrder.length; i++) assert(scriptOrder[i] > scriptOrder[i - 1], '8-script load order must stay exact');
   assert(!html.includes('id="sparBtn"') && html.includes('id="sparBtn2"'), '#sparBtn must stay absent and #sparBtn2 present');
+});
+
+console.log('\n=== 7. Milestone 1 Regressions & Cherry-Picks (create-2..6) ===');
+
+test('M1 bug-1: k:"g"/PROFILE_TIERS parity, validateAIPatch, exportToPGN, extractPgnGameId, strict parseFEN/hasLegalEnPassant, PGN parser/splitter & computeBranchPoint promo', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // 1. k:'g' / PROFILE_TIERS Core conflict parity in auditGroupLines, findActiveConflicts, exportToPGN coreOnly
+    const origTiers = PROFILE_TIERS;
+    const mk = (l) => Object.assign({}, l, compile(l));
+    const grpLines = [
+      mk({ id: 'kg1', n: 'Core G', k: 'g', m: '1.e4 e5 2.Nf3 Nc6 3.Bc4' }),
+      mk({ id: 'kg2', n: 'Core B', k: 'm', m: '1.e4 e5 2.Nf3 Nc6 3.Bb5' }),
+      mk({ id: 'kg3', n: 'Demoted Trap', k: 'p', t: 'core', m: '1.e4 e5 2.Nf3 Nc6 3.d4' }),
+    ];
+    const aud = auditGroupLines('t', 'w', grpLines);
+    const kgParityAudit = Array.isArray(aud) && aud.length === 1 && aud[0].includes('Bc4') && aud[0].includes('Bb5') && !aud[0].includes('Demoted Trap');
+    const pgnCore = exportToPGN([{ id: 't', name: 'Test', side: 'w', lines: grpLines }], 'tree', { coreOnly: true });
+    const kgParityPgn = pgnCore.includes('Bc4') && pgnCore.includes('Bb5') && !pgnCore.includes('3. d4');
+
+    // Also verify PROFILE_TIERS override of alt line to 'core' flags a Core conflict
+    const sc0 = DATA.find(g => g.id === 'sc');
+    const origPatchesPt = PATCHES;
+    const origT = Object.assign({}, PROFILE_TIERS);
+    PATCHES = { groups: [], added: [{ id: 'pt_alt_cf', gid: 'sc', n: 'PT Alt', t: 'alt', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.h3' }], updated: {}, removed: [] };
+    PROFILE_TIERS = {};
+    rebuildRepertoire();
+    const cfBeforePt = findActiveConflicts();
+    PROFILE_TIERS = { pt_alt_cf: 'core' };
+    rebuildRepertoire();
+    const cfAfterPt = findActiveConflicts();
+    const ptOverrideOk = !cfBeforePt.conflicts.some(c => c.a.id === 'pt_alt_cf' || c.b.id === 'pt_alt_cf') &&
+      cfAfterPt.conflicts.some(c => c.a.id === 'pt_alt_cf' || c.b.id === 'pt_alt_cf');
+    PROFILE_TIERS = origT;
+    PATCHES = origPatchesPt;
+    rebuildRepertoire();
+    const kgParityOk = kgParityAudit && kgParityPgn && ptOverrideOk;
+    PROFILE_TIERS = origTiers;
+
+    // 2. validateAIPatch: null/primitive root, bad IDs, non-string fields, p.a validation, hasUnsafeOwnKey(p), blank u.n, u.k conflict trigger & u.k:'p' demotion
+    const vpNull = validateAIPatch('null').errs.length > 0;
+    const vpPrim = validateAIPatch('42').errs.length > 0;
+    const vpBadId = validateAIPatch(JSON.stringify({ add: [{ id: 'bad id', gid: 'sc', n: 'X', m: '1.e4 e5 2.Nf3' }] })).errs.length > 0;
+    const vpProto = validateAIPatch(JSON.stringify({ add: [{ id: '__proto__', gid: 'sc', n: 'X', m: '1.e4 e5 2.Nf3' }] })).errs.length > 0;
+    const vpNonStr = validateAIPatch(JSON.stringify({ add: [{ id: 'ns1', gid: 'sc', n: 123, m: '1.e4 e5 2.Nf3' }] })).errs.length > 0;
+    const vpBadPArr = validateAIPatch(JSON.stringify({ add: [{ id: 'pa1', gid: 'sc', n: 'X', m: '1.e4 e5 2.Nf3', p: { st: 'Open', a: 'g:e4-e5' } }] })).errs.length > 0;
+    const vpBadPTok = validateAIPatch(JSON.stringify({ add: [{ id: 'pa2', gid: 'sc', n: 'X', m: '1.e4 e5 2.Nf3', p: { st: 'Open', a: ['z:e4-e5'] } }] })).errs.length > 0;
+    const vpUnsafeP = validateAIPatch('{"add":[{"id":"pa_proto","gid":"sc","n":"X","m":"1.e4 e5 2.Nf3","p":{"__proto__":{"polluted":1},"st":"Open"}}]}').errs.length > 0;
+    const vpDeepProtoA = validateAIPatch('{"add":[{"id":"dp_a","gid":"sc","n":"X","m":"1.e4 e5","__proto__":{"polluted":1}}]}').errs.length > 0;
+    const vpDeepProtoAC = validateAIPatch('{"add":[{"id":"dp_ac","gid":"sc","n":"X","m":"1.e4 e5","c":{"__proto__":{"polluted":1}}}]}').errs.length > 0;
+    const vpDeepProtoU = validateAIPatch('{"update":[{"id":"' + sc0.lines[0].id + '","__proto__":{"polluted":1}}]}').errs.length > 0;
+    const vpDeepProtoUC = validateAIPatch('{"update":[{"id":"' + sc0.lines[0].id + '","c":{"constructor":{"polluted":1}}}]}').errs.length > 0;
+    const vpDeepProtoPNest = validateAIPatch('{"add":[{"id":"dp_p","gid":"sc","n":"X","m":"1.e4 e5","p":{"st":"Open","meta":{"prototype":{"polluted":1}}}}]}').errs.length > 0;
+    const vpDeepProtoPArr = validateAIPatch('{"add":[{"id":"dp_pa","gid":"sc","n":"X","m":"1.e4 e5","p":{"st":"Open","nested":[{"__proto__":{"polluted":1}}]}}]}').errs.length > 0;
+    const vpDeepCtorA = validateAIPatch('{"add":[{"id":"dp_ca","gid":"sc","n":"X","m":"1.e4 e5","constructor":{"x":1}}]}').errs.length > 0;
+    const vpNullP = validateAIPatch(JSON.stringify({ add: [{ id: 'pa3', gid: 'sc', n: 'X', m: '1.e4 e5 2.Nf3', p: null }] })).errs.length > 0;
+    const vpUpdBadP = validateAIPatch(JSON.stringify({ update: [{ id: sc0.lines[0].id, p: { st: 'Open', a: ['r:z9'] } }] })).errs.length > 0;
+    const vpBlankUn = validateAIPatch(JSON.stringify({ update: [{ id: sc0.lines[0].id, n: '   ' }] })).errs.length > 0;
+    const scTrapLine = sc0.lines.find(l => l.k === 'p') || sc0.lines[0];
+    const vpUkCheck = validateAIPatch(JSON.stringify({ update: [{ id: scTrapLine.id, k: 'p' }] })).errs.length === 0;
+    const vpUkPromo = validateAIPatch(JSON.stringify({ update: [{ id: scTrapLine.id, k: 'g', t: 'core', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Bc5 5.h3' }] }));
+    const vpUkPromoOk = vpUkPromo.errs.length === 0 && !!vpUkPromo.patch.update[0]._conflict &&
+      vpUkPromo.warns.some(w => /Core conflict/i.test(w));
+    const validateOk = vpNull && vpPrim && vpBadId && vpProto && vpNonStr && vpBadPArr && vpBadPTok && vpUnsafeP &&
+      vpDeepProtoA && vpDeepProtoAC && vpDeepProtoU && vpDeepProtoUC && vpDeepProtoPNest && vpDeepProtoPArr && vpDeepCtorA &&
+      Object.prototype.polluted === undefined && vpNullP && vpUpdBadP && vpBlankUn && vpUkCheck && vpUkPromoOk;
+
+    // 3. exportToPGN: header backslash escape vs comment literal backslash, flat canonical SAN compile, tree canonical key merge & non-array p.a guard
+    const slashLine = mk({ id: 'sl1', n: 'Slash\\\\Line', i: 'a\\\\b', k: 'm', m: '1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.0-0', p: { st: 'Ruy', a: 'not-an-array' } });
+    const mergeLine = mk({ id: 'sl2', n: 'Merge', k: 'm', m: '1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.O-O Be7' });
+    const flatPgn = exportToPGN([{ id: 't', name: 'Test\\\\G', side: 'w', lines: [slashLine] }], 'flat', {});
+    const treePgn = exportToPGN([{ id: 't', name: 'Test\\\\G', side: 'w', lines: [slashLine, mergeLine] }], 'tree', {});
+    const pgnEscOk = flatPgn.includes('Test\\\\\\\\G') && flatPgn.includes('{ a\\\\b }') && !flatPgn.includes('{ a\\\\\\\\b }') &&
+      flatPgn.includes('O-O') && !flatPgn.includes('0-0') &&
+      treePgn.includes('O-O') && (treePgn.match(/O-O/g) || []).length === 1 && !treePgn.includes('undefined');
+
+    // 4. getEffectiveData preserves explicit a.k === ''
+    const origPatches = PATCHES;
+    PATCHES = { groups: [], added: [{ id: 'ak_empty', gid: 'sc', n: 'EmptyK', k: '', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 Nf6 5.Nxc6' }], updated: {}, removed: [] };
+    const effSc = getEffectiveData().find(g => g.id === 'sc');
+    const akLine = effSc && effSc.lines.find(l => l.id === 'ak_empty');
+    const akPreserved = !!akLine && akLine.k === '';
+    PATCHES = origPatches;
+
+    // 5. extractPgnGameId: /study/<id>/<chap> (incl. _ delimiter), /game/export/<id>, 8/12-char root IDs, reserved routes & full sans hash
+    const gidStudy1 = extractPgnGameId({ Site: 'https://lichess.org/study/AbCd1234/Chap0001' }, ['e4', 'e5']);
+    const gidStudy2 = extractPgnGameId({ Site: 'https://lichess.org/study/AbCd1234/Chap0002' }, ['e4', 'e5']);
+    const gidStudyU1 = extractPgnGameId({ Site: 'https://lichess.org/study/a_b/c' }, ['e4']);
+    const gidStudyU2 = extractPgnGameId({ Site: 'https://lichess.org/study/a/b_c' }, ['e4']);
+    const gidExport = extractPgnGameId({ Site: 'https://lichess.org/game/export/XyZ98765?evals=0' }, ['e4']);
+    const gidRoot12 = extractPgnGameId({ Site: 'https://lichess.org/AbCd1234EfGh/white' }, ['e4']);
+    const gidResA = extractPgnGameId({ Site: 'https://lichess.org/study' }, ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','a4']);
+    const gidResB = extractPgnGameId({ Site: 'https://lichess.org/study' }, ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','Bc5','Nb3','Bb6','c3']);
+    const reservedPaths = ['practice/a/b/1/2','practice/c/d/3/4','embed/game/aaa','embed/game/bbb','paste/aaa','paste/bbb','coach/a','coach/b','forum/g/1','forum/g/2','players/alice','tv/blitz','editor/foo','puzzles/bar','inbox/new','team/t1','blog/b1','streamer/s1','video/v1','login','signup','settings','register','messages','security','calendar','accounts','coaching','rankings','download','articles','trophies','activity','overview','feedback','contacts','coverage','donation','tourneys','champion','bookmark','follower','notebook','lectures','computer','notification','championship','competitions'];
+    const reservedIds = reservedPaths.map(p => extractPgnGameId({ Site: 'https://lichess.org/' + p }, [p]));
+    const reservedAllDistinct = new Set(reservedIds).size === reservedPaths.length && reservedIds.every(id => id.startsWith('g_'));
+    const gidPort443Study = extractPgnGameId({ Site: 'https://lichess.org:443/study/AbCd1234/Chap0001' }, ['e4']);
+    const gidPort443Root = extractPgnGameId({ Site: 'https://lichess.org:443/AbCd1234' }, ['e4']);
+    const gidPort443Export = extractPgnGameId({ Site: 'https://lichess.org:443/game/export/XyZ98765' }, ['e4']);
+    const gidQuerySpoof = extractPgnGameId({ Site: 'https://evil.example/?next=https://lichess.org/AbCd1234' }, ['e4']);
+    const gidPathSpoof = extractPgnGameId({ Site: 'https://evil.example/proxy/https://lichess.org/study/AbCd1234/Chap0001' }, ['e4']);
+    const gidExportSpoof = extractPgnGameId({ Site: 'https://evil.example/x?url=https://lichess.org/game/export/XyZ98765' }, ['e4']);
+    const gidEvilHost = extractPgnGameId({ Site: 'https://evil-lichess.org/study/AbCd1234/Chap0001' }, ['e4']);
+    const gidChessCom = extractPgnGameId({ Site: 'https://www.chess.com/game/live/12345678' }, ['e4']);
+    const hostAnchorOk = gidPort443Study === 'study_AbCd1234_Chap0001' && gidPort443Root === 'AbCd1234' &&
+      gidPort443Export === 'XyZ98765' && gidQuerySpoof !== 'AbCd1234' &&
+      !gidPathSpoof.startsWith('study_') && gidExportSpoof !== 'XyZ98765' &&
+      !gidEvilHost.startsWith('study_') && gidChessCom === '12345678';
+    const extractOk = gidStudy1 === 'study_AbCd1234_Chap0001' && gidStudy2 === 'study_AbCd1234_Chap0002' &&
+      gidStudy1 !== gidStudy2 && gidStudyU1 !== gidStudyU2 && gidStudyU1.startsWith('study:') && gidStudyU2.startsWith('study:') &&
+      gidExport === 'XyZ98765' && gidRoot12 === 'AbCd1234EfGh' &&
+      gidResA !== gidResB && !gidResA.includes('study') && reservedAllDistinct && hostAnchorOk;
+
+    // 6. hasLegalEnPassant & strict parseFEN
+    const epPos = parseFEN('rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3');
+    const epOk = !!epPos && hasLegalEnPassant(epPos) === true;
+    const epBlocked = epPos ? Object.assign({}, epPos, { b: epPos.b.slice() }) : null;
+    if (epBlocked) epBlocked.b[epBlocked.ep] = 'p';
+    const epBlockedOk = !!epBlocked && hasLegalEnPassant(epBlocked) === false;
+    const badCastlingDup = parseFEN('4k3/8/8/8/8/8/8/4K3 w KK - 0 1') === null;
+    const badPawnRank8 = parseFEN('P3k3/8/8/8/8/8/8/4K3 w - - 0 1') === null;
+    const badTurn = parseFEN('4k3/8/8/8/8/8/8/4K3 x - - 0 1') === null;
+    const badHalf = parseFEN('4k3/8/8/8/8/8/8/4K3 w - - -1 1') === null;
+    const badFull = parseFEN('4k3/8/8/8/8/8/8/4K3 w - - 0 0') === null;
+    const fenStrictOk = epOk && epBlockedOk && badCastlingDup && badPawnRank8 && badTurn && badHalf && badFull;
+
+    // 7. splitPgnGames (incl. closed multi-line comment & unclosed recovery), pgnHeaders, tokenizePgnBody, deep iterative parsePgnTree, parsePgnStudy Variant/FEN
+    const splitRaw = '[Event "G1"]\\r\\n\\r\\n1. e4 e5 (1... c5\\n[Event "Fake"]) 2. Nf3\\n\\n[Event "G2"]\\n{ unclosed\\n[Event "G3"]\\n1. d4 d5';
+    const games = splitPgnGames(splitRaw);
+    const closedComGames = splitPgnGames('[Event "G1"]\\n\\n1. e4 { quote:\\n[Event "NotAGame"]\\n} e5 *');
+    const unclosedReopenGames = splitPgnGames('[Event "G2"]\\n{ unclosed\\n[Event "G3"]\\n1. d4 { real } d5');
+    const hdr = pgnHeaders('{ [Site "fake"] }\\r\\n[Event "Real"]\\r\\n[White "Me"]');
+    const toks = tokenizePgnBody('1\\u2026e4 1.\\u2026 c5\\u2026');
+    let deepBody = '';
+    for (let i = 0; i < 600; i++) deepBody += '(1. e4 ';
+    deepBody += '1. d4';
+    for (let i = 0; i < 600; i++) deepBody += ')';
+    const deepTree = parsePgnTree(tokenizePgnBody(deepBody));
+    const study960 = parsePgnStudy('[Event "960"]\\n[Variant "Chess960"]\\n[FEN " 4k3/8/8/8/8/8/8/4K3 w - - 0 1 "]\\n\\n1. e4', 'sc');
+    const pgnHardOk = games.length >= 2 && closedComGames.length === 1 && unclosedReopenGames.length === 2 &&
+      hdr.headers && hdr.headers.Event === 'Real' && !hdr.headers.Site &&
+      toks.map(x => x.v).join(',') === 'e4,c5' && !!deepTree &&
+      study960.warns.some(w => /variant|960/i.test(w)) && study960.results.length === 0;
+
+    // 8. computeBranchPoint includes promo
+    const mQ = parseSAN(parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1'), 'e8=Q');
+    const mN = parseSAN(parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1'), 'e8=N');
+    const m0 = { from: 12, to: 28 }, m1 = { from: 52, to: 36 };
+    const lQ = { side: 'w', moves: [m0, m1, m0, m1, m0, m1, mQ], peers: [] };
+    const lN = { side: 'w', moves: [m0, m1, m0, m1, m0, m1, mN], peers: [lQ] };
+    lQ.peers = [lN];
+    const bpPromoOk = computeBranchPoint(lQ) === 5 && computeBranchPoint(lN) === 5;
+
+    return { kgParityOk, validateOk, pgnEscOk, akPreserved, extractOk, fenStrictOk, pgnHardOk, bpPromoOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 bug-1 failed: ' + k));
+});
+
+test('M1 bug-2: DIRTY_PENDING_BY_PROFILE retention, .gameCache snapshot excl., sanitizePosMEntry/mergePosMInto, reconcilePatches === undefined, REPS_V4, shaky/extFromPly/receipt/ladder/GAP_SKIP', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    const dayStart = studyDayStart(now);
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0], l1 = core[1];
+
+    // 1. DIRTY_PENDING_BY_PROFILE cross-profile retention & flush + .gameCache excluded from buildNativeSnapshotPayload
+    localStorage.setItem(pKey('gameCache'), JSON.stringify({ user: 'u', games: [{ id: 'g1' }], newestTs: 1 }));
+    const snapJson = JSON.parse(buildNativeSnapshotPayload());
+    const gcExcluded = !Object.keys(snapJson.kv).some(k => k.endsWith('.gameCache'));
+
+    const origSetItem = localStorage.setItem;
+    PROFILE_ID = 'nara';
+    ST = { [l0.id]: { reps: 2, ivl: 3, S: 3, D: 5, ease: 2.5, due: now + 3*DAY, lastRev: now - 1000, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 } };
+    localStorage.setItem = () => { throw new Error('quota'); };
+    save();
+    flushDirtyStorageNow();
+    const pendingNara = DIRTY_PENDING_BY_PROFILE.has('nara') && hasDirtyProfileStores();
+    const swBlocked = switchProfile('yatta') === false && PROFILE_ID === 'nara';
+    // Quota-full cross-profile switch must abort BEFORE penalizeIfDirty() (no lapse, no REVLOG entry)
+    const origRev = REVLOG;
+    REVLOG = [];
+    ST[l0.id] = { reps: 3, ivl: 10, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5, lastRev: now - 11*DAY };
+    S.mode = 'drill'; S.line = l0; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false;
+    S.mistakes = 1; S.plyMissed = new Set([0]); S.ply = 2; S.plyHinted = new Set(); S.moveTimes = [];
+    const dirtySwBlocked1 = switchProfile('yatta') === false && PROFILE_ID === 'nara' &&
+      ST[l0.id].lapses === 0 && ST[l0.id].state === 'review' && REVLOG.length === 0;
+    // Also test with clean DIRTY_STORE where setItem fails only on write
+    DIRTY_STORE.clear(); DIRTY_PENDING_BY_PROFILE.clear();
+    const dirtySwBlocked2 = switchProfile('yatta') === false && PROFILE_ID === 'nara' &&
+      ST[l0.id].lapses === 0 && ST[l0.id].state === 'review' && REVLOG.length === 0;
+    const dirtySwitchNoPenalty = dirtySwBlocked1 && dirtySwBlocked2;
+    S.mistakes = 0; S.plyMissed = new Set(); S.ply = 0; S.done = true; S.graded = true; REVLOG = origRev;
+    localStorage.setItem = origSetItem;
+    flushDirtyStorageNow();
+    const pendingFlushed = !DIRTY_PENDING_BY_PROFILE.has('nara') && !hasDirtyProfileStores() && !!localStorage.getItem('reps.p.nara.st');
+
+    // 2. sanitizePosMEntry strict mv & mergePosMInto falsy _m33* / newer bad / keyless mv / recovered Automatic mastery
+    const sanGood = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '52-60Q' });
+    const sanZero = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '0-1' });
+    const sanLeadZero = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '00-01' });
+    const sanLeadZero2 = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '01-12' });
+    const sanSelfMv = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '12-12' });
+    const sanBadSq = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: '99-10' });
+    const sanBadStr = sanitizePosMEntry({ ok: 3, last: 100, bad: 0, S: 6, mv: 'e2e4' });
+    const mergedM = mergePosMInto(
+      { pk1: { ok: 4, last: 100, bad: 0, S: 12, mv: '12-28' }, pk2: { ok: 4, last: 100, bad: 0, S: 12, mv: '12-28' } },
+      { _m33ScReconciled: 0, _m33DrReconciled: 0, pk1: { ok: 2, last: 200, bad: 0, S: 2.5 }, pk2: { ok: 1, last: 50, bad: 300, S: 1 } }
+    );
+    const mergedRecovered = mergePosMInto(
+      { pkR: { ok: 2, S: 2.5, last: 1000, bad: 0, mv: '12-28' } },
+      { pkR: { ok: 3, S: 6, last: 2000, bad: 1500, mv: '12-28' } }
+    ).pkR;
+    const mergedBaseNewer = mergePosMInto(
+      { pkB: { ok: 3, S: 6, last: 2000, bad: 1500, mv: '12-28' } },
+      { pkB: { ok: 2, S: 2.5, last: 1000, bad: 1500, mv: '12-28' } }
+    ).pkB;
+    const mergedIncBadNewer = mergePosMInto(
+      { pkN: { ok: 3, S: 6, last: 2000, bad: 0, mv: '12-28' } },
+      { pkN: { ok: 1, S: 1, last: 1000, bad: 2500, mv: '12-28' } }
+    ).pkN;
+    const nanFuzzOk = fuzzIvl(NaN, 180) === 0 && loadBalancedFuzzIvl(NaN, 180, now, '') === 0;
+    const posMHardOk = sanGood && sanGood.mv === '52-60Q' && sanZero && sanZero.mv === '0-1' &&
+      sanLeadZero && !sanLeadZero.mv && sanLeadZero2 && !sanLeadZero2.mv && sanSelfMv && !sanSelfMv.mv &&
+      sanBadSq && !sanBadSq.mv && sanBadStr && !sanBadStr.mv &&
+      !mergedM._m33ScReconciled && !mergedM._m33DrReconciled &&
+      !mergedM.pk1.mv && !mergedM.pk2.mv && mergedM.pk2.ok === 0 && mergedM.pk2.S === 0 &&
+      mergedRecovered.ok === 3 && mergedRecovered.S === 6 && mergedRecovered.last === 2000 && mergedRecovered.bad === 1500 && mergedRecovered.mv === '12-28' &&
+      mergedBaseNewer.ok === 3 && mergedBaseNewer.S === 6 && mergedBaseNewer.last === 2000 && mergedBaseNewer.mv === '12-28' &&
+      mergedIncBadNewer.ok === 0 && mergedIncBadNewer.S === 0 && !mergedIncBadNewer.mv && mergedIncBadNewer.bad === 2500 &&
+      nanFuzzOk;
+
+    // 3. reconcilePatchesAgainstData strict === undefined preserving "" clear
+    const baseLine = DATA.find(g => g.id === 'sc').lines.find(l => l.i && l.i.length > 0) || DATA.find(g => g.id === 'sc').lines[0];
+    const origPatches = PATCHES;
+    PATCHES = { groups: [], added: [{ id: baseLine.id, gid: 'sc', n: baseLine.n, m: baseLine.m, i: baseLine.i || '', p: undefined }], updated: { [baseLine.id]: { i: '' } }, removed: [] };
+    reconcilePatchesAgainstData();
+    const reconOk = !baseLine.i || (PATCHES.updated[baseLine.id] && PATCHES.updated[baseLine.id].i === '');
+    PATCHES = origPatches;
+
+    // 4. REPS_V4 optional gapSkip/daily/prefs + recomputeGameScan + raw GAME_SCAN survival
+    GAP_SKIP = new Set(['w|gs_v4_1']);
+    DAILY_STAT.streak = 9;
+    DAILY_STAT.lastGoalDay = localDayKey(new Date(now));
+    S.haptics = false;
+    S.anki.loadBalance = true;
+    S.todayBeforeS.set(l0.id, 5);
+    S.todayNewAutoPks.add('pk_x');
+    const v4Str = encodeSave();
+    const v4Obj = JSON.parse(decodeURIComponent(escape(atob(v4Str.slice('REPS_V4:'.length)))));
+    const v4ExclOk = !('gameCache' in v4Obj) && !('todayBeforeS' in v4Obj) && !('todayNewAutoPks' in v4Obj) &&
+      v4Obj.gapSkip.includes('w|gs_v4_1') && v4Obj.daily.streak === 9 && v4Obj.prefs.haptics === false && v4Obj.prefs.anki.loadBalance === true;
+    GAP_SKIP = new Set(); DAILY_STAT.streak = 0; S.haptics = true; S.anki.loadBalance = false;
+    GAME_CACHE = { user: '', games: [], newestTs: 0 };
+    GAME_SCAN = { source: 'raw', gaps: new Map(), lapses: new Map(), hesitations: new Map(), unseenByLineId: new Map() };
+    let rcCnt = 0; const origRc = recomputeGameScan;
+    recomputeGameScan = function() { rcCnt++; return origRc.apply(this, arguments); };
+    const origConfirm = window.confirm;
+    window.confirm = () => true;
+    let impV4Ok = false;
+    try { impV4Ok = await applySavePayload(v4Str); } finally { recomputeGameScan = origRc; window.confirm = origConfirm; }
+    const v4RoundTripOk = v4ExclOk && impV4Ok && rcCnt >= 1 && GAP_SKIP.has('w|gs_v4_1') && DAILY_STAT.streak === 9 && S.haptics === false && ankiCfg().loadBalance === true && GAME_SCAN && GAME_SCAN.source === 'raw';
+    GAP_SKIP = new Set(); S.haptics = true; S.anki.loadBalance = false; GAME_SCAN = null;
+
+    // 5. shaky override: prePartialD, extPending preservation, new card reps >= 1
+    ST = {}; REVLOG = [];
+    ST[l0.id] = { reps: 3, ivl: 10, S: 10, D: 6.2, prePartialD: 5.0, partialTs: now - DAY, pendingS: 8, ease: 2.5, due: now, lastRev: now - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 };
+    S.lastFinish = { mode: 'drill', line: l0, q: 'good', before: Object.assign({}, ST[l0.id]), res: Object.assign({}, ST[l0.id]), revIdx: -1, overridden: null };
+    overrideLastGrade('shaky', { now });
+    const shRevOk = S.lastFinish.overridden === 'shaky' && Math.abs(ST[l0.id].D - fsrsNextD(5.0, 2)) < 0.01;
+    ST[l1.id] = { reps: 0, ivl: 0, S: 0, D: 5, ease: 2.5, due: now, lastRev: 0, lapses: 0, s: 0, state: 'new', step: 0, seen: 0 };
+    S.lastFinish = { mode: 'drill', line: l1, q: 'good', before: Object.assign({}, ST[l1.id]), res: Object.assign({}, ST[l1.id]), revIdx: -1, overridden: null };
+    overrideLastGrade('shaky', { now });
+    const shNewRepsOk = S.lastFinish.overridden === 'shaky' && ST[l1.id].reps >= 1;
+    // extPending preservation on shaky
+    const extBefore = { reps: 4, ivl: 12, S: 12, D: 5, ease: 2.5, due: now, lastRev: now - 5*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, extPending: 1, extFromPly: 4, partialTs: now - DAY, prePartialD: 4.5, pendingS: 10 };
+    ST[l0.id] = Object.assign({}, extBefore);
+    S.lastFinish = { mode: 'drill', line: l0, q: 'good', before: Object.assign({}, extBefore), res: Object.assign({}, extBefore), revIdx: -1, overridden: null };
+    overrideLastGrade('shaky', { now });
+    const shExtOk = S.lastFinish.overridden === 'shaky' && ST[l0.id].extFromPly === 4 && ST[l0.id].partialTs === extBefore.partialTs && ST[l0.id].prePartialD === 4.5 && ST[l0.id].pendingS === 10;
+
+    // 6. gradeAnki 4x extFromPly delete sites (good ext, hard ext, partial confirm lapse, again lapse)
+    const mkExtR = (extra) => Object.assign({ reps: 4, ivl: 12, S: 12, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 12*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, extPending: 1, extFromPly: 4 }, extra);
+    ST[l0.id] = mkExtR(); gradeAnki(l0, 'good', { now }); const efGood = ST[l0.id].extFromPly === undefined;
+    ST[l0.id] = mkExtR(); gradeAnki(l0, 'hard', { now }); const efHard = ST[l0.id].extFromPly === undefined;
+    ST[l0.id] = mkExtR({ extPending: 0, partialTs: now - DAY, prePartialD: 5, pendingS: 10 }); gradeAnki(l0, 'partial', { now }); const efPart = ST[l0.id].extFromPly === undefined;
+    ST[l0.id] = mkExtR(); gradeAnki(l0, 'again', { now }); const efAgain = ST[l0.id].extFromPly === undefined;
+    const extFromPlyCleared4x = efGood && efHard && efPart && efAgain;
+
+    // 7. computeDailyReceipt: unsorted REVLOG + stale prevIvl suppressed on recovery + today abandoned excluded
+    ST = {}; POS_M = {}; REVLOG = []; S.todayDay = ''; S.todayBeforeS.clear(); S.todayNewAutoPks.clear();
+    ST[l0.id] = { reps: 5, ivl: 12, S: 12, D: 5, ease: 2.5, due: now + 12*DAY, lastRev: now, lapses: 1, s: 2, state: 'review', step: 0, seen: 1, prevIvl: 25 };
+    REVLOG.push(
+      { ts: dayStart - DAY, id: l0.id, gid: l0.gid, q: 'good', st: 'relearning', ivl: 4, S: 4, D: 5, sec: 10, mp: 0 },
+      { ts: dayStart - 5*DAY, id: l0.id, gid: l0.gid, q: 'good', st: 'review', ivl: 25, S: 25, D: 5, sec: 10, mp: 0 },
+      { ts: dayStart + 1000, id: l0.id, gid: l0.gid, q: 'good', st: 'relearning', ivl: 12, S: 12, D: 5, sec: 10, mp: 0 },
+      { ts: dayStart + 2000, id: l1.id, gid: l1.gid, q: 'again', st: 'review', ivl: 1, S: 1, D: 6, sec: 99, mp: 1, abandoned: 1 }
+    );
+    const rcptHard = computeDailyReceipt(now, { done: 0, target: 0, left: 0 });
+    const receiptHardOk = rcptHard.firmPromos === 1 && rcptHard.linesDone === 1 && rcptHard.avgSec === 10;
+
+    // 8. migrateSt16 & computeStabilityLadder state:'new' consistency
+    ST = {
+      m16_l: { reps: 0, ivl: 0, S: 0, D: 5, ease: 2.5, due: 0, lapses: 1, s: 0, state: 'new', step: 0, seen: 0, m15: 1, m13: 1 },
+      lad_n: { reps: 1, ivl: 0.01, S: 1.2, D: 5, ease: 2.5, due: now, lapses: 0, s: 0, state: 'new', step: 0, seen: 1 }
+    };
+    migrateSt16();
+    const m16Ok = ST.m16_l.state === 'learning';
+    ST[l0.id] = { reps: 1, ivl: 0.01, S: 1.2, D: 5, ease: 2.5, due: now, lapses: 0, s: 0, state: 'new', step: 0, seen: 1 };
+    const lad = computeStabilityLadder([l0], now);
+    const ladParityOk = m16Ok && lad.buckets.learn === 1 && lad.buckets.new === 0;
+
+    // 9. reviewPriority GAP_SKIP filtering on stale hubGapPks
+    const gPk = l0.keys[l0.side === 'w' ? 3 : 2];
+    const gKey = l0.side + '|' + gPk;
+    ST = { [l0.id]: { reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 10*DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1 } };
+    GAME_SCAN = { source: 'raw', lapses: new Map(), hesitations: new Map(), gaps: new Map([[gKey, { key: gKey, hubPk: gPk, pain: 5 }]]), hubGapPks: new Map([[gPk, 5]]) };
+    GAP_SKIP = new Set();
+    const prioOpen = reviewPriority(l0, now);
+    GAP_SKIP = new Set([gKey]);
+    const prioSkip = reviewPriority(l0, now);
+    GAME_SCAN.gaps = new Map(); // fallback empty gaps path
+    const prioSkipEmptyGaps = reviewPriority(l0, now);
+    GAP_SKIP = new Set(); GAME_SCAN = null;
+    const gapSkipPrioOk = prioOpen > prioSkip && prioSkip === prioSkipEmptyGaps;
+
+    return { gcExcluded, pendingNara, swBlocked, dirtySwitchNoPenalty, pendingFlushed, posMHardOk, reconOk, v4RoundTripOk, shRevOk, shNewRepsOk, shExtOk, extFromPlyCleared4x, receiptHardOk, ladParityOk, gapSkipPrioOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 bug-2 failed: ' + k));
+});
+
+test('M1 bug-3: spotQueue exit, dirty spot restart, isFromRetry, engine onerror/SF_LOAD_FAILED, penalizeIfDirty, sbSaveLine, Blitz lineMistake, extIntro retry clear, rollbackRunUndo, promoModal, beep(tick)', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const core = ALL.filter(isQueueLine);
+    const l0 = core[0], l1 = core[1];
+
+    // 1. Empty S.spotQueue exit bumps S.token and stays done/graded
+    const tok0 = S.token;
+    S.mode = 'drill'; S.spotDrill = true; S.spotQueue = []; S.spotAvail = 3; S.isFromRetry = true; S.tacDiff = 'old';
+    startLine(false);
+    const emptySpotOk = S.token > tok0 && S.done === true && S.graded === true && S.spotDrill === false && S.isFromRetry === false && S.tacDiff === '' && S.msg.includes('Spot Sprint complete') && S.msg.includes('next 10');
+
+    // 2. Dirty Spot Drill requestRestartLine() logs '(hint)' POS_ERR and re-queues 3 ahead
+    POS_ERR = { _migrated: 1 };
+    const spPly = getUserTurnPlies(l0)[0];
+    const spPk = l0.keys[spPly];
+    S.spotDrill = true; S.spotCur = { line: l0, ply: spPly, key: spPk, weight: 1 };
+    S.spotQueue = [{ line: l1, ply: 0, key: l1.keys[0], weight: 1 }];
+    S.line = l0; S.ply = spPly; S.done = false; S.mistakes = 0; S.usedHint = true; S.plyMissed = new Set();
+    S.restartArmedUntil = 0;
+    requestRestartLine(); // arm
+    const armed = S.restartArmedUntil > 0;
+    requestRestartLine(); // confirm
+    const dirtySpotOk = armed && POS_ERR[spPk] && POS_ERR[spPk].moves['(hint)'] && POS_ERR[spPk].moves['(hint)'].cnt === 1 && S.spotQueue.some(x => x.key === spPk);
+    S.spotDrill = false; S.spotCur = null; S.spotQueue = [];
+
+    // 3. S.isFromRetry clears across Blitz & startLine modes
+    S.isFromRetry = true; cancelBlitzRun(); const clrCancel = S.isFromRetry === false;
+    S.isFromRetry = true; startBlitzRun(); const clrBlitz = S.isFromRetry === false;
+    cancelBlitzRun(); S.mode = 'drill'; S.line = l0; S.sel = l0.id;
+    S.isFromRetry = true; S.ungradedReplay = true; startLine(false); const clrUngraded = S.isFromRetry === false;
+    S.ungradedReplay = false; S.isFromRetry = true; S.intro = true; startLine(false); const clrIntro = S.isFromRetry === false;
+    S.intro = false;
+    const isFromRetryOk = clrCancel && clrBlitz && clrUngraded && clrIntro;
+
+    // 4. engine.js w.onerror identity/terminate/SF_READY_PENDING/SF_SEARCH_ID, sync postMessage('uci') throw fallback & terminal SF_LOAD_FAILED
+    let terminated = 0;
+    const origWorker = window.Worker;
+    const origProtocol = location.protocol;
+    const origHeadAppend = document.head.appendChild;
+    const origStockfish = window.STOCKFISH;
+    let scAppended = null;
+    window.Worker = class {
+      constructor() { this.terminated = false; }
+      postMessage() {}
+      terminate() { this.terminated = true; terminated++; }
+    };
+    window.STOCKFISH = undefined;
+    document.head.appendChild = (el) => { scAppended = el; };
+    SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_READY_PENDING = 0; SF_SEARCH_ID = 5;
+    let engOk = false;
+    try {
+      const w = initStockfish();
+      SF_READY_PENDING = 2; SF_ACTIVE_ID = 5;
+      const staleErrNoop = (SF_WORKER = { fake: 1 }, w.onerror(), SF_SEARCH_ID === 5 && terminated === 0);
+      SF_WORKER = w;
+      w.onerror();
+      const errRecovered = staleErrNoop && terminated === 1 && SF_READY_PENDING === 0 && SF_SEARCH_ID === 6 && !!scAppended;
+      // sc.onload with missing window.STOCKFISH sets terminal SF_LOAD_FAILED
+      scAppended.onload();
+      const loadFailedTerminal = SF_LOAD_FAILED === true && initStockfish() === null;
+      // Synchronous throw inside w.postMessage('uci') terminates worker, clears SF_WORKER, and falls back to loadStockfishInline()
+      let syncThrownTerminated = 0;
+      scAppended = null;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_READY_PENDING = 2; SF_SEARCH_ID = 10;
+      window.Worker = class {
+        postMessage(msg) { if (msg === 'uci') throw new Error('sync boom'); }
+        terminate() { syncThrownTerminated++; }
+      };
+      const syncRet = initStockfish();
+      const syncThrowOk = syncRet === null && syncThrownTerminated === 1 && SF_WORKER === null &&
+        SF_READY_PENDING === 0 && SF_SEARCH_ID === 11 && !!scAppended;
+      // Reentrant w.onerror() inside w.postMessage('uci') must NOT invoke sendIsReady(w) or return dead worker
+      let reentTerminated = 0;
+      const reentMsgs = [];
+      scAppended = null;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_READY_PENDING = 2; SF_SEARCH_ID = 12;
+      window.Worker = class {
+        postMessage(msg) { reentMsgs.push(msg); if (msg === 'uci' && this.onerror) this.onerror(); }
+        terminate() { reentTerminated++; }
+      };
+      const reentRet = initStockfish();
+      const reentErrOk = reentRet === null && reentTerminated === 1 && SF_WORKER === null &&
+        !reentMsgs.includes('isready') && SF_READY_PENDING === 0 && SF_SEARCH_ID === 13 && !!scAppended;
+      engOk = errRecovered && loadFailedTerminal && syncThrowOk && reentErrOk;
+    } finally {
+      window.Worker = origWorker;
+      document.head.appendChild = origHeadAppend;
+      window.STOCKFISH = origStockfish;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false;
+    }
+
+    // 5. penalizeIfDirty() skips unlearned p < S.autoTo
+    POS_ERR = { _migrated: 1 }; POS_M = {}; ST = {};
+    ST[l0.id] = { reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 6*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    S.mode = 'drill'; S.line = l0; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false;
+    S.autoTo = 4; S.ply = 4; S.mistakes = 1; S.plyMissed = new Set([4]); S.plyHinted = new Set(); S.plyFailCnt = { 4: 1 }; S.plyHintLevel = {};
+    penalizeIfDirty();
+    const skippedUnlearnedAutoTo = !POS_M[l0.keys[0]] && !POS_M[l0.keys[2]];
+
+    // 6. sbSaveLine() extending unfinished line resets into extIntro / startLine(false)
+    const origLine = S.line;
+    S.sandbox = true; S.sbLineId = l0.id; S.done = false; S.mode = 'drill';
+    S.sbBasePos = startPos(); S.sbOrigBasePos = startPos(); S.sbBasePly = 0; S.sbOrigBasePly = 0;
+    S.sbHist = l0.moves.map((m, i) => ({ m, san: l0.sans[i] }));
+    const endP = (() => { let p = startPos(); l0.moves.forEach(m => { p = makeMove(p, m); }); return p; })();
+    const extMv = parseSAN(endP, l0.side === 'w' ? 'a6' : 'a3');
+    let sbExtendOk = false;
+    if (extMv) {
+      const oppSan = moveToSAN(endP, extMv);
+      S.sbHist.push({ m: extMv, san: oppSan });
+      const oppP = makeMove(endP, extMv);
+      if (oppP.turn === l0.side) {
+        const uMv = parseSAN(oppP, l0.side === 'w' ? 'h3' : 'h6');
+        if (uMv) S.sbHist.push({ m: uMv, san: moveToSAN(oppP, uMv) });
+      }
+      S.sbPly = S.sbHist.length;
+      const tokBeforeSb = S.token;
+      sbSaveLine();
+      sbExtendOk = S.msg.includes('Extended') && (S.extIntro === true || S.token > tokBeforeSb);
+      PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+      rebuildRepertoire();
+    }
+    S.sandbox = false; S.line = origLine;
+
+    // 7. extIntro clears retryPly/retryLeft/spotOnly + rollbackRunUndo reverts todayNewAutoPks
+    ST[l0.id] = Object.assign({}, ST[l0.id] || {}, { reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 5*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, extPending: 1, extFromPly: 4 });
+    S.retryPly[l0.id] = 2; S.retryLeft[l0.id] = 1; S.spotOnly.add(l0.id);
+    S.mode = 'drill'; S.sel = l0.id; S.line = l0; S.forceFullOnce = false;
+    startLine(false);
+    const extClearedRetry = S.extIntro === true && S.retryPly[l0.id] === undefined && S.retryLeft[l0.id] === undefined && !S.spotOnly.has(l0.id);
+    S.todayNewAutoPks = new Set(['keep_pk', 'added_pk']);
+    S.runUndo = { lineId: l0.id, posM: new Map(), posErr: new Map(), pm: new Map(), stExisted: true, addedTodayAuto: new Set(['added_pk']) };
+    rollbackRunUndo();
+    const rollbackOk = S.todayNewAutoPks.has('keep_pk') && !S.todayNewAutoPks.has('added_pk');
+
+    // 7b. subtree override strictly clears S.spot
+    S.subtreeFilter = { path: l0.sans.slice(0, 2), label: 'sub', side: l0.side };
+    S.spot = true; S.startMode = 'smart'; S.forceFullOnce = false; S.sel = l0.id; S.line = l0;
+    startLine(false);
+    const subClearedSpot = S.spot === false;
+    S.subtreeFilter = null;
+
+    // 8. promptPromotionChoice token fence + pause sync + dismissPromoModal / exitSandbox hide and remove
+    let picked = false, createdPm = null;
+    const origAppend = document.body.appendChild;
+    const origGbi = document.getElementById;
+    document.body.appendChild = (el) => { if (el && el.id === 'promoModal') createdPm = el; return origAppend.call(document.body, el); };
+    document.getElementById = (id) => (id === 'promoModal' && createdPm) ? createdPm : origGbi.call(document, id);
+    let promoPaused = false, promoHidden = false;
+    try {
+      $('profileModal').style.display = 'none';
+      S.moveT0 = Date.now(); S.moveHiddenAt = 0; S.movePausedMs = 0;
+      promptPromotionChoice('w', () => { picked = true; });
+      promoPaused = !!(createdPm && createdPm.style.display === 'flex' && isDrillUiPaused() && S.moveHiddenAt > 0);
+      if (createdPm && createdPm.onclick) createdPm.onclick({ target: createdPm });
+      const closedByBackdrop = !!(createdPm && createdPm.style.display === 'none' && S.moveHiddenAt === 0);
+      S.sandbox = false;
+      S.moveT0 = Date.now(); S.lineT0 = Date.now(); S.moveHiddenAt = 0; S.lineHiddenAt = 0;
+      promptPromotionChoice('w', () => { picked = true; });
+      const promoBtn = createdPm && createdPm.children && createdPm.children[0] && createdPm.children[0].children && createdPm.children[0].children[0];
+      S.token++;
+      if (promoBtn && promoBtn.onclick) promoBtn.onclick();
+      const staleBtnFenced = !!(promoBtn && createdPm.style.display === 'none' && !picked && S.moveHiddenAt === 0 && S.lineHiddenAt === 0);
+      S.moveT0 = Date.now(); S.lineT0 = Date.now(); S.moveHiddenAt = 0; S.lineHiddenAt = 0;
+      promptPromotionChoice('w', () => { picked = true; });
+      const rePaused = !!(S.moveHiddenAt > 0 && S.lineHiddenAt > 0);
+      S.token++;
+      exitSandbox(true);
+      promoHidden = closedByBackdrop && staleBtnFenced && rePaused && !!(createdPm && createdPm.style.display === 'none' && !picked && S.moveHiddenAt === 0 && S.lineHiddenAt === 0);
+    } finally {
+      document.body.appendChild = origAppend;
+      document.getElementById = origGbi;
+    }
+
+    // 9. beep('tick') mute gate (no throw either way, verifies AudioContext path)
+    let beepCalls = 0;
+    const origAC = window.AudioContext;
+    window.AudioContext = class {
+      constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+      resume() {}
+      createOscillator() { return { type: '', frequency: { setValueAtTime() {} }, connect() {}, start() { beepCalls++; }, stop() {} }; }
+      createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+    };
+    let beepOk = false;
+    try {
+      S.muted = true; beep('tick'); const mutedCnt = beepCalls;
+      S.muted = false; beep('tick'); const unmutedCnt = beepCalls;
+      beepOk = mutedCnt === 0 && unmutedCnt === 1;
+    } finally {
+      window.AudioContext = origAC;
+    }
+
+    return { emptySpotOk, dirtySpotOk, isFromRetryOk, engOk, skippedUnlearnedAutoTo, sbExtendOk, extClearedRetry, rollbackOk, subClearedSpot, promoPaused, promoHidden, beepOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 bug-3 failed: ' + k));
+  const drillSrc = fs.readFileSync(path.join(WWW, 'drill.js'), 'utf8');
+  assert(drillSrc.includes('if(alt.transposed) S.blitz.lineMistake=false;'), 'drill.js must reset S.blitz.lineMistake on transposed auto-switch');
+  assert(drillSrc.includes("S.spot=false; S.startReason='';"), 'drill.js must clear S.spot and S.startReason on non-transposed auto-switch');
+});
+
+test('M1 bug-4: switchProfile reset, stale import invalidation, [data-st-gid] reset, Escape/__handleAndroidBack, !S.line HUD clear, #sbEngine tree gating, #repModal backdrop, f/F flip, await downloadFile, #aiSelOutBtn, #clearPatchBtn, #gmFetchBtn race fence', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    // 1. switchProfile full reset (search, imports, Blitz, treePreview, tacDiff, promoModal, scoped .tb-tabs button[data-dr].on)
+    $('q').value = 'scotch'; $('results').style.display = 'block'; $('results').innerHTML = 'x';
+    PENDING_AI_PATCH = { add: [] }; PARSED_PGN = [{ n: 'x' }];
+    $('aiPatchText').value = '{}'; $('aiApplyBtn').disabled = false;
+    $('pgnText').value = '1.e4'; $('pgnImportBtn').disabled = false;
+    $('promoModal').style.display = 'flex';
+    S.tacDiff = 'hanging'; S.treePreviewArrows = ['g:e4-e5']; S.mode = 'blitz';
+    const tbAdv = $('tbAdvBtn'); tbAdv.classList.add('on');
+    localStorage.setItem('reps.p.yatta.prefs', JSON.stringify({ advTools: true }));
+    switchProfile('yatta');
+    const swResetOk = $('q').value === '' && $('results').style.display === 'none' &&
+      PENDING_AI_PATCH === null && PARSED_PGN.length === 0 &&
+      $('aiApplyBtn').disabled === true && $('pgnImportBtn').disabled === true &&
+      $('promoModal').style.display === 'none' && S.tacDiff === '' && S.treePreviewArrows === null &&
+      S.mode === 'drill' && tbAdv.classList.contains('on');
+    localStorage.removeItem('reps.p.yatta.prefs');
+    switchProfile('nara');
+
+    // 1b. switchProfile(PROFILE_ID) while ST is dirty must NOT drop DIRTY_PENDING_BY_PROFILE or unsaved ST
+    const origSetSame = localStorage.setItem;
+    const savedStBefore = ST;
+    const dirtyId = ALL.filter(isQueueLine)[0].id;
+    let swSameOk = false;
+    try {
+      window.__lastDroppedDirtyStores = null;
+      ST = Object.assign({}, ST, { [dirtyId]: { reps: 7, ivl: 14, S: 14, D: 5, ease: 2.5, due: Date.now() + 14*DAY, lastRev: Date.now(), lapses: 0, s: 3, state: 'review', step: 0, seen: 1 } });
+      localStorage.setItem = (k, v) => { if (String(k).endsWith('.st')) throw new Error('quota'); return origSetSame.call(localStorage, k, v); };
+      save();
+      flushDirtyStorageNow();
+      const pendingBefore = DIRTY_PENDING_BY_PROFILE.has('nara');
+      const retSame = switchProfile('nara');
+      swSameOk = pendingBefore && retSame === false && DIRTY_PENDING_BY_PROFILE.has('nara') &&
+        ST[dirtyId] && ST[dirtyId].reps === 7 && !window.__lastDroppedDirtyStores;
+      localStorage.setItem = origSetSame;
+      flushDirtyStorageNow();
+      swSameOk = swSameOk && !DIRTY_PENDING_BY_PROFILE.has('nara');
+    } finally {
+      localStorage.setItem = origSetSame;
+      ST = savedStBefore;
+      flushDirtyStorageNow();
+    }
+
+    // 1c. openLineInLearn() while #treePanel is open closes tree, clears S.treePreviewArrows, and switches board/line
+    const olLine = ALL.filter(l => l.gid === 'sc' && l.moves.length >= 4)[0];
+    $('treePanel').style.display = 'block';
+    $('treeTogBtn').classList.add('on');
+    S.treePreviewPos = startPos();
+    S.treePreviewLast = { from: 0, to: 1 };
+    S.treePreviewArrows = ['g:g2-g4'];
+    openLineInLearn(olLine, 2);
+    const openLearnClosesTree = $('treePanel').style.display === 'none' &&
+      !$('treeTogBtn').classList.contains('on') &&
+      S.treePreviewPos === null && S.treePreviewArrows === null &&
+      S.line && S.line.id === olLine.id && S.ply === 2;
+
+    // 1d. #switchBranchBtn.onclick dismisses #promoModal and clears S.lineHiddenAt / S.moveHiddenAt
+    $('helpModal').style.display = 'none'; $('profileModal').style.display = 'none'; $('repModal').style.display = 'none';
+    $('promoModal').style.display = 'flex';
+    const origHnSw = S.hideName;
+    S.hideName = false;
+    S.mode = 'drill'; S.sandbox = false; S.line = olLine; S.pos = startPos(); S.ply = 0; S.autoTo = 0; S.done = false; S.graded = false;
+    S.plyMissed = new Set(); S.plyHinted = new Set();
+    S.altBranch = { line: olLine, move: olLine.moves[0], nextPly: 1, transposed: true };
+    S.moveT0 = Date.now(); S.lineT0 = Date.now(); S.moveHiddenAt = Date.now() - 50; S.lineHiddenAt = Date.now() - 50;
+    render();
+    const swBtnPause = $('switchBranchBtn');
+    const clickedSw = !!(swBtnPause && swBtnPause.onclick);
+    if (clickedSw) swBtnPause.onclick();
+    const swBranchPauseOk = clickedSw && $('promoModal').style.display === 'none' && S.moveHiddenAt === 0 && S.lineHiddenAt === 0;
+    S.hideName = origHnSw; S.altBranch = null; S.done = true; S.graded = true;
+
+    // 2. Stale import invalidation on textarea input & #pgnMaxPly input
+    PENDING_AI_PATCH = { add: [] }; $('aiApplyBtn').disabled = false;
+    $('aiPatchText').dispatchEvent({ type: 'input', target: $('aiPatchText') });
+    const aiInvOk = PENDING_AI_PATCH === null && $('aiApplyBtn').disabled === true;
+    PARSED_PGN = [{ n: 'p' }]; $('pgnImportBtn').disabled = false;
+    $('pgnText').dispatchEvent({ type: 'input', target: $('pgnText') });
+    let pgnInvOk = PARSED_PGN.length === 0 && $('pgnImportBtn').disabled === true;
+    if ($('pgnMaxPly')) {
+      PARSED_PGN = [{ n: 'p2' }]; $('pgnImportBtn').disabled = false;
+      $('pgnMaxPly').dispatchEvent({ type: 'input', target: $('pgnMaxPly') });
+      pgnInvOk = pgnInvOk && PARSED_PGN.length === 0 && $('pgnImportBtn').disabled === true;
+    }
+
+    // 3. Escape routes through __handleAndroidBack before pause guards & dismisses promoModal first (verified via docListeners below)
+    $('promoModal').style.display = 'flex';
+    $('helpModal').style.display = 'flex';
+    const escHandled = window.__handleAndroidBack() === true && $('promoModal').style.display === 'none' && $('helpModal').style.display === 'flex';
+    $('helpModal').style.display = 'none';
+    const backOk = escHandled;
+
+    // 4. !S.line early return clears #mvNoteBox & stale HUD
+    S.line = null;
+    $('mvNoteBox').style.display = 'block'; $('mvNoteBox').textContent = 'stale';
+    render();
+    const emptyLineOk = $('mvNoteBox').style.display === 'none' && $('mvNoteBox').textContent === '' && $('hintBtn').disabled === true;
+
+    // 5. #sbEngine / #sbBtnsBelow gated on !treeOpenNow
+    S.line = ALL.filter(isQueueLine)[0];
+    S.sandbox = true; S.sbEngineOn = true; S.sbBasePos = startPos(); S.sbHist = []; S.sbPly = 0;
+    $('treePanel').style.display = 'none'; S.treePreviewPos = null;
+    render();
+    const sbVisibleClosed = $('sbEngine').style.display === 'block' && $('sbBtnsBelow').style.display === 'flex';
+    $('treePanel').style.display = 'block'; S.treePreviewPos = startPos();
+    render();
+    const sbGatedTree = sbVisibleClosed && $('sbEngine').style.display === 'none' && $('sbBtnsBelow').style.display === 'none';
+    $('treePanel').style.display = 'none'; S.treePreviewPos = null; S.sandbox = false; S.sbEngineOn = false;
+
+    // 6. isDrillUiPaused includes #promoModal and first-launch #profileModal
+    $('profileModal').style.display = 'flex';
+    const pauseFirstProf = isDrillUiPaused() === true;
+    $('profileModal').style.display = 'none';
+    $('promoModal').style.display = 'flex';
+    const pausePromo = isDrillUiPaused() === true;
+    $('promoModal').style.display = 'none';
+    const pauseOk = pauseFirstProf && pausePromo && isDrillUiPaused() === false;
+
+    // 7. #repModal backdrop close
+    $('repModal').style.display = 'flex';
+    if ($('repModal').onclick) $('repModal').onclick({ target: $('repModal') });
+    const repBackdropOk = $('repModal').style.display === 'none';
+
+    const flushMicro = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+    // 8. await downloadFile honors false cancellation
+    const origDl = window.downloadFile;
+    window.downloadFile = async () => false;
+    $('expPgnAllBtn').click();
+    await flushMicro();
+    const dlCancelOk = /cancel/i.test($('msg').textContent || '');
+    window.downloadFile = origDl;
+
+    // 9. #aiSelOutBtn reports info class on copy failure
+    $('aiOutText').value = 'patch text';
+    const origExec = document.execCommand;
+    document.execCommand = () => false;
+    $('aiSelOutBtn').click();
+    document.execCommand = origExec;
+    const selOutOk = $('msg').className === 'info';
+
+    // 10. #clearPatchBtn full reset
+    PATCHES = { groups: [], added: [{ id: 'tmp_cp', gid: 'sc', n: 'Tmp', m: '1.e4 e5' }], updated: {}, removed: [] };
+    S.spotDrill = true; S.subtreeFilter = { path: ['e4'], label: 'e4', side: 'w' }; S.treePreviewArrows = ['g:e4-e5'];
+    const origConf = window.confirm; window.confirm = () => true;
+    try { $('clearPatchBtn').click(); await flushMicro(); } finally { window.confirm = origConf; }
+    const clearPatchOk = patchCount() === 0 && S.spotDrill === false && S.subtreeFilter === null && S.treePreviewArrows === null;
+
+    // 11. #gmFetchBtn GM_FETCH_ID race fence ignores stale response after #gmClearBtn
+    const origFetch = window.fetch;
+    let resolveLate = null;
+    window.fetch = () => new Promise(res => { resolveLate = res; });
+    $('gmUser').value = 'race_user';
+    $('gmFetchBtn').click();
+    $('gmClearBtn').click();
+    if (resolveLate) resolveLate({ ok: true, status: 200, text: async () => '[Event "Late"]\\n[White "race_user"]\\n[Black "opp"]\\n[Result "1-0"]\\n\\n1. e4 e5 1-0' });
+    await flushMicro();
+    window.fetch = origFetch;
+    const gmFenceOk = GAME_CACHE.games.length === 0;
+
+    return { swResetOk, swSameOk, openLearnClosesTree, swBranchPauseOk, aiInvOk, pgnInvOk, backOk, emptyLineOk, sbGatedTree, pauseOk, repBackdropOk, dlCancelOk, selOutOk, clearPatchOk, gmFenceOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 bug-4 failed: ' + k));
+  // Real document keydown checks for Escape (before typing/pause guards) and f/F flip shortcut
+  const kdHandlers = env.docListeners.get('keydown') || [];
+  assert(kdHandlers.length > 0, 'document keydown handler must be registered');
+  env.getEl('promoModal').style.display = 'flex';
+  env.getEl('helpModal').style.display = 'flex';
+  let escPrevented = false;
+  kdHandlers.forEach(fn => fn({ key: 'Escape', ctrlKey: false, metaKey: false, altKey: false, target: { tagName: 'INPUT' }, preventDefault() { escPrevented = true; } }));
+  assert.strictEqual(escPrevented, true, 'Escape must call preventDefault even when target is INPUT');
+  assert.strictEqual(env.getEl('promoModal').style.display, 'none', 'Escape must dismiss #promoModal first');
+  assert.strictEqual(env.getEl('helpModal').style.display, 'flex', 'Escape must leave #helpModal open when #promoModal was on top');
+  env.getEl('helpModal').style.display = 'none';
+  // Static checks: refocusSettings across all 14 Settings controls, [data-st-gid] reset & scoped .tb-tabs selector
+  const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  const rfCalls = (uiSrc.match(/refocusSettings\(/g) || []).length;
+  assert(rfCalls >= 14, 'Expected >=14 refocusSettings( calls in ui.js, got ' + rfCalls);
+  assert(!/querySelectorAll\(['"]\.tb-tabs button\.on['"]\)/.test(uiSrc), 'ui.js must scope .tb-tabs button[data-dr].on');
+  assert(uiSrc.includes('exitSandbox(true); cancelBlitzRun();'), 'ui.js [data-st-gid] must cancel Sandbox and Blitz');
+});
+
+test('M1 bug-5: JVM native helper tests (flag, APP_CSP, port/userInfo, guessMime/mimeEncoding, cleanupTempFiles, normalizeAcceptMimeTypes), DUMP_LOCALSTORAGE_JS & migrate.html/manifest hygiene', () => {
+  const migrateHtml = fs.readFileSync(path.join(WWW, 'migrate.html'), 'utf8');
+  assert(!/<script\b/i.test(migrateHtml), 'assets/www/migrate.html must contain zero <script> tags');
+  const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert(manifest.includes('android:usesCleartextTraffic="false"'), 'AndroidManifest.xml must disable cleartext traffic');
+  assert(!manifest.includes('android.permission.VIBRATE'), 'AndroidManifest.xml must not add VIBRATE permission');
+  for (const cfg of ['orientation', 'screenSize', 'smallestScreenSize', 'screenLayout', 'uiMode', 'keyboardHidden']) {
+    assert(manifest.includes(cfg), 'AndroidManifest.xml configChanges missing ' + cfg);
+  }
+  const indexHtml = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  assert(indexHtml.includes('<link rel="icon" href="data:,">'), 'index.html must include data:, favicon suppression link');
+
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm1_native_test_'));
+  let dumpJs = '';
+  try {
+    const driverPath = path.join(tmpDir, 'M1NativeHelperDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public class M1NativeHelperDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+    public static void main(String[] args) throws Exception {
+        check(MainActivity.isOriginMigrationFlagValid("1"), "flag 1 valid");
+        check(MainActivity.isOriginMigrationFlagValid(" 1\\n"), "flag trimmed 1 valid");
+        check(!MainActivity.isOriginMigrationFlagValid(""), "flag empty invalid");
+        check(!MainActivity.isOriginMigrationFlagValid("0"), "flag 0 invalid");
+        check(!MainActivity.isOriginMigrationFlagValid("12"), "flag 12 invalid");
+        check(!MainActivity.isOriginMigrationFlagValid(null), "flag null invalid");
+
+        String csp = MainActivity.APP_CSP;
+        check(csp.contains("default-src 'self'"), "csp default-src");
+        check(csp.contains("script-src 'self' 'unsafe-eval'"), "csp script-src");
+        check(csp.contains("worker-src 'self' blob:"), "csp worker-src");
+        check(csp.contains("style-src 'self' 'unsafe-inline'"), "csp style-src");
+        check(csp.contains("connect-src 'self' https://lichess.org"), "csp connect-src");
+        check(csp.contains("object-src 'none'"), "csp object-src");
+        check(csp.contains("base-uri 'none'"), "csp base-uri");
+
+        check(MainActivity.isAllowedAppPortAndUserInfo(-1, null), "default port ok");
+        check(MainActivity.isAllowedAppPortAndUserInfo(443, null), "443 ok");
+        check(!MainActivity.isAllowedAppPortAndUserInfo(80, null), "80 blocked");
+        check(!MainActivity.isAllowedAppPortAndUserInfo(8443, null), "8443 blocked");
+        check(!MainActivity.isAllowedAppPortAndUserInfo(443, "user:pass"), "userInfo blocked");
+
+        check("text/html".equals(MainActivity.guessMime("INDEX.HTML")), "upper HTML mime");
+        check("application/javascript".equals(MainActivity.guessMime("APP.JS")), "upper JS mime");
+        check("application/wasm".equals(MainActivity.guessMime("SF.WASM")), "upper WASM mime");
+        check("image/png".equals(MainActivity.guessMime("ICON.PNG")), "upper PNG mime");
+        check("image/svg+xml".equals(MainActivity.guessMime("A.SVG")), "upper SVG mime");
+        check("application/octet-stream".equals(MainActivity.guessMime("FILE.BIN")), "unknown mime");
+        check(MainActivity.mimeEncoding("image/png") == null, "png encoding null");
+        check(MainActivity.mimeEncoding("application/wasm") == null, "wasm encoding null");
+        check(MainActivity.mimeEncoding("application/octet-stream") == null, "octet encoding null");
+        check("UTF-8".equals(MainActivity.mimeEncoding("image/svg+xml")), "svg encoding utf8");
+        check("UTF-8".equals(MainActivity.mimeEncoding("text/html")), "html encoding utf8");
+
+        File filesDir = new File(args[0], "files");
+        check(filesDir.mkdirs(), "mkdir filesDir");
+        File fTmp = new File(filesDir, "old.tmp");
+        File fBak = new File(filesDir, "reps_atomic_v29.json.bak");
+        File fJson = new File(filesDir, "reps_atomic_v29.json");
+        File fSub = new File(filesDir, "sub.tmp");
+        check(fSub.mkdirs(), "mkdir sub.tmp");
+        for (File f : new File[]{ fTmp, fBak, fJson }) {
+            try (FileOutputStream out = new FileOutputStream(f)) { out.write("x".getBytes(StandardCharsets.UTF_8)); }
+        }
+        check(MainActivity.cleanupTempFiles(filesDir, false) == 1, "deletes only .tmp file");
+        check(!fTmp.exists() && fBak.exists() && fJson.exists() && fSub.isDirectory(), "preserves .bak/.json/dir");
+
+        File cacheDir = new File(args[0], "cache");
+        check(cacheDir.mkdirs(), "mkdir cacheDir");
+        File cSaf = new File(cacheDir, "saf_pending_1.tmp");
+        File cOther = new File(cacheDir, "other.tmp");
+        for (File f : new File[]{ cSaf, cOther }) {
+            try (FileOutputStream out = new FileOutputStream(f)) { out.write("x".getBytes(StandardCharsets.UTF_8)); }
+        }
+        check(MainActivity.cleanupTempFiles(cacheDir, true) == 1, "cache saf only deletes saf_pending_*.tmp");
+        check(!cSaf.exists() && cOther.exists(), "other.tmp preserved in cache");
+
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ ".pgn", "text/plain" }) == null, "bare ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "*/*" }) == null, "wildcard returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain,.pgn" }) == null, "comma-joined ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain, .pgn" }) == null, "comma-space ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain,application/json" }) == null, "comma-joined mimes returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain;charset=utf-8,.pgn" }) == null, "param comma ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain;charset=utf-8, .pgn" }) == null, "param comma-space ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "application/json;v=1,.pgn" }) == null, "param v=1 comma ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain", ";,.pgn" }) == null, "semi-comma ext returns null");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "../.." }) == null, "dot-dot slash rejected");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/*" }) == null, "subtype wildcard returns null");
+        check(Arrays.equals(new String[]{ "application/json", "text/plain" },
+            MainActivity.normalizeAcceptMimeTypes(new String[]{ "Application/JSON; charset=utf-8", "text/plain", "application/json" })),
+            "concrete mimes lowercased and deduped");
+        check(Arrays.equals(new String[]{ "application/vnd.chess-pgn", "text/plain" },
+            MainActivity.normalizeAcceptMimeTypes(new String[]{ "application/vnd.chess-pgn", "text/plain" })),
+            "valid rfc6838 mimes preserved");
+
+        check(MainActivity.isFallbackMigrationUrl("file:///android_asset/www/migrate.html?x=1#y"), "fallback url match");
+        check(!MainActivity.isFallbackMigrationUrl("file:///android_asset/www/index.html"), "index file url rejected");
+        check(MainActivity.isAppOriginUrl("https://appassets.androidplatform.net/index.html"), "app origin match");
+        check(MainActivity.isAppOriginUrl("https://APPASSETS.ANDROIDPLATFORM.NET/index.html"), "uppercase app origin match");
+        check(MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:443/index.html"), "port 443 app origin match");
+        check(!MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:8443/index.html"), "port 8443 rejected");
+        check(!MainActivity.isAppOriginUrl("https://user@appassets.androidplatform.net/index.html"), "userinfo rejected");
+
+        Field fDump = MainActivity.class.getDeclaredField("DUMP_LOCALSTORAGE_JS");
+        fDump.setAccessible(true);
+        System.out.println("DUMP_START");
+        System.out.println((String) fDump.get(null));
+        System.out.println("DUMP_END");
+    }
+}`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const androidJar = resolveAndroidJar();
+    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
+    const out = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.M1NativeHelperDriver', tmpDir], { encoding: 'utf8' });
+    const m = out.match(/DUMP_START\n([\s\S]*?)\nDUMP_END/);
+    assert(m && m[1].trim().length > 0, 'failed to capture DUMP_LOCALSTORAGE_JS');
+    dumpJs = m[1].trim();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Run compiled DUMP_LOCALSTORAGE_JS in Node vm across normal, SecurityError, and unexpected error cases
+  const runDump = (lsMock) => {
+    const calls = { ok: [], err: [] };
+    const ctx = vm.createContext({
+      localStorage: lsMock,
+      JSON,
+      Object,
+      window: {
+        AndroidBridge: {
+          completeOriginMigration: (s) => calls.ok.push(s),
+          reportOriginMigrationError: (s) => calls.err.push(s),
+        }
+      }
+    });
+    vm.runInContext(dumpJs, ctx);
+    return calls;
+  };
+  const normalCalls = runDump({
+    length: 3,
+    key: (i) => ['', 'k1', 'kNull'][i],
+    getItem: (k) => (k === 'k1' ? 'v1' : null),
+  });
+  assert.deepStrictEqual(JSON.parse(normalCalls.ok[0]), { k1: 'v1' });
+  assert.strictEqual(normalCalls.err.length, 0);
+
+  const secCalls = runDump({ get length() { const e = new Error('denied'); e.name = 'SecurityError'; throw e; } });
+  assert.strictEqual(secCalls.ok[0], '{}');
+  assert.strictEqual(secCalls.err.length, 0);
+
+  const ioCalls = runDump({ get length() { throw new Error('transient io'); } });
+  assert.strictEqual(ioCalls.ok.length, 0);
+  assert.strictEqual(ioCalls.err.length, 1);
+});
+
+test('M1 cherry-picks create-2..6: nonCoreHits/blindSpots, loadBalancedFuzzIvl, treePreviewArrows, diagnoseTacticalSlip & decoupled S.haptics', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+
+    // create-2: blindSpots reason & trap promote suppression + Branch-3 promo-aware nonCoreHits priority (4>3>2>1) without polluting gaps/hubGapPks
+    const sc = allGroups().find(g => g.id === 'sc');
+    const inactW = DATA.find(g => g.side === 'w' && g.id !== 'sc');
+    const trapLine = ALL.find(l => l.id === 'sc_qg6_nc3_bb4') || sc.lines.find(l => l.k === 'p') || sc.lines[0];
+    const origActive = S.activeGids.slice();
+    const origPatchesC2 = PATCHES;
+    S.activeGids = ['sc'];
+    PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+    rebuildRepertoire();
+    const trapSans = trapLine.sans ? trapLine.sans.slice() : tokens(trapLine.m);
+    const gTrap = { id: 'nc_t1', ts: now - 1000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: trapSans, clk: null };
+    const gRealGap = { id: 'nc_g1', ts: now - 2000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','e5','Nf3','Nc6','d4','exd4','Nxd4','h5','Nc3','h4'], clk: null };
+    const gBs = { id: 'nc_bs', ts: now - 3000, side: 'b', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+      sans: ['e4','c6','d4','d5','e5','Bf5','Nf3','e6'], clk: null };
+    const scan2 = analyzeGames([gTrap, gRealGap, gBs], 'u', S.gmFilter);
+    const bsCk = [...scan2.blindSpots.values()].find(x => x.gid === 'ck');
+    const c2BsOk = !!bsCk && bsCk.reason === 'inactive';
+    const ncTrap = [...(scan2.nonCoreHits || new Map()).values()].find(x => x.reason === 'trap');
+    const gap0 = [...scan2.gaps.values()][0];
+    let c2GapClean = !!ncTrap && ncTrap.san === 'Bb4' && scan2.gaps.size === 1 && !!(gap0 && gap0.oppMove === 'h5');
+    // Strict 4 > 3 > 2 > 1 priority ranking test at the same dev >= 4 hub (gRealGap: 7...h5)
+    const priMoves = '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 h5 5.Nc3';
+    const runPri = (lines) => {
+      PATCHES = { groups: [], added: lines, updated: {}, removed: [] };
+      rebuildRepertoire();
+      const scP = analyzeGames([gRealGap], 'u', S.gmFilter);
+      const hit = [...(scP.nonCoreHits || new Map()).values()][0];
+      return { hit, gaps: scP.gaps.size, hubGaps: scP.hubGapPks.size };
+    };
+    const r1 = runPri([{ id: 'nc_r1_trap', gid: 'sc', n: 'R1 Trap', m: priMoves, k: 'p', t: 'trap' }]);
+    const r2 = inactW ? runPri([
+      { id: 'nc_r1_trap', gid: 'sc', n: 'R1 Trap', m: priMoves, k: 'p', t: 'trap' },
+      { id: 'nc_r2_iext', gid: inactW.id, n: 'R2 InactExt', m: priMoves, k: '', t: 'extra' }
+    ]) : null;
+    const r3 = inactW ? runPri([
+      { id: 'nc_r1_trap', gid: 'sc', n: 'R1 Trap', m: priMoves, k: 'p', t: 'trap' },
+      { id: 'nc_r2_iext', gid: inactW.id, n: 'R2 InactExt', m: priMoves, k: '', t: 'extra' },
+      { id: 'nc_r3_icore', gid: inactW.id, n: 'R3 InactCore', m: priMoves, k: '', t: 'core' }
+    ]) : null;
+    const r4 = inactW ? runPri([
+      { id: 'nc_r1_trap', gid: 'sc', n: 'R1 Trap', m: priMoves, k: 'p', t: 'trap' },
+      { id: 'nc_r2_iext', gid: inactW.id, n: 'R2 InactExt', m: priMoves, k: '', t: 'extra' },
+      { id: 'nc_r3_icore', gid: inactW.id, n: 'R3 InactCore', m: priMoves, k: '', t: 'core' },
+      { id: 'nc_r4_ext', gid: 'sc', n: 'R4 ActExt', m: priMoves, k: '', t: 'extra' }
+    ]) : null;
+    c2GapClean = c2GapClean && !!inactW &&
+      !!r1.hit && r1.hit.reason === 'trap' && r1.hit.sampleLine.id === 'nc_r1_trap' && r1.gaps === 0 && r1.hubGaps === 0 &&
+      !!r2.hit && r2.hit.reason === 'inactive' && r2.hit.sampleLine.id === 'nc_r2_iext' && r2.gaps === 0 && r2.hubGaps === 0 &&
+      !!r3.hit && r3.hit.reason === 'inactive' && r3.hit.sampleLine.id === 'nc_r3_icore' && r3.gaps === 0 && r3.hubGaps === 0 &&
+      !!r4.hit && r4.hit.reason === 'extra' && r4.hit.sampleLine.id === 'nc_r4_ext' && r4.gaps === 0 && r4.hubGaps === 0;
+    // Verify trap reason in nonCoreHits if trap diverges >=4
+    const origScan = GAME_SCAN;
+    GAME_SCAN = {
+      source: 'raw', games: 1, filteredOut: 0,
+      lapses: new Map(), unseenHits: new Map(), gaps: new Map(), transpositions: new Map(), hesitations: new Map(),
+      horizons: new Map(), strugglingHorizons: new Map(),
+      blindSpots: new Map([['b|t', { hubPk: 'h', gid: 'sc', name: 'T', side: 'b', reason: 'trap', count: 1, scored: 0, scoreN: 1, maxDepth: 6, sampleLine: { id: 't', k: 'p', n: 'Trap', moves: [] }, samplePrefix: ['e4'] }]]),
+      nonCoreHits: new Map([['w|t', { gapKey: 'w|t', hubPk: 'h', gid: 'sc', name: 'T', side: 'w', reason: 'trap', san: 'Qh5', count: 1, scored: 0, scoreN: 1, maxDepth: 8, sampleLine: { id: 't', k: 'p', n: 'Trap', moves: [] }, samplePrefix: ['e4','e5','Nf3','Nc6'] }]]),
+      lapsePks: new Set(), hesPks: new Set(), hubGapPks: new Map(), unseenByLineId: new Map(), lapseByLineId: new Map()
+    };
+    renderGameScan('t');
+    const c2NoTrapPromote = !$('gmOut').innerHTML.includes('data-bspromote') && !$('gmOut').innerHTML.includes('data-ncpromote') && $('gmOut').innerHTML.includes('Non-Core Repertoire Hits');
+    GAME_SCAN = origScan;
+    PATCHES = origPatchesC2;
+    S.activeGids = origActive;
+    rebuildRepertoire();
+
+    // create-3: ANKI_DEFAULTS.loadBalance false, loadBalancedFuzzIvl (2 AM +3h, excludes, earliest tie-break, maxIvl clamp), easyPreviewIvl unfuzzed
+    const c3DefaultOff = ANKI_DEFAULTS.loadBalance === false;
+    const am2 = new Date(2026, 11, 27, 2, 0, 0).getTime(); // 2 AM -> +3h study-day boundary
+    const lo = Math.max(3, Math.floor(10 * 0.9)), hi = Math.ceil(10 * 1.1);
+    ST = {};
+    for (let k = lo; k <= hi; k++) {
+      if (k === 10) continue; // leave day +10 empty -> load 0
+      ST['load_' + k + '_a'] = { state: 'review', reps: 2, ivl: k, S: k, D: 5, due: snapToStudyDay(am2, k), lapses: 0, seen: 1 };
+    }
+    // Excluded entries on day 10 must NOT count against day 10 load
+    ST['excl_self'] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 1 };
+    ST['excl_bool'] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: true, lapses: 0, seen: 1 };
+    ST['excl_new'] = { state: 'new', reps: 0, ivl: 0, S: 0, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 0 };
+    const pickedDay = loadBalancedFuzzIvl(10, 180, am2, 'excl_self');
+    const clampedDay = loadBalancedFuzzIvl(100, 105, am2, '');
+    const huge16 = loadBalancedFuzzIvl(1e16, 0, am2, '');
+    const huge308 = loadBalancedFuzzIvl(1e308, 0, am2, '');
+    const hugeSpan = loadBalancedFuzzIvl(50000, 100000, am2, '');
+    // Earliest-day tie-break when all lo..hi have load 0
+    ST = {};
+    const tieDay = loadBalancedFuzzIvl(10, 180, am2, '');
+    const easyUnfuzzed = JSON.stringify(easyPreviewIvl({ state: 'review', reps: 4, ivl: 10, S: 10, D: 5, due: now - DAY, lastRev: now - 10*DAY, lapses: 0, seen: 1 }, now, Object.assign({}, ANKI_DEFAULTS, { loadBalance: true }))) === JSON.stringify(easyPreviewIvl({ state: 'review', reps: 4, ivl: 10, S: 10, D: 5, due: now - DAY, lastRev: now - 10*DAY, lapses: 0, seen: 1 }, now, Object.assign({}, ANKI_DEFAULTS, { loadBalance: false })));
+    const c3Ok = c3DefaultOff && pickedDay === 10 && clampedDay <= 105 && huge16 === 1e16 && huge308 === 1e308 && hugeSpan === 50000 && tieDay === lo && easyUnfuzzed;
+
+    // create-4: renderPlanArrows no-fallback on overrideArrows !== undefined + clearTreePreviewState
+    const svg = $('planSvg');
+    S.showArrows = true; S.workout = null;
+    S.line = { p: { a: ['g:e2-e4'] } };
+    S.treePreviewPos = startPos(); S.treePreviewLast = {}; S.treePreviewSide = 'w'; S.treePreviewArrows = ['b:d2-d4'];
+    renderPlanArrows(false, null);
+    const ovNullEmpty = svg.innerHTML === '';
+    renderPlanArrows(false, []);
+    const ovArrEmpty = svg.innerHTML === '';
+    clearTreePreviewState();
+    const clearedTree = S.treePreviewPos === null && S.treePreviewLast === null && S.treePreviewSide === null && S.treePreviewArrows === null;
+    const c4Ok = ovNullEmpty && ovArrEmpty && clearedTree;
+
+    // create-5: pin-aware non-spoiling diagnoseTacticalSlip (check, pin White/Black, underpromotion, EP guard, winning-capture exchange, <=60 chars)
+    const foolPos = parseFEN('rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2');
+    const badFool = parseSAN(foolPos, 'g4');
+    const expFool = parseSAN(foolPos, 'g3');
+    const foolMsg = diagnoseTacticalSlip(foolPos, badFool, expFool);
+    // White pin-aware hanging rook (Re4 pinned to Ke1 by Re8 -> Rf4 hangs) vs unpinned (Re4 defends Rf4)
+    const pinPosW = parseFEN('4rrk1/8/8/8/4RR2/8/P7/4K3 w - - 0 1');
+    const noPinPosW = parseFEN('5rk1/8/8/8/4RR2/8/P7/4K3 w - - 0 1');
+    const pinRes = diagnoseTacticalSlip(pinPosW, parseSAN(pinPosW, 'a3'), parseSAN(pinPosW, 'Rh4'));
+    const noPinRes = diagnoseTacticalSlip(noPinPosW, parseSAN(noPinPosW, 'a3'), parseSAN(noPinPosW, 'Rh4'));
+    // Black pin-aware hanging rook (re4 pinned to ke8 by Re1 -> rf4 hangs) vs unpinned (re4 defends rf4)
+    const pinPosB = parseFEN('4k3/p7/8/8/4rr2/8/8/4RRK1 b - - 0 1');
+    const noPinPosB = parseFEN('4k3/p7/8/8/4rr2/8/8/5RK1 b - - 0 1');
+    const pinResB = diagnoseTacticalSlip(pinPosB, parseSAN(pinPosB, 'a6'), parseSAN(pinPosB, 'Rh4'));
+    const noPinResB = diagnoseTacticalSlip(noPinPosB, parseSAN(noPinPosB, 'a6'), parseSAN(noPinPosB, 'Rh4'));
+    // Pinned Black attacker cannot take White pawn
+    const pinAtkPos = parseFEN('4k3/8/8/3Pr3/8/8/8/4RK2 w - - 0 1');
+    const pinAtkMsg = diagnoseTacticalSlip(pinAtkPos, parseSAN(pinAtkPos, 'Kf2'), parseSAN(pinAtkPos, 'Kg2'));
+    // Legal White-to-move underpromotion check (Black threatens a1=N+ checking Kb3)
+    const promoPos = parseFEN('6k1/8/8/8/8/1K6/p6P/8 w - - 0 1');
+    const upMsg = diagnoseTacticalSlip(promoPos, parseSAN(promoPos, 'h3'), parseSAN(promoPos, 'Kxa2'));
+    // EP guard: valid EP reports winning capture; mutating b[ep] non-null prevents treating it as EP
+    const epP = parseFEN('7k/8/8/3pP3/8/8/P7/4K3 w - d6 0 1');
+    const epValidMsg = diagnoseTacticalSlip(epP, parseSAN(epP, 'a3'), parseSAN(epP, 'exd6'));
+    const epOcc = Object.assign({}, epP, { b: epP.b.slice() });
+    epOcc.b[epOcc.ep] = 'P';
+    const epMsg = diagnoseTacticalSlip(epOcc, parseSAN(epOcc, 'a3'), parseSAN(epOcc, 'exd6'));
+    // Winning capture net exchange: Qxe5 losing Q for P+P (-7) and Qxe5 Rxe5 Bxe5 (-3) must NOT say "winning"
+    const loseQ1 = parseFEN('7k/8/3p4/4p3/8/8/P3Q3/4R1K1 w - - 0 1');
+    const loseQ1Msg = diagnoseTacticalSlip(loseQ1, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('e2'), to: sqi('e5') });
+    const loseQ2 = parseFEN('k3r3/8/8/4p3/3B4/8/8/4Q1K1 w - - 0 1');
+    const loseQ2Msg = diagnoseTacticalSlip(loseQ2, parseSAN(loseQ2, 'Kh1'), parseSAN(loseQ2, 'Qxe5'));
+    const freePawn = parseFEN('7k/8/8/4p3/8/8/P3Q3/6K1 w - - 0 1');
+    const freePawnMsg = diagnoseTacticalSlip(freePawn, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('e2'), to: sqi('e5') });
+    // 2-ply & x-ray SEE regressions: losing multi-defender captures must NOT say "winning"
+    const see1 = parseFEN('3r3k/8/4p3/3n4/8/5B2/P2Q4/6K1 w - - 0 1');
+    const see1Msg = diagnoseTacticalSlip(see1, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('f3'), to: sqi('d5') });
+    const see2 = parseFEN('7k/8/4p3/3nr3/8/5B2/P2Q4/6K1 w - - 0 1');
+    const see2Msg = diagnoseTacticalSlip(see2, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('f3'), to: sqi('d5') });
+    const see3 = parseFEN('7k/2n5/4p3/3n4/8/5B2/P2Q4/6K1 w - - 0 1');
+    const see3Msg = diagnoseTacticalSlip(see3, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('f3'), to: sqi('d5') });
+    const see4 = parseFEN('k3r3/4r3/8/4n3/8/2B5/P3Q3/6K1 w - - 0 1');
+    const see4Msg = diagnoseTacticalSlip(see4, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('c3'), to: sqi('e5') });
+    // Winning captures: Bxe5 exchange (+2), pinned defender, Bxe5 dxe5 Qxe5 (+1)
+    const seeExch = parseFEN('7k/8/3p4/4r3/8/2B5/P7/6K1 w - - 0 1');
+    const seeExchMsg = diagnoseTacticalSlip(seeExch, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('c3'), to: sqi('e5') });
+    const seePinDef = parseFEN('R3r2k/8/8/4n3/8/2B5/7P/R6K w - - 0 1');
+    const seePinDefMsg = diagnoseTacticalSlip(seePinDef, { from: sqi('h2'), to: sqi('h3') }, { from: sqi('c3'), to: sqi('e5') });
+    const seeRecapWin = parseFEN('7k/8/3p4/4n3/8/2B5/P3Q3/6K1 w - - 0 1');
+    const seeRecapWinMsg = diagnoseTacticalSlip(seeRecapWin, { from: sqi('a2'), to: sqi('a3') }, { from: sqi('c3'), to: sqi('e5') });
+    const c5Ok = foolMsg === 'Allows a check' && !foolMsg.includes('g3') && !foolMsg.includes('Qh4') &&
+      pinRes === 'Leaves a piece hanging' && noPinRes === '' &&
+      pinResB === 'Leaves a piece hanging' && noPinResB === '' &&
+      pinAtkMsg === '' &&
+      upMsg === 'Allows a check' &&
+      epValidMsg === 'Missed a winning capture' && !epValidMsg.includes('exd6') && !epValidMsg.includes('d6') &&
+      epMsg === '' &&
+      loseQ1Msg === 'Missed a capture' && loseQ2Msg === 'Missed a capture' &&
+      freePawnMsg === 'Missed a winning capture' &&
+      see1Msg === 'Missed a capture' && see2Msg === 'Missed a capture' &&
+      see3Msg === 'Missed a capture' && see4Msg === 'Missed a capture' &&
+      seeExchMsg === 'Missed a winning capture' && seePinDefMsg === 'Missed a winning capture' &&
+      seeRecapWinMsg === 'Missed a winning capture';
+
+    // create-6: decoupled S.haptics + loadPrefsForProfile reset to true + serializePrefs
+    let vibs = 0;
+    const origVib = navigator.vibrate;
+    navigator.vibrate = () => { vibs++; return true; };
+    let c6Ok = false;
+    try {
+      S.muted = true; S.haptics = true; haptic(10); const vMutedOn = vibs;
+      S.muted = false; S.haptics = false; haptic(10); const vUnmutedOff = vibs;
+      localStorage.setItem(pKey('prefs'), JSON.stringify({ muted: false }));
+      S.haptics = false;
+      loadPrefsForProfile();
+      const resetToTrue = S.haptics === true;
+      S.haptics = false;
+      const savedFalse = JSON.parse(serializePrefs()).haptics === false;
+      c6Ok = vMutedOn === 1 && vUnmutedOff === 1 && resetToTrue && savedFalse;
+    } finally {
+      navigator.vibrate = origVib;
+      S.haptics = true; S.muted = false;
+    }
+
+    return { c2BsOk, c2GapClean, c2NoTrapPromote, c3Ok, c4Ok, c5Ok, c6Ok };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 create-2..6 failed: ' + k));
+  const srsSrc = fs.readFileSync(path.join(WWW, 'srs.js'), 'utf8');
+  assert.strictEqual((srsSrc.match(/loadBalancedFuzzIvl\(/g) || []).length, 6, 'srs.js must define and wire loadBalancedFuzzIvl at all 5 gradeAnki() sites');
 });
 
 Promise.all(pendingTests).then(() => {

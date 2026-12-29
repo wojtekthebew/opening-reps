@@ -1,6 +1,6 @@
 // ======================= OPENING REPS v34 — DRILL, LEARN, SPOT, BLITZ & INPUT =======================
 function haptic(pat){
-  if(S.muted) return;
+  if(S.haptics === false) return;
   if(window.AndroidBridge && typeof window.AndroidBridge.haptic === 'function'){
     window.AndroidBridge.haptic(Array.isArray(pat) ? 2 : 1);
     return;
@@ -11,6 +11,12 @@ function haptic(pat){
 
 function cancelAutoNext(){
   if(S.autoNextTimer){ clearTimeout(S.autoNextTimer); S.autoNextTimer = 0; }
+}
+function dismissPromoModal(){
+  if(typeof document !== 'undefined' && document.getElementById){
+    const pm = document.getElementById('promoModal');
+    if(pm){ pm.style.display = 'none'; pm.remove(); }
+  }
 }
 
 const userTurn=()=>{
@@ -28,13 +34,14 @@ function penalizeIfDirty(){
       S.graded = true;
       return;
     }
-    const linePause = (S.linePausedMs || 0) + (S.lineHiddenAt ? Math.max(0, Date.now() - S.lineHiddenAt) : 0);
-    const elapsedSec = Math.max(1, Math.round((Date.now() - (S.lineT0 || Date.now()) - linePause) / 1000));
+    const nowP = Date.now();
+    const linePause = (S.linePausedMs || 0) + (S.lineHiddenAt ? Math.max(0, nowP - S.lineHiddenAt) : 0);
+    const elapsedSec = Math.max(1, Math.round((nowP - (S.lineT0 || nowP) - linePause) / 1000));
     const slowest = (S.moveTimes||[]).filter(t=>!t.afk && t.ply>=S.autoTo).sort((a,b)=>b.sec-a.sec)[0] || null;
     const userPlies = getUserTurnPlies(S.line);
     const touched = new Set([...(S.plyMissed||[]), ...(S.plyHinted||[])]);
     if(!touched.size){ S.mistakes = 0; S.usedHint = false; return; }
-    const reachedPlies = userPlies.filter(p => p < S.ply || touched.has(p));
+    const reachedPlies = userPlies.filter(p => (p >= S.autoTo && p < S.ply) || touched.has(p) || (p < S.autoTo && typeof isAutoPos === 'function' && isAutoPos(S.line.keys && S.line.keys[p], nowP, S.line.moves && S.line.moves[p])));
     const remainingUserPlies = userPlies.filter(p => p >= S.ply && !touched.has(p)).length;
     const reachedCnt = Math.max(1, reachedPlies.length);
     const acc = reachedPlies.filter(p => !touched.has(p)).length / reachedCnt;
@@ -94,6 +101,11 @@ function rollbackRunUndo(){
       }
     }
   }
+  if(u.addedTodayAuto && u.addedTodayAuto.size && S.todayNewAutoPks){
+    u.addedTodayAuto.forEach(pk => S.todayNewAutoPks.delete(pk));
+  }
+  if(S.runNewAutoPks && typeof S.runNewAutoPks.clear === 'function') S.runNewAutoPks.clear();
+  S.lineNewAuto = 0;
   if(u.posM.size) savePosM();
   if(u.posErr.size) savePosErr();
   if(u.pm.size) save();
@@ -121,6 +133,7 @@ function applyMisclickUndo(){
   if(S.plyFailCnt) S.plyFailCnt[sn.ply] = sn.prevFailCnt || 0;
   S.firstWrong = sn.prevFirstWrong;
   S.lastWrong = sn.prevLastWrong;
+  S.tacDiff = '';
   S.hint = sn.prevHint;
   S.flash = -1;
   if(!sn.hadPlyTime && S.plyTimeRecorded){
@@ -200,10 +213,13 @@ function requestRestartLine(forceFull){
     }, 3200);
     haptic(12);
     const willCommitMiss = S.mode==='drill' && !S.graded && !S.ungradedReplay && !S.spotDrill && !S.intro && !S.extIntro && (S.mistakes > 0 || S.usedHint);
+    const willCommitSpotMiss = S.spotDrill && !S.done && (S.mistakes > 0 || S.usedHint);
     setMsg(
       willCommitMiss
         ? '↺ Tap Confirm? again to log this miss & replay from move 1 (ungraded).'
-        : '↺ Tap Confirm? again within 3s to restart this line.',
+        : (willCommitSpotMiss
+          ? '↺ Tap Confirm? again to log this spot miss & re-queue it 3 spots ahead.'
+          : '↺ Tap Confirm? again within 3s to restart this line.'),
       'info'
     );
     render();
@@ -212,6 +228,31 @@ function requestRestartLine(forceFull){
   const useFull = !!(forceFull || S.restartArmedFull);
   disarmRestartConfirm(true);
   clearMisclickUndo(true);
+
+  const isDirtySpot = S.spotDrill && !S.done && (S.mistakes > 0 || S.usedHint);
+  if(isDirtySpot){
+    if(S.spotCur){
+      const pkSpot = S.spotCur.key || (S.line && S.line.keys && typeof S.spotCur.ply === 'number' ? S.line.keys[S.spotCur.ply] : '');
+      const missedSpotAlready = !!(S.mistakes > 0 && S.plyMissed && S.plyMissed.has(S.spotCur.ply));
+      if(S.usedHint && !missedSpotAlready && pkSpot){
+        const nowSpot = Date.now();
+        const pe = POS_ERR[pkSpot] || (POS_ERR[pkSpot] = {streak:0, lastOk:0, moves:{}});
+        pe.streak = 0;
+        pe.moves = (pe.moves && typeof pe.moves === 'object' && !Array.isArray(pe.moves)) ? pe.moves : {};
+        const hm = pe.moves['(hint)'] || (pe.moves['(hint)'] = {cnt:0, last:0, first:nowSpot});
+        hm.cnt = (hm.cnt || 0) + 1;
+        hm.last = nowSpot;
+        if(!hm.first) hm.first = nowSpot;
+        savePosErr();
+      }
+      S.spotQueue.splice(Math.min(3, S.spotQueue.length), 0, S.spotCur);
+    }
+    setMsg('', '');
+    startLine(true);
+    setMsg('Missed — re-queued 3 spots ahead.', 'bad');
+    render();
+    return;
+  }
 
   const inGradedDrill = S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro;
   const isDirtyUnfinished = inGradedDrill && !S.done && !S.graded && !S.ungradedReplay && (S.mistakes > 0 || S.usedHint);
@@ -262,7 +303,10 @@ function setMsg(t,c){S.msg=t;S.msgCls=c||'';}
 
 
 function cancelBlitzRun(){
+  dismissPromoModal();
   stopBlitzTimer();
+  S.token++;
+  S.isFromRetry = false;
   S.blitz.active=false;
   S.blitz.over=false;
   if($('blitzOver')) $('blitzOver').style.display='none';
@@ -303,6 +347,7 @@ function pickBlitzLine(){
 function startBlitzRun(){
   exitSandbox(true);
   stopBlitzTimer();
+  S.isFromRetry = false;
   const dur=+$('bhDur').value;
   const pool=$('bhPool').value;
   const base=tabLines(S.tab).filter(l=>tierOf(l)!=='off');
@@ -332,6 +377,7 @@ function startBlitzRun(){
   startLine(false);
 }
 function endBlitzRun(reason){
+  dismissPromoModal();
   stopBlitzTimer();
   S.blitz.active=false;
   S.blitz.over=true;
@@ -455,6 +501,7 @@ function buildSpotQueue(scopeOpt){
   return { items: items.slice(0, 10), totalAvail: items.length, scopeLabel: useAll ? 'All' : (tb ? tb.name : 'Tab') };
 }
 function exitSpotDrill(){
+  dismissPromoModal();
   if(!S.spotDrill) return;
   S.spotDrill = false; S.spotQueue = []; S.spotCur = null; S.spotAvail = 0; S.spotScopeLabel = '';
 }
@@ -831,13 +878,11 @@ function isDrillUiPaused(){
   if(typeof document !== 'undefined' && document.visibilityState === 'hidden') return true;
   if(S && S.sandbox) return true;
   if(typeof document !== 'undefined' && document.querySelector && document.querySelector('.drawer.open')) return true;
-  const ids = ['repModal','helpModal','statsPanel','treePanel','filterPanel'];
+  const ids = ['repModal','helpModal','profileModal','promoModal','statsPanel','treePanel','filterPanel'];
   for(let i = 0; i < ids.length; i++){
     const el = (typeof $ === 'function') ? $(ids[i]) : null;
     if(el && el.style && el.style.display && el.style.display !== 'none') return true;
   }
-  const pm = (typeof $ === 'function') ? $('profileModal') : null;
-  if(typeof SHOW_FIRST_LAUNCH !== 'undefined' && !SHOW_FIRST_LAUNCH && pm && pm.style && pm.style.display && pm.style.display !== 'none') return true;
   return false;
 }
 function syncDrillPauseState(forcePause){
@@ -903,15 +948,20 @@ function captureRunPreSnapshots(line, now, minPly, opts){
 }
 
 function startLine(fresh){
-  if(typeof document !== 'undefined' && document.getElementById){ const pm = document.getElementById('promoModal'); if(pm) pm.remove(); }
+  dismissPromoModal();
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
   exitSandbox(true);
   if(S.spotDrill){
     if((fresh || !S.spotCur) && !S.spotQueue.length){
-      S.spotDrill=false; S.spotCur=null;
-      setMsg('🔥 Spot Sprint complete ('+S.spotCleared+'/'+S.spotTotal+')!'+(S.spotAvail>S.spotTotal?' Tap ⚡ Spot Drill for the next 10.':''),'ok');
+      const avail = S.spotAvail;
+      S.token++;
+      S.done=true; S.graded=true;
+      S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.spotAvail=0; S.spotScopeLabel='';
+      S.altBranch=null; S.startReason=''; S.runUndo=null; S.lastWrong=null; S.firstWrong=null; S.lastFinish=null; S.selSq=-1;
+      S.isFromRetry=false; S.tacDiff='';
+      setMsg('🔥 Spot Sprint complete ('+S.spotCleared+'/'+S.spotTotal+')!'+(avail>S.spotTotal?' Tap ⚡ Spot Drill for the next 10.':''),'ok');
       buildTabs(); buildSel(); render(); return;
     }
     const item = fresh ? S.spotQueue.shift() : (S.spotCur || S.spotQueue.shift());
@@ -922,7 +972,7 @@ function startLine(fresh){
   }
   if(!S.line){
     S.pos=startPos(); S.ply=0; S.last=null; S.done=true; S.graded=true; S.token++; S.lastFinish=null;
-    S.altBranch=null; S.intro=false; S.extIntro=false; S.ungradedReplay=false;
+    S.altBranch=null; S.intro=false; S.extIntro=false; S.ungradedReplay=false; S.isFromRetry=false; S.tacDiff='';
     S.plyFailCnt={}; S.plyHintLevel={}; S.runUndo=null; S.startReason=''; S.lastWrong=null; S.firstWrong=null;
     S.runPreLive=[]; S.runPreAllAuto=false; S.runNewAutoPks=new Set();
     if(S.mode==='blitz') cancelBlitzRun();
@@ -933,10 +983,11 @@ function startLine(fresh){
   const keepUngraded = !fresh && !!S._keepUngradedReplay;
   S._keepUngradedReplay = false;
   S.ungradedReplay = keepUngraded;
+  if(S.mode !== 'drill' || S.ungradedReplay) S.isFromRetry = false;
   S.misclickUsed = false; S.plyFailCnt = {}; S.plyHintLevel = {};
   S.altBranch=null; S.plyMissed=new Set(); S.plyHinted=new Set(); S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; S.linePausedMs=0; S.lineHiddenAt=0; S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); S.lastFinish=null;
-  S.lastWrong=null; S.firstWrong=null;
-  S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
+  S.lastWrong=null; S.firstWrong=null; S.tacDiff='';
+  S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), addedTodayAuto:new Set(), stExisted:!!ST[S.line.id] };
   Object.assign(S,{ply:0,pos:startPos(),selSq:-1,mistakes:0,hint:0,usedHint:false,last:null,done:false,graded:false,flash:-1,planRevealed:false,planOpen:false,planCollapsed:false,autoTo:0,intro:false,extIntro:false,spot:false,startReason:'',lineT0:Date.now()});
   S.lineHiddenAt = isDrillUiPaused() ? S.lineT0 : 0;
   if(S.mode==='blitz') S.blitz.lineMistake=false;
@@ -950,8 +1001,11 @@ function startLine(fresh){
     jumpPly = Math.max(0, S.spotCur.ply - 1);
     S.startReason = '⚡ Spot Drill · '+(S.spotQueue.length+1)+' left';
   } else if(S.mode==='drill'){
-    if(isNew(L)) S.intro=true;
-    else if(r.extFromPly > 0 && r.extFromPly < L.moves.length) S.extIntro=true;
+    if(isNew(L)){ S.intro=true; S.isFromRetry=false; }
+    else if(r.extFromPly > 0 && r.extFromPly < L.moves.length){
+      S.extIntro=true; S.isFromRetry=false;
+      delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
+    }
     if(S.forceFullOnce){
       jumpPly=0; S.startReason='';
     } else if(S.extIntro){
@@ -1025,13 +1079,16 @@ function startLine(fresh){
         }
         if(subPly > jumpPly){
           jumpPly = subPly;
+          S.spot = false;
           S.startReason = subBlockedPly >= 0
             ? ((subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')')
             : ('From m' + (Math.floor(jumpPly/2)+1));
         } else if(subBlockedPly >= 0 && jumpPly > subPly){
           jumpPly = subPly;
+          S.spot = false;
           S.startReason = (subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')';
         } else if(subBlockedPly >= 0 && !S.startReason){
+          S.spot = false;
           S.startReason = (subBlockedPly>want ? '⏩ Skipped to live spot (m' : '🎯 Prove live spot (m') + (Math.floor(subBlockedPly/2)+1) + ')';
         }
       }
@@ -1168,7 +1225,11 @@ function play(m, byUser){
         S.lineNewAuto++;
         if(S.runNewAutoPks) S.runNewAutoPks.add(pk);
         if(typeof ensureTodayTracker === 'function') ensureTodayTracker(now);
-        if(S.todayNewAutoPks) S.todayNewAutoPks.add(pk);
+        if(S.todayNewAutoPks){
+          const hadToday = S.todayNewAutoPks.has(pk);
+          S.todayNewAutoPks.add(pk);
+          if(!hadToday && S.runUndo && S.runUndo.addedTodayAuto) S.runUndo.addedTodayAuto.add(pk);
+        }
       }
     }
   }
@@ -1200,6 +1261,7 @@ function play(m, byUser){
   step();
 }
 function jumpToPly(targetPly){
+  dismissPromoModal();
   exitSandbox(true); S.altBranch=null;
   S.token++;
   targetPly=Math.max(0,Math.min(S.line.moves.length,targetPly));
@@ -1315,7 +1377,7 @@ function finish(){
       save();
     }
     if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
-    S.spotOnly.delete(S.line.id);
+    delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     beep('ok'); haptic(20);
     S.planRevealed=true;
@@ -1550,11 +1612,12 @@ function recordMoveThinkTime(ply){
   S.plyTimeRecorded.add(ply);
 }
 function promptPromotionChoice(side, onPick){
-  const old=document.getElementById('promoModal');
-  if(old) old.remove();
+  dismissPromoModal();
+  const tk=S.token;
   const wrap=document.createElement('div');
   wrap.id='promoModal';
   wrap.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center';
+  wrap.style.display='flex';
   const box=document.createElement('div');
   box.style.cssText='background:#22262e;border:1px solid #444c56;border-radius:12px;padding:10px 14px;display:flex;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,.5)';
   ['Q','N','R','B'].forEach(code=>{
@@ -1563,12 +1626,13 @@ function promptPromotionChoice(side, onPick){
     b.textContent=GLYPH[code];
     b.className=side==='w'?'pw':'pb';
     b.style.cssText='font-size:32px;width:52px;height:52px;border-radius:10px;border:1px solid #3a424d;background:#16181c;cursor:pointer';
-    b.onclick=()=>{ wrap.remove(); onPick(code); };
+    b.onclick=()=>{ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); if(tk!==S.token) return; onPick(code); };
     box.appendChild(b);
   });
-  wrap.onclick=e=>{ if(e.target===wrap) wrap.remove(); };
+  wrap.onclick=e=>{ if(e.target===wrap){ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   wrap.appendChild(box);
   document.body.appendChild(wrap);
+  if(typeof syncDrillPauseState==='function') syncDrillPauseState(true);
 }
 
 function attemptMove(fromSq, toSq, chosenPromo){
@@ -1609,7 +1673,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
   disarmRestartConfirm(true);
   if(typeof recordMoveThinkTime==='function') recordMoveThinkTime(S.ply);
   const exp=S.line.moves[S.ply];
-  if(m.from===exp.from&&m.to===exp.to&&(m.promo||'Q')===(exp.promo||'Q')){ S.altBranch=null; S.lastWrong=null; setMsg('✅ '+S.line.sans[S.ply],'ok'); play(exp, true); }
+  if(m.from===exp.from&&m.to===exp.to&&(m.promo||'Q')===(exp.promo||'Q')){ S.altBranch=null; S.lastWrong=null; S.tacDiff=''; setMsg('✅ '+S.line.sans[S.ply],'ok'); play(exp, true); }
   else {
     if(S.mode==='drill' && (S.intro || S.extIntro)){
       S.flash=toSq; S.selSq=-1; beep('bad');
@@ -1631,13 +1695,16 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const canAutoSwitch = (S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
         (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now()));
       if(canAutoSwitch){
+        dismissPromoModal();
+        S.token++;
         S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
-        if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); }
+        if(S.mode==='blitz'){ S.blitz.usedIds.add(alt.line.id); if(alt.transposed) S.blitz.lineMistake=false; }
         else if(S.mode==='drill'){
           S.isFromRetry=false;
           S.autoTo = alt.transposed ? 0 : Math.min(S.autoTo, alt.nextPly-1);
           if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); S.misclickUsed=false; S.startReason=''; S.spot=false; }
           else {
+            S.spot=false; S.startReason='';
             S.plyMissed=new Set([...S.plyMissed].filter(p=>p<alt.nextPly-1));
             S.plyHinted=new Set([...S.plyHinted].filter(p=>p<alt.nextPly-1));
             const nf = {}, nh = {};
@@ -1651,8 +1718,8 @@ function attemptMove(fromSq, toSq, chosenPromo){
           S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
         captureRunPreSnapshots(S.line, Date.now(), alt.transposed ? (alt.nextPly - 1) : S.autoTo, { preserveSharedPreAuto: !alt.transposed, sharedBeforePly: alt.nextPly - 1 });
-        S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), stExisted:!!ST[S.line.id] };
-        S.lastWrong=null;
+        S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), addedTodayAuto:new Set(), stExisted:!!ST[S.line.id] };
+        S.lastWrong=null; S.tacDiff='';
         if(alt.transposed || (S.firstWrong && S.firstWrong.ply >= alt.nextPly - 1)) S.firstWrong=null;
         setMsg('✅ '+alt.line.sans[S.ply]+tagTr+alt.line.n+'")','ok');
         play(alt.move, true);
@@ -1705,9 +1772,13 @@ function attemptMove(fromSq, toSq, chosenPromo){
     S.mistakes++; S.altBranch=null;
     if(S.plyMissed) S.plyMissed.add(S.ply);
     if(S.mode==='drill' && !S.intro && !S.extIntro){
-      const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
+      const activePos = (S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos) ? S.workout.virtualPos : S.pos;
+      const wrongObj = { ply:S.ply, pos:clonePos(activePos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
       S.lastWrong = wrongObj;
       if(!S.firstWrong) S.firstWrong = wrongObj;
+      S.tacDiff = (!(S.workout && S.workout.kind === 'pressure') && typeof diagnoseTacticalSlip === 'function')
+        ? diagnoseTacticalSlip(activePos, m, exp)
+        : '';
     }
     if((S.mode==='drill'||S.mode==='blitz') && S.line && !S.ungradedReplay){
       if(S.mode==='drill' || ST[S.line.id]){

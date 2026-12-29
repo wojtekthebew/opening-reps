@@ -67,22 +67,19 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     errors = []
     bad_http = []
     console_errs = []
+    req_failed = []
 
     context = browser.new_context(viewport={"width": vp_w, "height": vp_h}, accept_downloads=True)
     page = context.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
     page.on("dialog", lambda d: d.accept())
 
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(400)
-
-    # Dismiss welcome modal if shown on fresh storage
-    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
-        page.evaluate("() => { const m = document.getElementById('profileModal'); m.style.display = 'none'; SHOW_FIRST_LAUNCH = false; }")
-        page.wait_for_timeout(150)
 
     def check(name, cond, detail=""):
         if cond:
@@ -94,6 +91,75 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
                 failures.append(msg)
             else:
                 raise AssertionError(msg)
+
+    # Fresh-launch #profileModal check (visible, paused, 86vh cap & scroll, welcome pick, #profCloseBtn & Escape)
+    pm_fresh = page.evaluate(
+        """() => {
+            const m = document.getElementById('profileModal');
+            const card = m ? m.querySelector('.modal-card') : null;
+            const r = card ? card.getBoundingClientRect() : null;
+            let scrolledOk = true;
+            if (card && card.scrollHeight > card.clientHeight + 2) {
+                card.scrollTop = card.scrollHeight;
+                scrolledOk = card.scrollTop > 0;
+                card.scrollTop = 0;
+            }
+            const cs = card ? getComputedStyle(card) : null;
+            return {
+                visible: !!(m && m.style.display !== 'none' && getComputedStyle(m).display !== 'none'),
+                paused: typeof isDrillUiPaused === 'function' ? isDrillUiPaused() : false,
+                cardOvfY: cs ? cs.overflowY : '',
+                cardH: r ? r.height : 0,
+                innerH: window.innerHeight,
+                scrolledOk,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    check(
+        "Fresh-launch #profileModal visible, pauses drill, capped at ~86vh/scrollable & 0 overflow",
+        pm_fresh["visible"]
+        and pm_fresh["paused"]
+        and pm_fresh["cardOvfY"] == "auto"
+        and pm_fresh["cardH"] <= pm_fresh["innerH"] * 0.88 + 2
+        and pm_fresh["scrolledOk"]
+        and pm_fresh["sw"] <= pm_fresh["iw"] + 1,
+        str(pm_fresh),
+    )
+    if pm_fresh["visible"]:
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(150)
+    pm_dismiss = page.evaluate(
+        """() => {
+            const m = document.getElementById('profileModal');
+            return { hiddenAfterPick: !!(m && m.style.display === 'none'), unpausedAfterPick: typeof isDrillUiPaused === 'function' ? !isDrillUiPaused() : true };
+        }"""
+    )
+    page.click("#profileBtn")
+    page.wait_for_timeout(100)
+    pm_reopen_paused = page.evaluate("() => isDrillUiPaused()")
+    page.click("#profCloseBtn")
+    page.wait_for_timeout(100)
+    pm_close_ok = page.evaluate("() => document.getElementById('profileModal').style.display === 'none' && !isDrillUiPaused()")
+    page.click("#profileBtn")
+    page.wait_for_timeout(100)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    pm_esc_ok = page.evaluate("() => document.getElementById('profileModal').style.display === 'none' && !isDrillUiPaused()")
+    check(
+        "#profileModal dismisses via welcome pick, #profCloseBtn, and Escape",
+        pm_dismiss["hiddenAfterPick"] and pm_dismiss["unpausedAfterPick"] and pm_reopen_paused and pm_close_ok and pm_esc_ok,
+        f"pick={pm_dismiss} reopenPaused={pm_reopen_paused} closeBtn={pm_close_ok} esc={pm_esc_ok}",
+    )
+
+    has_data_favicon = page.evaluate(
+        """() => {
+            const lk = document.querySelector('link[rel="icon"]');
+            return !!(lk && lk.getAttribute('href') === 'data:,');
+        }"""
+    )
+    check('<link rel="icon" href="data:,"> present', has_data_favicon, str(has_data_favicon))
 
     is_short_landscape = vp_w >= 600 and vp_h <= 500 and vp_w > vp_h
     is_split = vp_w >= 720 or is_short_landscape
@@ -589,6 +655,48 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         and st_set["docScrollW"] <= inner_w + 1
         and st_set["pScrollW"] <= st_set["pClientW"] + 2,
         str(st_set),
+    )
+    m1_set = page.evaluate(
+        """() => {
+            const lb0 = document.getElementById('setLoadBalance');
+            const hp0 = document.getElementById('setHaptics');
+            const init = {
+                lbTxt: lb0 ? lb0.textContent : '',
+                lbPressed: lb0 ? lb0.getAttribute('aria-pressed') : '',
+                hpTxt: hp0 ? hp0.textContent : '',
+                hpPressed: hp0 ? hp0.getAttribute('aria-pressed') : ''
+            };
+            if (lb0) lb0.click();
+            const lbAfter = document.getElementById('setLoadBalance');
+            const lbFocused = document.activeElement && document.activeElement.id === 'setLoadBalance';
+            const lbOn = !!(lbAfter && lbAfter.textContent === 'ON' && lbAfter.getAttribute('aria-pressed') === 'true' && ankiCfg().loadBalance === true);
+            const lbSaved = JSON.parse(localStorage.getItem(pKey('prefs')) || '{}').anki?.loadBalance === true;
+            if (lbAfter) lbAfter.click();
+            const hpMid = document.getElementById('setHaptics');
+            if (hpMid) hpMid.click();
+            const hpAfter = document.getElementById('setHaptics');
+            const hpFocused = document.activeElement && document.activeElement.id === 'setHaptics';
+            const hpOff = !!(hpAfter && hpAfter.textContent === 'OFF' && hpAfter.getAttribute('aria-pressed') === 'false' && S.haptics === false);
+            const hpSaved = JSON.parse(localStorage.getItem(pKey('prefs')) || '{}').haptics === false;
+            if (hpAfter) hpAfter.click();
+            const sw = document.documentElement.scrollWidth;
+            return { init, lbFocused, lbOn, lbSaved, hpFocused, hpOff, hpSaved, sw, iw: window.innerWidth };
+        }"""
+    )
+    check(
+        "M1 Settings #setLoadBalance & #setHaptics toggle, refocus, persist & have 0 overflow",
+        m1_set["init"]["lbTxt"] == "OFF"
+        and m1_set["init"]["lbPressed"] == "false"
+        and m1_set["init"]["hpTxt"] == "ON"
+        and m1_set["init"]["hpPressed"] == "true"
+        and m1_set["lbFocused"]
+        and m1_set["lbOn"]
+        and m1_set["lbSaved"]
+        and m1_set["hpFocused"]
+        and m1_set["hpOff"]
+        and m1_set["hpSaved"]
+        and m1_set["sw"] <= m1_set["iw"] + 1,
+        str(m1_set),
     )
     page.click('#statsPanel [data-stab="progress"]')
     page.wait_for_timeout(80)
@@ -1754,6 +1862,120 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         str(w2_res),
     )
 
+    # 8d-2. Milestone 1 cherry-picks & shortcut checks (nonCoreHits/blindSpots, tacDiff, treePreviewArrows, Escape/f)
+    m1_e2e = page.evaluate(
+        """() => {
+            // A) nonCoreHits & blindSpots badges with trap promote suppression & XSS escape
+            const savedScan = GAME_SCAN;
+            const trapLine = ALL.find(l => l.k === 'p' || tierOf(l) === 'trap') || { id: 'e2e_trap', gid: 'sc', n: '<img src=x onerror=alert(1)>', k: 'p', moves: [], sans: [] };
+            const xssTrap = Object.assign({}, trapLine, { n: '<img src=x onerror=alert(1)>', k: 'p' });
+            const fakeNonCore = new Map([['w|nc1', {
+                gapKey: 'w|nc1', hubPk: 'h1', gid: trapLine.gid || 'sc', name: '<b class="inj">Scotch Trap</b>', side: 'w',
+                reason: 'trap', san: 'Qh5', count: 2, scored: 1, scoreN: 2, maxDepth: 8, sampleLine: xssTrap, samplePrefix: ['e4', 'e5', 'Nf3', 'Nc6']
+            }]]);
+            const fakeBs = new Map([['b|bs1', {
+                hubPk: 'h2', gid: trapLine.gid || 'sc', name: 'Trap Blind Spot', side: 'b',
+                reason: 'trap', count: 1, scored: 0, scoreN: 1, maxDepth: 6, sampleLine: xssTrap, samplePrefix: ['e4', 'e5']
+            }]]);
+            GAME_SCAN = {
+                source: 'raw', games: 2, filteredOut: 0,
+                lapses: new Map(), unseenHits: new Map(), gaps: new Map(), transpositions: new Map(),
+                hesitations: new Map(), horizons: new Map(), strugglingHorizons: new Map(),
+                blindSpots: fakeBs, nonCoreHits: fakeNonCore,
+                lapsePks: new Set(), hesPks: new Set(), hubGapPks: new Map(), unseenByLineId: new Map(), lapseByLineId: new Map()
+            };
+            const gmBtn = document.querySelector('button[data-dr="games"]');
+            const drGm = document.getElementById('dr-games');
+            if (gmBtn && !drGm.classList.contains('open')) gmBtn.click();
+            renderGameScan('m1');
+            const out = document.getElementById('gmOut');
+            const ncHtml = out.innerHTML || '';
+            const ncOk = ncHtml.includes('Non-Core Repertoire Hits') &&
+                ncHtml.includes('Trap') &&
+                out.querySelectorAll('[data-bspromote]').length === 0 &&
+                out.querySelectorAll('[data-ncpromote]').length === 0 &&
+                out.querySelectorAll('img').length === 0 &&
+                out.querySelectorAll('b.inj').length === 0 &&
+                out.scrollWidth <= out.clientWidth + 2 &&
+                document.documentElement.scrollWidth <= window.innerWidth + 1;
+            if (gmBtn && drGm.classList.contains('open')) gmBtn.click();
+            out.style.display = 'none';
+            out.innerHTML = '';
+            GAME_SCAN = savedScan;
+
+            // B) #mvNoteBox S.tacDiff outside cMap via textContent (XSS safe + pressure suppression)
+            const savedLine = S.line, savedPly = S.ply, savedMode = S.mode, savedDone = S.done, savedIntro = S.intro, savedExt = S.extIntro, savedSb = S.sandbox, savedTac = S.tacDiff, savedWo = S.workout;
+            const noCommentLine = ALL.find(l => isQueueLine(l) && (!l.c || !l.c[getUserTurnPlies(l)[0]])) || ALL.find(isQueueLine);
+            const ncPly = getUserTurnPlies(noCommentLine)[0] || 0;
+            const xssTac = '<img src=x onerror=window.__tacXss=1> Leaves a piece hanging';
+            S.line = Object.assign({}, noCommentLine, { c: {} });
+            S.ply = ncPly; S.mode = 'drill'; S.done = false; S.intro = false; S.extIntro = false; S.sandbox = false; S.workout = null;
+            S.tacDiff = xssTac;
+            render();
+            const mn = document.getElementById('mvNoteBox');
+            const tacShown = !!(mn && mn.style.display === 'block' && mn.textContent === xssTac && mn.querySelectorAll('img').length === 0 && !window.__tacXss);
+            S.workout = { kind: 'pressure' };
+            render();
+            const tacSuppressedPressure = !!(mn && mn.style.display === 'none');
+            S.line = savedLine; S.ply = savedPly; S.mode = savedMode; S.done = savedDone; S.intro = savedIntro; S.extIntro = savedExt; S.sandbox = savedSb; S.tacDiff = savedTac; S.workout = savedWo;
+            render();
+
+            // C) S.treePreviewArrows leaf-only preview + clear on close
+            const scCoreAll = ALL.filter(l => l.gid === 'sc' && tierOf(l) === 'core' && l.sans && l.sans.length >= 4);
+            const leafWithArrows = scCoreAll.find(l => l.p && Array.isArray(l.p.a) && l.p.a.length > 0 && !scCoreAll.some(o => o.id !== l.id && o.sans.length >= l.sans.length && l.sans.every((s, idx) => o.sans[idx] === s)));
+            const savedTab = S.tab, savedFilt = S.filt, savedStruct = S.struct, savedArrows = S.showArrows, savedSel = S.sel, savedLineC = S.line;
+            S.tab = TABS.findIndex(t => t.gid === 'sc');
+            if (S.tab < 0) S.tab = 0;
+            S.filt = 'all'; S.struct = 'all'; S.showArrows = true; S.mode = 'learn';
+            const tbBtn = document.getElementById('treeTogBtn');
+            const tp = document.getElementById('treePanel');
+            if (tp.style.display === 'none') tbBtn.click();
+            S.treePath = leafWithArrows ? leafWithArrows.sans.slice(0, 2) : [];
+            window.renderTreePanel();
+            const nonLeafNull = S.treePreviewArrows === null;
+            let leafPopOk = false;
+            if (leafWithArrows) {
+                S.treePath = leafWithArrows.sans.slice();
+                window.renderTreePanel();
+                render();
+                const svgEl = document.getElementById('planSvg');
+                leafPopOk = Array.isArray(S.treePreviewArrows) && S.treePreviewArrows.length > 0 && !!(svgEl && svgEl.innerHTML.length > 0);
+            }
+            if (window.__closeTree) window.__closeTree();
+            const closedCleared = S.treePreviewArrows === null && tp.style.display === 'none';
+            S.tab = savedTab; S.filt = savedFilt; S.struct = savedStruct; S.showArrows = savedArrows; S.sel = savedSel; S.line = savedLineC;
+            buildTabs(); buildSel(); render();
+
+            // D) f/F flip shortcut (blocked inside input & modal) + Escape closes #promoModal
+            const prevFlipState = S.flipped;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+            const flippedByF = S.flipped !== prevFlipState;
+            const qInp = document.getElementById('q');
+            const fp = document.getElementById('filterPanel');
+            const savedFpDisp = fp.style.display;
+            fp.style.display = 'block';
+            const beforeQ = S.flipped;
+            qInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', bubbles: true }));
+            const blockedInInput = S.flipped === beforeQ;
+            fp.style.display = savedFpDisp;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+            const flippedBack = S.flipped === prevFlipState;
+            const pm = document.createElement('div');
+            pm.id = 'promoModal';
+            pm.style.display = 'flex';
+            document.body.appendChild(pm);
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            const escClosedPromo = !document.getElementById('promoModal');
+
+            return { ncOk, tacShown, tacSuppressedPressure, nonLeafNull, leafPopOk, closedCleared, flippedByF, blockedInInput, flippedBack, escClosedPromo };
+        }"""
+    )
+    check(
+        "M1 E2E (nonCoreHits/blindSpots no trap promote, tacDiff textContent XSS-safe, leaf treePreviewArrows, f/Escape shortcuts)",
+        all(m1_e2e.values()),
+        str(m1_e2e),
+    )
+
     # 8e. Phase 1 UI/WebView & hardening checks
     # (i) Simultaneous overlays: #filterPanel + #statsPanel + #blitzHud + #sbBar open at once -> zero vertical overlap
     sim_ov = page.evaluate(
@@ -2038,9 +2260,10 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"unpaused={saved_total_sec}->{ticked_sec}, filterOpen={paused_base}->{paused_after}",
     )
 
-    # 9. Zero page errors, zero unexpected console errors, zero 404/5xx
+    # 9. Zero page errors, zero unexpected console errors, zero 404/5xx, zero local requestfailed
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))
+    check("Zero local requestfailed events", len(req_failed) == 0, str(req_failed))
     check("Zero console.error messages", len(console_errs) == 0, str(console_errs))
 
     context.close()
@@ -2049,15 +2272,21 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
 def run_coarse_tablet_check(browser, base_url, failures=None):
     print("\n=== Chrome E2E Coarse-Pointer Tablet 820x1180 ===")
     errors = []
+    bad_http = []
+    console_errs = []
+    req_failed = []
     context = browser.new_context(viewport={"width": 820, "height": 1180}, has_touch=True, is_mobile=True)
     page = context.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(300)
     if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
-        page.evaluate("() => { const m = document.getElementById('profileModal'); m.style.display = 'none'; SHOW_FIRST_LAUNCH = false; }")
-        page.wait_for_timeout(100)
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(120)
     res = page.evaluate(
         """() => {
             const coarse = window.matchMedia('(pointer: coarse)').matches;
@@ -2074,8 +2303,8 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             return { coarse, bad, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
         }"""
     )
-    if not res["coarse"] or res["bad"] or res["sw"] > res["iw"] + 1 or errors:
-        msg = f"FAIL [coarse 820x1180]: {res}, errors={errors}"
+    if not res["coarse"] or res["bad"] or res["sw"] > res["iw"] + 1 or errors or bad_http or console_errs or req_failed:
+        msg = f"FAIL [coarse 820x1180]: {res}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -2083,7 +2312,111 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Coarse tablet 820x1180 full 44px targets & 0 overflow ({res})")
+        print(f"  PASS: Coarse tablet 820x1180 full 44px targets, 0 overflow, 0 errors ({res})")
+    context.close()
+
+
+def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
+    print("\n=== Chrome E2E Isolated Synthetic REPS_V4 Round-Trip & Reload ===")
+    errors = []
+    bad_http = []
+    console_errs = []
+    req_failed = []
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    page = context.new_page()
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("dialog", lambda d: d.accept())
+
+    page.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(120)
+
+    enc = page.evaluate(
+        """() => {
+            const now = Date.now();
+            const l0 = ALL.find(isQueueLine);
+            ST = { [l0.id]: { reps: 5, ivl: 14, S: 14.5, D: 4.8, ease: 2.5, due: now + 14*DAY, lastRev: now - 1000, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 } };
+            GAP_SKIP = new Set(['w|syn_gap_key']);
+            DAILY_STAT.streak = 7;
+            DAILY_STAT.lastGoalDay = localDayKey(new Date(now));
+            S.haptics = false;
+            if (!S.anki || typeof S.anki !== 'object') S.anki = {};
+            S.anki.loadBalance = true;
+            GAME_CACHE = { user: 'syn_u', games: [{ id: 'syn_g1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4', 'e5'], clk: null }], newestTs: now - 5000 };
+            const raw = encodeSave();
+            const decoded = JSON.parse(decodeURIComponent(escape(atob(raw.slice('REPS_V4:'.length)))));
+            return {
+                raw,
+                l0Id: l0.id,
+                v: decoded.v,
+                noGameCache: !('gameCache' in decoded),
+                hasGapSkip: Array.isArray(decoded.gapSkip) && decoded.gapSkip.includes('w|syn_gap_key'),
+                hasDaily: decoded.daily && decoded.daily.streak === 7,
+                hasPrefs: decoded.prefs && decoded.prefs.haptics === false && decoded.prefs.anki?.loadBalance === true
+            };
+        }"""
+    )
+
+    # Clear storage in fresh context via localStorage.clear() and reload cleanly before importing REPS_V4
+    page.evaluate("() => { localStorage.clear(); }")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(120)
+
+    imp_ok = page.evaluate("(raw) => applySavePayload(raw)", enc["raw"])
+    page.wait_for_timeout(200)
+    page.evaluate("() => { if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow(); }")
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    after = page.evaluate(
+        """(l0Id) => ({
+            hasRec: !!(ST[l0Id] && ST[l0Id].reps === 5 && ST[l0Id].ivl === 14),
+            hasGap: GAP_SKIP.has('w|syn_gap_key'),
+            streak: DAILY_STAT.streak,
+            haptics: S.haptics,
+            loadBalance: ankiCfg().loadBalance,
+            cacheLen: GAME_CACHE.games.length
+        })""",
+        enc["l0Id"],
+    )
+    ok = (
+        enc["v"] == 4
+        and enc["noGameCache"]
+        and enc["hasGapSkip"]
+        and enc["hasDaily"]
+        and enc["hasPrefs"]
+        and imp_ok is True
+        and after["hasRec"]
+        and after["hasGap"]
+        and after["streak"] == 7
+        and after["haptics"] is False
+        and after["loadBalance"] is True
+        and after["cacheLen"] == 0
+        and not errors
+        and not bad_http
+        and not console_errs
+        and not req_failed
+    )
+    if not ok:
+        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},noGC:{enc['noGameCache']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
+        if failures is not None:
+            print(f"  {msg}")
+            failures.append(msg)
+        else:
+            context.close()
+            raise AssertionError(msg)
+    else:
+        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs and excluded gameCache ({after})")
     context.close()
 
 
@@ -2112,6 +2445,7 @@ def main():
                 for vp_w, vp_h in viewports:
                     run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures)
                 run_coarse_tablet_check(browser, base_url, failures)
+                run_reps_v4_roundtrip_check(browser, base_url, failures)
             finally:
                 browser.close()
     finally:

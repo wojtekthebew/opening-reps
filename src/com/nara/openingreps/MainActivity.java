@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -28,6 +29,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +38,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     // Google-reserved synthetic asset domain for Android WebView (avoids .local mDNS collisions)
@@ -43,6 +46,14 @@ public class MainActivity extends Activity {
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final String APP_ENTRY = APP_ORIGIN + "/index.html";
     private static final String LEGACY_FILE_ENTRY = "file:///android_asset/www/index.html";
+    private static final String FALLBACK_MIGRATION_ENTRY = "file:///android_asset/www/migrate.html";
+    private static final Pattern MIME_TYPE_RE =
+        Pattern.compile("^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$");
+    static final String APP_CSP =
+        "default-src 'self'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; "
+        + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        + "media-src 'self' data: blob:; connect-src 'self' https://lichess.org; "
+        + "object-src 'none'; base-uri 'none'";
 
     private static final int FILE_CHOOSER_REQ = 1001;
     private static final int CREATE_DOC_REQ_BASE = 2000;
@@ -50,11 +61,23 @@ public class MainActivity extends Activity {
 
     private static final String DUMP_LOCALSTORAGE_JS =
         "(function(){"
+        + "var payload=null;"
         + "try{"
+        + "if(typeof localStorage==='undefined'||!localStorage){payload='{}';}"
+        + "else{"
         + "var out={};"
-        + "for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k)out[k]=localStorage.getItem(k);}"
-        + "window.AndroidBridge.completeOriginMigration(JSON.stringify(out));"
-        + "}catch(e){window.AndroidBridge.completeOriginMigration('{}');}"
+        + "for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k){var v=localStorage.getItem(k);if(v!==null)out[k]=v;}}"
+        + "payload=JSON.stringify(out);"
+        + "}"
+        + "}catch(e){"
+        + "if(e&&(e.name==='SecurityError'||e.code===18)){payload='{}';}"
+        + "else if(window.AndroidBridge&&typeof window.AndroidBridge.reportOriginMigrationError==='function'){"
+        + "window.AndroidBridge.reportOriginMigrationError(String((e&&e.message)||e||'error'));return;"
+        + "}else{return;}"
+        + "}"
+        + "if(payload!==null&&window.AndroidBridge&&typeof window.AndroidBridge.completeOriginMigration==='function'){"
+        + "window.AndroidBridge.completeOriginMigration(payload);"
+        + "}"
         + "})();";
 
     // Fast 10ms migration shim; falls back to full file:// document load if loadDataWithBaseURL
@@ -93,6 +116,8 @@ public class MainActivity extends Activity {
     private volatile boolean originMigrationInProgress = false;
     private volatile boolean originMigrationCommitted = false;
     private volatile boolean clearHistoryOnAppLoad = false;
+    private int migrationGeneration = 0;
+    private int dumpedMigrationGeneration = 0;
     private boolean isResumed = false;
     private int nextSaveSeq = 0;
 
@@ -115,6 +140,7 @@ public class MainActivity extends Activity {
         cachedAtomicSnapshot = readFileUtf8(atomicStoreFile());
         cachedLegacyDump = readFileUtf8(legacyDumpFile());
 
+        final boolean isColdStart = (savedInstanceState == null);
         if (savedInstanceState != null) {
             nextSaveSeq = savedInstanceState.getInt("nextSaveSeq", 0);
             File cacheDir = getCacheDir();
@@ -126,12 +152,26 @@ public class MainActivity extends Activity {
             }
         }
 
+        final File filesDir = getFilesDir();
+        final File cacheDirToClean = isColdStart ? getCacheDir() : null;
+        submitIo(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (diskLock) {
+                    cleanupTempFiles(filesDir, false);
+                }
+                if (cacheDirToClean != null) {
+                    cleanupTempFiles(cacheDirToClean, true);
+                }
+            }
+        });
+
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF16181C);
         webView.setHapticFeedbackEnabled(true);
         setContentView(webView);
 
-        boolean needsOriginMigration = readFileUtf8(migrationFlagFile()).isEmpty() && cachedAtomicSnapshot.isEmpty();
+        boolean needsOriginMigration = !isOriginMigrationFlagValid(readFileUtf8(migrationFlagFile())) && cachedAtomicSnapshot.isEmpty();
         originMigrationInProgress = needsOriginMigration;
 
         WebSettings ws = webView.getSettings();
@@ -153,6 +193,12 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req != null ? req.getUrl() : null;
                 if (u != null && "https".equalsIgnoreCase(u.getScheme()) && APP_HOST.equalsIgnoreCase(u.getHost())) {
+                    if (!isAllowedAppUriPortAndUserInfo(u)) {
+                        return emptyResponse(403, "Forbidden");
+                    }
+                    if ("/favicon.ico".equals(u.getPath())) {
+                        return emptyResponse(204, "No Content");
+                    }
                     String safeAsset = resolveSafeAssetPath(u.getPath());
                     if (safeAsset == null) {
                         return emptyResponse(403, "Forbidden");
@@ -163,7 +209,10 @@ public class MainActivity extends Activity {
                         headers.put("Access-Control-Allow-Origin", APP_ORIGIN);
                         headers.put("Cross-Origin-Resource-Policy", "same-origin");
                         headers.put("Cache-Control", "no-store");
-                        return new WebResourceResponse(guessMime(safeAsset), "UTF-8", 200, "OK", headers, is);
+                        headers.put("Content-Security-Policy", APP_CSP);
+                        headers.put("X-Content-Type-Options", "nosniff");
+                        String mime = guessMime(safeAsset);
+                        return new WebResourceResponse(mime, mimeEncoding(mime), 200, "OK", headers, is);
                     } catch (Exception e) {
                         return emptyResponse(404, "Not Found");
                     }
@@ -184,16 +233,28 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (fallbackFileMigrationActive && url != null && url.startsWith("file:")) {
-                    fallbackFileMigrationActive = false;
-                    view.evaluateJavascript(DUMP_LOCALSTORAGE_JS, null);
+                if (isFallbackMigrationUrl(url)) {
+                    boolean shouldDump = false;
+                    synchronized (diskLock) {
+                        if (originMigrationInProgress && !originMigrationCommitted
+                                && fallbackFileMigrationActive
+                                && dumpedMigrationGeneration != migrationGeneration) {
+                            dumpedMigrationGeneration = migrationGeneration;
+                            shouldDump = true;
+                        }
+                    }
+                    if (shouldDump) {
+                        view.evaluateJavascript(DUMP_LOCALSTORAGE_JS, null);
+                    }
                     return;
                 }
-                if (clearHistoryOnAppLoad && url != null && url.startsWith(APP_ORIGIN)) {
+                if (clearHistoryOnAppLoad && isAppOriginUrl(url)) {
                     clearHistoryOnAppLoad = false;
                     view.clearHistory();
                 }
-                view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null);
+                if (isAppOriginUrl(url)) {
+                    view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null);
+                }
             }
         });
 
@@ -207,6 +268,11 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
+                String[] acceptTypes = (params != null) ? params.getAcceptTypes() : null;
+                String[] extraMimes = normalizeAcceptMimeTypes(acceptTypes);
+                if (extraMimes != null && extraMimes.length > 0) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, extraMimes);
+                }
                 try {
                     startActivityForResult(Intent.createChooser(intent, "Choose File"), FILE_CHOOSER_REQ);
                 } catch (Exception e) {
@@ -236,7 +302,7 @@ public class MainActivity extends Activity {
         if (scheme == null) return true;
         String lowerScheme = scheme.toLowerCase(Locale.US);
         if (APP_HOST.equalsIgnoreCase(u.getHost())) {
-            return !"https".equals(lowerScheme);
+            return !"https".equals(lowerScheme) || !isAllowedAppUriPortAndUserInfo(u);
         }
         if ("http".equals(lowerScheme) || "https".equals(lowerScheme)) {
             try {
@@ -248,7 +314,7 @@ public class MainActivity extends Activity {
         }
         if ("file".equals(lowerScheme)) {
             if ((originMigrationInProgress || fallbackFileMigrationActive)
-                    && u.toString().startsWith("file:///android_asset/www/")) {
+                    && isFallbackMigrationUrl(u.toString())) {
                 return false;
             }
             return true;
@@ -261,12 +327,14 @@ public class MainActivity extends Activity {
     }
 
     private static WebResourceResponse emptyResponse(int status, String reason) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("X-Content-Type-Options", "nosniff");
         return new WebResourceResponse(
             "text/plain",
             "UTF-8",
             status,
             reason,
-            new HashMap<String, String>(),
+            headers,
             new ByteArrayInputStream(new byte[0])
         );
     }
@@ -293,16 +361,105 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private static String guessMime(String path) {
-        if (path.endsWith(".html")) return "text/html";
-        if (path.endsWith(".js")) return "application/javascript";
-        if (path.endsWith(".css")) return "text/css";
-        if (path.endsWith(".json")) return "application/json";
-        if (path.endsWith(".wasm")) return "application/wasm";
-        if (path.endsWith(".svg")) return "image/svg+xml";
-        if (path.endsWith(".png")) return "image/png";
-        if (path.endsWith(".ico")) return "image/x-icon";
+    static String guessMime(String path) {
+        String p = (path == null) ? "" : path.toLowerCase(Locale.US);
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".wasm")) return "application/wasm";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".ico")) return "image/x-icon";
         return "application/octet-stream";
+    }
+
+    static String mimeEncoding(String mime) {
+        if (mime == null) return null;
+        if ("image/svg+xml".equals(mime)) return "UTF-8";
+        if (mime.startsWith("image/") || "application/wasm".equals(mime)
+                || "application/octet-stream".equals(mime)) {
+            return null;
+        }
+        return "UTF-8";
+    }
+
+    static boolean isOriginMigrationFlagValid(String raw) {
+        return "1".equals(raw == null ? "" : raw.trim());
+    }
+
+    static boolean isFallbackMigrationUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String base = url;
+        int hash = base.indexOf('#');
+        if (hash >= 0) base = base.substring(0, hash);
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        return FALLBACK_MIGRATION_ENTRY.equals(base);
+    }
+
+    static boolean isAppOriginUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        if (!url.regionMatches(true, 0, "https://", 0, 8)) return false;
+        int start = 8;
+        int end = url.length();
+        for (int i = start; i < end; i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        String authority = url.substring(start, end);
+        return APP_HOST.equalsIgnoreCase(authority)
+            || (APP_HOST + ":443").equalsIgnoreCase(authority);
+    }
+
+    static boolean isAllowedAppPortAndUserInfo(int port, String userInfo) {
+        return (port == -1 || port == 443) && userInfo == null;
+    }
+
+    static boolean isAllowedAppUriPortAndUserInfo(Uri u) {
+        return u != null && isAllowedAppPortAndUserInfo(u.getPort(), u.getUserInfo());
+    }
+
+    static int cleanupTempFiles(File dir, boolean cacheSafOnly) {
+        if (dir == null || !dir.isDirectory()) return 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        int deleted = 0;
+        for (File f : files) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (!name.endsWith(".tmp")) continue;
+            if (cacheSafOnly && !name.startsWith("saf_pending_")) continue;
+            if (f.delete()) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    static String[] normalizeAcceptMimeTypes(String[] acceptTypes) {
+        if (acceptTypes == null || acceptTypes.length == 0) return null;
+        ArrayList<String> mimes = new ArrayList<>();
+        for (String raw : acceptTypes) {
+            if (raw == null) continue;
+            String trimmed = raw.trim().toLowerCase(Locale.US);
+            if (trimmed.indexOf(',') >= 0) return null;
+            int semi = trimmed.indexOf(';');
+            if (semi >= 0) {
+                trimmed = trimmed.substring(0, semi).trim();
+            }
+            if (trimmed.isEmpty()) continue;
+            if (!MIME_TYPE_RE.matcher(trimmed).matches()) {
+                return null;
+            }
+            if (!mimes.contains(trimmed)) {
+                mimes.add(trimmed);
+            }
+        }
+        return mimes.isEmpty() ? null : mimes.toArray(new String[mimes.size()]);
     }
 
     private File atomicStoreFile() {
@@ -885,12 +1042,53 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void fallbackFileUrlMigration() {
             if (!originMigrationInProgress) return;
-            fallbackFileMigrationActive = true;
+            final int gen;
+            synchronized (diskLock) {
+                if (!originMigrationInProgress || originMigrationCommitted || fallbackFileMigrationActive) {
+                    return;
+                }
+                fallbackFileMigrationActive = true;
+                gen = ++migrationGeneration;
+            }
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (webView == null) return;
-                    webView.loadUrl(LEGACY_FILE_ENTRY);
+                    if (webView == null) {
+                        synchronized (diskLock) {
+                            if (migrationGeneration == gen && !originMigrationCommitted) {
+                                fallbackFileMigrationActive = false;
+                            }
+                        }
+                        return;
+                    }
+                    synchronized (diskLock) {
+                        if (!originMigrationInProgress || originMigrationCommitted
+                                || !fallbackFileMigrationActive || migrationGeneration != gen) {
+                            return;
+                        }
+                    }
+                    webView.loadUrl(FALLBACK_MIGRATION_ENTRY);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void reportOriginMigrationError(final String reason) {
+            synchronized (diskLock) {
+                if (!originMigrationInProgress || originMigrationCommitted) return;
+                fallbackFileMigrationActive = false;
+            }
+            Log.w("OpeningReps", "Origin migration read error: " + (reason == null ? "unknown" : reason));
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isFinishing()) {
+                        Toast.makeText(
+                            MainActivity.this,
+                            "Migration read failed - please reopen",
+                            Toast.LENGTH_SHORT
+                        ).show();
+                    }
                 }
             });
         }
@@ -899,7 +1097,7 @@ public class MainActivity extends Activity {
         public void completeOriginMigration(final String dumpJson) {
             if (!originMigrationInProgress || originMigrationCommitted) return;
             final String safe = (dumpJson != null && !dumpJson.trim().isEmpty()) ? dumpJson : "{}";
-            submitIo(new Runnable() {
+            boolean submitted = submitIo(new Runnable() {
                 @Override
                 public void run() {
                     final boolean ok;
@@ -909,6 +1107,7 @@ public class MainActivity extends Activity {
                         if (ok) {
                             originMigrationCommitted = true;
                         }
+                        fallbackFileMigrationActive = false;
                     }
                     if (!ok) {
                         runOnUiThread(new Runnable() {
@@ -932,12 +1131,33 @@ public class MainActivity extends Activity {
                             if (webView == null) return;
                             webView.getSettings().setAllowFileAccess(false);
                             originMigrationInProgress = false;
+                            fallbackFileMigrationActive = false;
                             clearHistoryOnAppLoad = true;
                             webView.loadUrl(APP_ENTRY);
                         }
                     });
                 }
             });
+            if (!submitted) {
+                synchronized (diskLock) {
+                    if (!originMigrationCommitted) {
+                        fallbackFileMigrationActive = false;
+                    }
+                }
+                Log.w("OpeningReps", "completeOriginMigration: ioPool rejected task");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isFinishing()) {
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Migration save failed - please reopen",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                        }
+                    }
+                });
+            }
         }
 
         @JavascriptInterface

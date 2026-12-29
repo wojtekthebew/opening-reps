@@ -18,7 +18,7 @@ function getEffectiveData(){
     (PATCHES.added||[]).forEach(a=>{
       if(a.gid===g.id && !outLines.some(x=>x.id===a.id)){
         const clean={id:a.id, n:a.n, m:a.m, i:a.i||''};
-        if(a.k) clean.k=a.k;
+        if(a.k!==undefined) clean.k=a.k;
         if(a.t) clean.t=a.t;
         if(a.p) clean.p=a.p;
         if(a.c) clean.c=a.c;
@@ -37,7 +37,7 @@ function computeBranchPoint(l){
   let maxC=0;
   peers.forEach(p=>{
     let k=0, lim=Math.min(l.moves.length, p.moves.length);
-    while(k<lim && l.moves[k].from===p.moves[k].from && l.moves[k].to===p.moves[k].to) k++;
+    while(k<lim && l.moves[k].from===p.moves[k].from && l.moves[k].to===p.moves[k].to && (l.moves[k].promo||'')===(p.moves[k].promo||'')) k++;
     if(k>maxC && k<l.moves.length) maxC=k;
   });
   if(maxC<2) return 0;
@@ -183,7 +183,7 @@ function findActiveConflicts(){
   const conflicts=[], conflictGids=new Set();
   for(const side of ['w','b']){
     const seen=new Map();
-    ALL.filter(l=>isActiveLine(l) && l.side===side && tierOf(l)==='core' && !l.k).forEach(l=>{
+    ALL.filter(l=>isActiveLine(l) && l.side===side && tierOf(l)==='core' && l.k!=='p').forEach(l=>{
       for(let ply=(side==='w'?0:1); ply<l.moves.length; ply+=2){
         const pk=l.keys[ply];
         const mk=l.moves[ply].from+'-'+l.moves[ply].to+(l.moves[ply].promo||'');
@@ -511,6 +511,7 @@ function buildRepertoirePack(full){
 
 async function importRepertoirePack(raw){
   const obj = JSON.parse(raw);
+  if(!obj || typeof obj !== 'object') throw new Error('Not a valid Repertoire Pack (.json). For SRS backups use "Import Progress .json".');
   const groups = Array.isArray(obj) ? obj : (obj.type==='nara-repertoire-pack' && Array.isArray(obj.groups) ? obj.groups : null);
   if(!groups) throw new Error('Not a valid Repertoire Pack (.json). For SRS backups use "Import Progress .json".');
   let incomingLines = 0;
@@ -539,7 +540,15 @@ async function importRepertoirePack(raw){
       if(typeof l.m !== 'string' || !l.m.trim()) throw new Error('Missing line moves (m) for: '+l.id);
       if(l.k!==undefined && !validKinds.has(l.k)) throw new Error('Invalid kind k="'+l.k+'" for: '+l.id);
       if(l.t!==undefined && !validTiers.has(l.t)) throw new Error('Invalid tier t="'+l.t+'" for: '+l.id);
-      if(l.p!==undefined && (!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeOwnKey(l.p))) throw new Error('Invalid plan object (p) for: '+l.id);
+      if(l.p!==undefined){
+        if(!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeOwnKey(l.p)) throw new Error('Invalid plan object (p) for: '+l.id);
+        if(l.p.a!==undefined){
+          if(!Array.isArray(l.p.a)) throw new Error('Invalid plan overlays (p.a must be an array) for: '+l.id);
+          l.p.a.forEach(tok=>{
+            if(typeof tok!=='string' || !OVERLAY_RE.test(tok)) throw new Error('Invalid overlay token "'+tok+'" in p.a for: '+l.id);
+          });
+        }
+      }
       if(l.c!==undefined && (!l.c || typeof l.c !== 'object' || Array.isArray(l.c) || hasUnsafeOwnKey(l.c))) throw new Error('Invalid comments object (c) for: '+l.id);
       const c=compile(l);
       if(c.err) throw new Error('Illegal move in pack: '+c.err);
@@ -643,9 +652,10 @@ async function importRepertoirePack(raw){
 
 let PENDING_AI_PATCH = null;
 function validateAIPatch(raw){
-  let s=raw.trim();
+  let s=(typeof raw==='string'?raw:'').trim();
   s=s.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
   let obj=JSON.parse(s);
+  if(!obj || typeof obj !== 'object') return {patch:{add:[],update:[],remove:[]}, errs:['Patch must be a JSON object or array.'], warns:[]};
   if(Array.isArray(obj)) obj={add:obj, update:[], remove:[]};
   const add=Array.isArray(obj.add)?obj.add:[];
   const update=Array.isArray(obj.update)?obj.update:[];
@@ -656,7 +666,38 @@ function validateAIPatch(raw){
   const byId=new Map();
   eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g,l})));
 
-  const excludeIds = new Set([...remove.filter(id=>typeof id==='string'&&id.trim()), ...update.filter(u => u && typeof u==='object' && ((u.t && u.t !== 'core') || u.m)).map(u => u.id), ...add.filter(a=>a && typeof a==='object' && a.id).map(a=>a.id)]);
+  const hasUnsafeKeyDeep = (val, seen) => {
+    if(!val || typeof val !== 'object') return false;
+    if(!seen) seen = new Set();
+    if(seen.has(val)) return false;
+    seen.add(val);
+    const keys = Object.getOwnPropertyNames(val);
+    for(let i = 0; i < keys.length; i++){
+      const k = keys[i];
+      if(k === '__proto__' || k === 'constructor' || k === 'prototype') return true;
+      if(hasUnsafeKeyDeep(val[k], seen)) return true;
+    }
+    return false;
+  };
+  const isSafeId = k => typeof k === 'string' && k.length > 0 && !/\s/.test(k) && (typeof isSafeMapKey === 'function' ? isSafeMapKey(k) : (k!=='__proto__' && k!=='constructor' && k!=='prototype'));
+  const checkPlanObj = (p, label) => {
+    if(p === undefined) return;
+    if(!p || typeof p !== 'object' || Array.isArray(p)){ errs.push(`${label}: invalid plan object (p)`); return; }
+    if(hasUnsafeKeyDeep(p)){ errs.push(`${label}: unsafe key in plan object (p)`); return; }
+    if(p.a === undefined) return;
+    if(!Array.isArray(p.a)){ errs.push(`${label}: p.a must be an array of overlay tokens`); return; }
+    p.a.forEach((tok, ti)=>{
+      if(typeof tok !== 'string' || !OVERLAY_RE.test(tok)){
+        errs.push(`${label}: invalid p.a[${ti}] overlay token "${String(tok)}" (use g:a1-a2, b:a1-a2, r:a1-a2, or r:d5)`);
+      }
+    });
+  };
+
+  const excludeIds = new Set([
+    ...remove.filter(id=>typeof id==='string'&&id.trim()),
+    ...update.filter(u => u && typeof u==='object' && isSafeId(u.id) && ((u.t && u.t !== 'core') || u.k === 'p' || (typeof u.m==='string' && u.m.trim()))).map(u => u.id),
+    ...add.filter(a=>a && typeof a==='object' && isSafeId(a.id)).map(a=>a.id)
+  ]);
   const batchIdx = {w:new Map(), b:new Map()};
   const swapBatchIdx = {w:new Map(), b:new Map()};
   const checkConflictIdx = (idxMap, side, gid, selfId, c) => {
@@ -700,16 +741,21 @@ function validateAIPatch(raw){
   };
   add.forEach((a,idx)=>{
     if(!a || typeof a !== 'object' || Array.isArray(a)){ errs.push(`Add #${idx+1}: invalid entry`); return; }
-    if(!a.gid || !validGids.has(a.gid)) errs.push(`Add #${idx+1}: invalid gid "${a.gid}" (valid: ${[...validGids].join(', ')})`);
-    if(!a.n || !a.m) errs.push(`Add #${idx+1}: missing name (n) or moves (m)`);
-    if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${a.k}" (use "", "g", or "p")`);
-    if(!a.id) a.id = (a.gid||'cust')+'_ai_'+Date.now()+'_'+idx;
-    if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
-    if(a.m){ const c=compile(a); if(c.err) errs.push('Illegal move: '+c.err);
+    if(hasUnsafeKeyDeep(a)){ errs.push(`Add #${idx+1}: unsafe key (__proto__/constructor/prototype)`); return; }
+    if(!a.gid || typeof a.gid !== 'string' || !validGids.has(a.gid)) errs.push(`Add #${idx+1}: invalid gid "${String(a.gid)}" (valid: ${[...validGids].join(', ')})`);
+    const hasName = typeof a.n === 'string' && a.n.trim().length > 0;
+    const hasMoves = typeof a.m === 'string' && a.m.trim().length > 0;
+    if(!hasName || !hasMoves) errs.push(`Add #${idx+1}: missing or invalid name (n) or moves (m)`);
+    if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${String(a.k)}" (use "", "g", or "p")`);
+    if(a.id===undefined) a.id = (validGids.has(a.gid)?a.gid:'cust')+'_ai_'+Date.now()+'_'+idx;
+    else if(!isSafeId(a.id)) errs.push(`Add #${idx+1}: invalid id "${String(a.id)}" (must be a non-empty safe string without whitespace)`);
+    else if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
+    checkPlanObj(a.p, `Add #${idx+1}`);
+    if(hasMoves){ const c=compile(a); if(c.err) errs.push('Illegal move: '+c.err);
       else {
         const g=allGroups().find(x=>x.id===a.gid);
         delete a._conflict; delete a._res;
-        if(g && (a.t===undefined || a.t==='core') && a.k!=='p'){
+        if(g && (a.t===undefined || a.t==='core') && a.k!=='p' && isSafeId(a.id)){
           const cf = (S.activeGids.includes(g.id)
             ? findCoreConflictRaw(g.side, c.keys, c.moves, a.id, {excludeIds})
             : findCoreConflictRaw(g.side, c.keys, c.moves, a.id, {sameGidOnly:g.id, excludeIds}))
@@ -726,20 +772,24 @@ function validateAIPatch(raw){
         }
       }
     }
-    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${a.t}" (use core, extra, trap, alt)`);
+    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${String(a.t)}" (use core, extra, trap, alt)`);
   });
   update.forEach((u,idx)=>{
     if(!u || typeof u !== 'object' || Array.isArray(u)){ errs.push(`Update #${idx+1}: invalid entry`); return; }
-    if(!u.id || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${u.id}"`);
+    if(hasUnsafeKeyDeep(u)){ errs.push(`Update #${idx+1}: unsafe key (__proto__/constructor/prototype)`); return; }
+    if(!isSafeId(u.id) || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${String(u.id)}"`);
     else {
-      if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${u.k}" (use "", "g", or "p")`);
-      if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${u.t}" (use core, extra, trap, alt)`);
+      if(u.n!==undefined && (typeof u.n!=='string' || !u.n.trim())) errs.push(`Update #${idx+1}: invalid name (n) (must be a non-empty string)`);
+      if(u.m!==undefined && (typeof u.m!=='string' || !u.m.trim())) errs.push(`Update #${idx+1}: invalid moves (m) (must be a non-empty string)`);
+      if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${String(u.k)}" (use "", "g", or "p")`);
+      if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${String(u.t)}" (use core, extra, trap, alt)`);
+      checkPlanObj(u.p, `Update #${idx+1}`);
       const entry = byId.get(u.id);
       const merged = {...entry.l, ...u};
       delete u._conflict; delete u._res;
-      if(u.m || u.t){
+      if((u.m || u.t || u.k !== undefined) && typeof merged.m === 'string' && merged.m.trim()){
         const c=compile(merged);
-        if(c.err){ if(u.m) errs.push('Illegal move: '+c.err); }
+        if(c.err){ if(typeof u.m==='string' && u.m.trim()) errs.push('Illegal move: '+c.err); }
         else {
           const effT = merged.t || (merged.k==='p'?'trap':'core');
           if(effT==='core' && merged.k!=='p'){
@@ -811,7 +861,7 @@ function findAuditEntries(groups){
       if(endSide !== liveG.side){
         items.push({ gid:liveG.id, group:liveG.name, line:l, ply:c.moves.length, text:`[${liveG.name}] "${l.n}" ends on opponent's move (${c.moves.length} plies)` });
       }
-      if(tierOf(l) !== 'core' || l.k) return;
+      if(tierOf(l) !== 'core' || l.k === 'p') return;
       for(let ply=0; ply<c.moves.length; ply++){
         const turn = (ply % 2 === 0) ? 'w' : 'b';
         if(turn !== liveG.side) continue;
@@ -819,7 +869,7 @@ function findAuditEntries(groups){
         const mvKey = c.moves[ply].from + '-' + c.moves[ply].to + (c.moves[ply].promo || '');
         if(seenPos.has(key)){
           const prev = seenPos.get(key);
-          if(prev.mvKey !== mvKey && !l.k && !prev.k){
+          if(prev.mvKey !== mvKey && l.k !== 'p' && prev.k !== 'p'){
             items.push({ gid:liveG.id, group:liveG.name, line:l, ply:ply, text:`[${liveG.name}] Self-branch at move ${Math.floor(ply/2)+1}${ply%2===0?'.':'...'}: "${prev.n}" plays ${prev.san} vs "${l.n}" plays ${c.sans[ply]}` });
           }
         } else {
@@ -980,25 +1030,50 @@ function parsePgnTs(headers){
 }
 
 function extractPgnGameId(headers, sans){
-  const site = (headers.Site || '').trim();
-  const li = site.match(/lichess\.org\/([A-Za-z0-9_-]+)/i);
-  if(li && li[1]) return li[1];
-  const gid = (headers.GameId || '').trim();
+  const hObj = (headers && typeof headers === 'object') ? headers : {};
+  const site = (hObj.Site || '').trim();
+  const liHostRe = /^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?(?:\/|$)/i;
+  const reserved = new Set([
+    'study','game','export','training','analysis','broadcast','tournament','swiss',
+    'practice','embed','paste','coach','forum','players','tv','editor','puzzles',
+    'inbox','team','blog','streamer','video','login','signup','account','api',
+    'learn','coordinate','storm','streak','racer','simul','variant','features',
+    'faq','contact','about','terms','privacy','source','donate','patron','lag',
+    'mobile','verify','reset','password','user','mod','report','appeal','opening',
+    'openings','timeline','insights','community','lobby','seek',
+    'settings','register','messages','security','calendar','accounts','coaching',
+    'rankings','download','articles','trophies','activity','overview','feedback',
+    'contacts','coverage','donation','tourneys','champion','bookmark','follower',
+    'notebook','lectures','computer','notification','championship','competitions'
+  ]);
+  if(liHostRe.test(site)){
+    const liStudy = site.match(/^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?\/study\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/i);
+    if(liStudy && liStudy[1] && liStudy[2]){
+      const sId = liStudy[1], cId = liStudy[2];
+      if(sId.includes('_') || cId.includes('_')) return 'study:' + encodeURIComponent(sId) + '/' + encodeURIComponent(cId);
+      return 'study_' + sId + '_' + cId;
+    }
+    const liExport = site.match(/^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?\/game\/export\/([A-Za-z0-9]{8}|[A-Za-z0-9]{12})(?:[/?#]|$)/i);
+    if(liExport && liExport[1] && !reserved.has(liExport[1].toLowerCase())) return liExport[1];
+    const liRoot = site.match(/^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?\/([A-Za-z0-9]{8}|[A-Za-z0-9]{12})(?:\/(?:white|black))?(?:[?#]|\/?$)/i);
+    if(liRoot && liRoot[1] && !reserved.has(liRoot[1].toLowerCase())) return liRoot[1];
+  }
+  const gid = (hObj.GameId || '').trim();
   if(gid && gid !== '?') return gid;
-  const urlStr = /^https?:\/\/[^/]+\/.+/.test(site) ? site : (headers.Link || '').trim();
-  if(/^https?:\/\/[^/]+\/.+/.test(urlStr)){
+  const urlStr = /^https?:\/\/[^/]+\/.+/.test(site) ? site : (hObj.Link || '').trim();
+  if(/^https?:\/\/[^/]+\/.+/.test(urlStr) && !liHostRe.test(urlStr)){
     const cleaned = urlStr.replace(/[?#].*$/, '').replace(/\/+$/, '');
     const seg = cleaned.split('/').pop();
-    if(seg && seg.length >= 4) return seg;
+    if(seg && seg.length >= 4 && !reserved.has(seg.toLowerCase())) return seg;
   }
   const basis = [
-    headers.UTCDate || headers.Date || '',
-    headers.UTCTime || '',
-    headers.White || '',
-    headers.Black || '',
-    headers.Result || '',
-    headers.TimeControl || '',
-    (sans || []).slice(0, 10).join(' ')
+    hObj.UTCDate || hObj.Date || '',
+    hObj.UTCTime || '',
+    hObj.White || '',
+    hObj.Black || '',
+    hObj.Result || '',
+    hObj.TimeControl || '',
+    (sans || []).join(' ')
   ].join('|');
   let h = 0x811c9dc5;
   for(let i = 0; i < basis.length; i++){
@@ -1185,6 +1260,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
     strugglingHorizons: [],
     hesitations: new Map(),
     blindSpots: new Map(),
+    nonCoreHits: new Map(),
     lapsePks: new Set(),
     hesPks: new Set(),
     hubGapPks: new Map(),
@@ -1282,7 +1358,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
             gid: bestBs.gid,
             name: groupNameById.get(bestBs.gid) || bestBs.line.group || bestBs.gid,
             side,
-            reason: bestBs.isInactive ? 'inactive' : 'alt',
+            reason: bestBs.isInactive ? 'inactive' : tierOf(bestBs.line),
             count: 0, scored: 0, scoreN: 0, maxDepth: 0,
             sampleLine: bestBs.line,
             samplePrefix: sans.slice(0, bestBs.allDev)
@@ -1295,6 +1371,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
           bs.maxDepth = bestBs.allDev;
           bs.sampleLine = bestBs.line;
           bs.samplePrefix = sans.slice(0, bestBs.allDev);
+          bs.reason = bestBs.isInactive ? 'inactive' : tierOf(bestBs.line);
         }
         if(bestBs.isInactive) bs.reason = 'inactive';
         continue;
@@ -1482,6 +1559,68 @@ function analyzeGames(rawOrGames, user, filterOpt){
       continue;
     }
 
+    // Uncapped dev >= 4: record opponent sidelines already covered by non-Core lines without polluting gaps/hubGapPks
+    if(dev >= 4 && ALL_POS_INDEX && ALL_POS_INDEX[side]){
+      const ncArr = ALL_POS_INDEX[side].get(hubPk);
+      if(ncArr){
+        const devMv = moves[dev];
+        const devPromo = devMv.promo || '';
+        const ncEnt = ncArr.find(e => e.move.from === devMv.from && e.move.to === devMv.to && (e.move.promo || '') === devPromo);
+        if(ncEnt){
+          const ncCands = ncEnt.lines.filter(x => x && x.l && tierOf(x.l) !== 'off' && (!isActiveLine(x.l) || tierOf(x.l) !== 'core'));
+          if(ncCands.length){
+            const ncRank = l => {
+              const inact = !isActiveLine(l);
+              const t = tierOf(l);
+              if(!inact && (t === 'extra' || t === 'alt')) return 4;
+              if(inact && t === 'core') return 3;
+              if(inact) return 2;
+              if(!inact && t === 'trap') return 1;
+              return 0;
+            };
+            let bestNc = null;
+            for(let ci = 0; ci < ncCands.length; ci++){
+              const cand = ncCands[ci].l;
+              const rk = ncRank(cand);
+              if(!bestNc || rk > bestNc.rk){
+                bestNc = { line: cand, rk, isInactive: !isActiveLine(cand) };
+              }
+            }
+            if(bestNc && bestNc.rk > 0){
+              const ncGid = bestNc.line.gid || gid;
+              const ncReason = bestNc.isInactive ? 'inactive' : tierOf(bestNc.line);
+              let nc = res.nonCoreHits.get(gapKey);
+              if(!nc){
+                nc = {
+                  gapKey, hubPk, gid: ncGid,
+                  name: groupNameById.get(ncGid) || bestNc.line.group || ncGid,
+                  side, reason: ncReason, san: sans[dev],
+                  count: 0, scored: 0, scoreN: 0, maxDepth: 0,
+                  sampleLine: bestNc.line,
+                  samplePrefix: sans.slice(0, gapPly)
+                };
+                res.nonCoreHits.set(gapKey, nc);
+              }
+              nc.count++;
+              if(score !== null){ nc.scored += score; nc.scoreN++; }
+              const prevMaxDepth = nc.maxDepth;
+              const prevRk = ncRank(nc.sampleLine);
+              if(gapPly > nc.maxDepth) nc.maxDepth = gapPly;
+              if(bestNc.rk > prevRk || (bestNc.rk === prevRk && gapPly > prevMaxDepth)){
+                nc.sampleLine = bestNc.line;
+                nc.samplePrefix = sans.slice(0, gapPly);
+                nc.reason = ncReason;
+                nc.gid = ncGid;
+                nc.name = groupNameById.get(ncGid) || bestNc.line.group || ncGid;
+                nc.san = sans[dev];
+              }
+              continue;
+            }
+          }
+        }
+      }
+    }
+
     let gp = res.gaps.get(gapKey);
     if(!gp){
       gp = {
@@ -1645,7 +1784,7 @@ function saveNewLine(gid, sans, name, note){
 const REP_UI = { open:false, expanded:new Set(), qByGid:{}, isNewProfile:false };
 function groupMode(g){
   if(!S.activeGids.includes(g.id)) return 'off';
-  const sound = (g.ok || []).filter(l => !l.k);
+  const sound = (g.ok || []).filter(l => l.k !== 'p');
   if(!sound.length) return 'core';
   const coreCnt = sound.filter(l => tierOf(l)==='core').length;
   return coreCnt > 0 ? 'core' : 'side';
@@ -1814,7 +1953,7 @@ function renderRepCustomizer(){
         if(act==='reset') delete PROFILE_TIERS[l.id];
         else if(act==='extra'){ if(l.k!=='p') PROFILE_TIERS[l.id] = 'extra'; }
         else if(act==='core'){
-          if(!l.k){
+          if(l.k!=='p'){
             const prevT = PROFILE_TIERS[l.id];
             delete PROFILE_TIERS[l.id];
             let cf = findCoreConflictRaw(l.side, l.keys, l.moves, l.id, isActiveLine(l) ? undefined : {sameGidOnly: l.gid});

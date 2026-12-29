@@ -231,6 +231,7 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
   max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;
   padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.5);
 }
+#profileModal .modal-card{max-height:86vh;max-height:86dvh;overflow-y:auto}
 .modal-hd{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:15px;margin-bottom:10px;color:var(--acc)}
 .modal-list{margin:0;padding-left:18px;font-size:13px;line-height:1.55;color:var(--ink)}
 .modal-list li{margin-bottom:6px}
@@ -466,7 +467,8 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 #startHintBar.spot{background:rgba(227,168,87,.12);border-color:rgba(227,168,87,.45);color:var(--acc)}
 #startHintBar button{background:#202733;color:var(--ink);border:1px solid #3d5270;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;flex:none}
 #startHintBar .sh-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mv-note{background:rgba(227,168,87,.09);border-left:3px solid var(--acc);border-radius:6px;padding:5px 9px;margin:0 0 6px;font-size:12.5px;color:var(--ink)}
+.mv-note{background:rgba(227,168,87,.09);border-left:3px solid var(--acc);border-radius:6px;padding:5px 9px;margin:0 0 6px;font-size:12.5px;color:var(--ink);overflow-wrap:anywhere}
+.mv-tac{margin-top:3px;color:var(--acc);font-size:12px;overflow-wrap:anywhere}
 #sbDiff{flex:0 0 auto;width:auto;background:#202733;color:#8ec5ff;border:1px solid #3d5270;border-radius:6px;padding:4px 6px;font-size:11.5px}
 .pillTog.spot-on{background:rgba(227,168,87,.22);color:var(--acc);border-color:var(--acc);font-weight:700}
 

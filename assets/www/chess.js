@@ -1,6 +1,7 @@
 // ======================= CHESS CORE, COMPILER, AUDITOR & PGN =======================
 const FILES='abcdefgh';
 const GLYPH={K:'♚\uFE0E',Q:'♛\uFE0E',R:'♜\uFE0E',B:'♝\uFE0E',N:'♞\uFE0E',P:'♟\uFE0E'};
+const OVERLAY_RE=/^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
 const sqi=n=>(n.charCodeAt(1)-49)*8+(n.charCodeAt(0)-97);
 const sqNameOf=i=>FILES[i&7]+((i>>3)+1);
 const isW=p=>!!p&&p===p.toUpperCase();
@@ -156,11 +157,18 @@ function parseSAN(pos,san){
 }
 
 function hasLegalEnPassant(pos){
+  if(!pos||!pos.b) return false;
   const ep=pos.ep;
-  if(ep==null||ep<0||ep>63) return false;
+  if(ep==null||!Number.isInteger(ep)||ep<0||ep>63) return false;
+  if(pos.b[ep]!==null) return false;
+  const w=pos.turn==='w';
+  if((ep>>3)!==(w?5:2)) return false;
+  const rowStep=w?-8:8;
+  const enemyPawn=w?'p':'P';
+  if(pos.b[ep+rowStep]!==enemyPawn) return false;
+  if(pos.b[ep-rowStep]!==null) return false;
   const epFile=ep&7;
-  const wantPawn=pos.turn==='w'?'P':'p';
-  const rowStep=pos.turn==='w'?-8:8;
+  const wantPawn=w?'P':'p';
   const leftSq=epFile>0?ep+rowStep-1:-1;
   const rightSq=epFile<7?ep+rowStep+1:-1;
   if(leftSq>=0&&pos.b[leftSq]===wantPawn&&legal(pos,{from:leftSq,to:ep})) return true;
@@ -241,14 +249,19 @@ function auditGroupLines(gid, side, lines){
     if(c.err) return;
     const endSide = (c.moves.length%2===1)?'w':'b';
     if(endSide!==side) warnings.push(`⚠️ [${gid}] "${l.n}" ends on opponent's move (${c.moves.length} plies).`);
-    if(l.p && Array.isArray(l.p.a)){
-      l.p.a.forEach(tok=>{
-        if(!/^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/.test(tok)){
-          warnings.push(`⚠️ [${gid}] "${l.n}" has invalid arrow token "${tok}" (use g:a1-a2, b:a1-a2, r:a1-a2, or r:d5).`);
-        }
-      });
+    if(l.p && l.p.a !== undefined){
+      if(!Array.isArray(l.p.a)){
+        warnings.push(`⚠️ [${gid}] "${l.n}" has non-array p.a overlays (expected array of overlay strings).`);
+      } else {
+        l.p.a.forEach(tok=>{
+          if(typeof tok !== 'string' || !OVERLAY_RE.test(tok)){
+            warnings.push(`⚠️ [${gid}] "${l.n}" has invalid arrow token "${tok}" (use g:a1-a2, b:a1-a2, r:a1-a2, or r:d5).`);
+          }
+        });
+      }
     }
-    const isCore = (!l.t || l.t==='core') && !l.k;
+    const effT = (typeof tierOf === 'function') ? tierOf(l) : (l.t || (l.k==='p' ? 'trap' : 'core'));
+    const isCore = effT==='core' && l.k!=='p';
     if(!isCore) return;
     for(let ply=0;ply<c.moves.length;ply++){
       const turn=(ply%2===0)?'w':'b';
@@ -298,39 +311,59 @@ function parseLichessAnnotations(comment){
 // "2. 1. e4 c6 …" / "4. [Variant …]" (numbered list prefixes) with no headers between games.
 const PGN_HDR_RE=/^\s*(?:\d+\.\s*)?\[([A-Za-z0-9_]+)\s+"((?:\\.|[^"\\])*)"\]\s*$/;
 function splitPgnGames(raw){
-  const lines=raw.replace(/\r\n/g,'\n').split('\n');
-  const games=[]; let cur=[], inMoves=false, seenHdr=false, sawBlankAfterHdr=false, inComment=false;
-  for(const ln of lines){
-    if(!inComment){
-      const hdrM=ln.match(PGN_HDR_RE);
-      if(hdrM){
-        if(inMoves || (seenHdr && (sawBlankAfterHdr || /^Event$/i.test(hdrM[1])))){
-          if(cur.join('\n').trim()) games.push(cur.join('\n'));
-          cur=[ln]; inMoves=false; seenHdr=true; sawBlankAfterHdr=false;
-        } else {
-          cur.push(ln); seenHdr=true; sawBlankAfterHdr=false;
-        }
-        continue;
-      }
-      if(!ln.trim()){
-        cur.push(ln);
-        if(seenHdr && !inMoves) sawBlankAfterHdr=true;
-        continue;
+  const lines=String(raw||'').replace(/\r\n?/g,'\n').split('\n');
+  const games=[]; let cur=[], inMoves=false, seenHdr=false, sawBlankAfterHdr=false, inComment=false, parenDepth=0, comClosesCache=null;
+  const commentClosesBeforeReopen = startIdx => {
+    for(let j=startIdx;j<lines.length;j++){
+      const s=lines[j];
+      for(let ci=0;ci<s.length;ci++){
+        const ch=s[ci];
+        if(ch==='}') return true;
+        if(ch==='{') return false;
       }
     }
+    return false;
+  };
+  for(let li=0;li<lines.length;li++){
+    const ln=lines[li];
+    const hdrM=ln.match(PGN_HDR_RE);
+    let canSplitInCom=false;
+    if(hdrM && inComment && /^Event$/i.test(hdrM[1])){
+      if(comClosesCache===null) comClosesCache=commentClosesBeforeReopen(li+1);
+      canSplitInCom=!comClosesCache;
+    }
+    if(hdrM && (!inComment || canSplitInCom)){
+      if(inMoves || inComment || (seenHdr && (sawBlankAfterHdr || /^Event$/i.test(hdrM[1])))){
+        if(cur.join('\n').trim()) games.push(cur.join('\n'));
+        cur=[ln]; inMoves=false; seenHdr=true; sawBlankAfterHdr=false; inComment=false; parenDepth=0; comClosesCache=null;
+      } else {
+        cur.push(ln); seenHdr=true; sawBlankAfterHdr=false;
+      }
+      continue;
+    }
+    if(!inComment && !ln.trim()){
+      cur.push(ln);
+      if(seenHdr && !inMoves) sawBlankAfterHdr=true;
+      continue;
+    }
     const wasInComment=inComment;
+    const wasInVariation=parenDepth>0;
     let nonCom='';
     for(let i=0;i<ln.length;i++){
       const ch=ln[i];
-      if(inComment){ if(ch==='}') inComment=false; }
+      if(inComment){ if(ch==='}'){ inComment=false; comClosesCache=null; } }
       else {
-        if(ch==='{') inComment=true;
+        if(ch==='{'){ inComment=true; comClosesCache=null; }
         else if(ch===';') break;
-        else nonCom+=ch;
+        else {
+          if(ch==='(') parenDepth++;
+          else if(ch===')' && parenDepth>0) parenDepth--;
+          nonCom+=ch;
+        }
       }
     }
     const nonComTrimmed=nonCom.trim();
-    const isNewGame=!wasInComment && inMoves && /^\s*(?:\d+\.\s+)?1\.\s*[a-hNBRQKO]/.test(nonComTrimmed);
+    const isNewGame=!wasInComment && !wasInVariation && inMoves && /^\s*(?:\d+\.\s+)?1\.\s*[a-hNBRQKO]/.test(nonComTrimmed);
     if(isNewGame){
       if(cur.join('\n').trim()) games.push(cur.join('\n'));
       cur=[ln]; inMoves=true; seenHdr=false; sawBlankAfterHdr=false;
@@ -344,29 +377,62 @@ function splitPgnGames(raw){
 }
 function pgnHeaders(gm){
   const headers={};
-  const body=gm.split('\n').filter(ln=>{
-    const m=ln.match(PGN_HDR_RE);
-    if(m){ headers[m[1]]=m[2].replace(/\\"/g,'"').replace(/\\\\/g,'\\'); return false; }
+  let inComment=false;
+  const body=String(gm||'').replace(/\r\n?/g,'\n').split('\n').filter(ln=>{
+    if(!inComment){
+      const m=ln.match(PGN_HDR_RE);
+      if(m){ headers[m[1]]=m[2].replace(/\\"/g,'"').replace(/\\\\/g,'\\'); return false; }
+    }
+    for(let i=0;i<ln.length;i++){
+      const ch=ln[i];
+      if(inComment){ if(ch==='}') inComment=false; }
+      else if(ch==='{') inComment=true;
+      else if(ch===';') break;
+    }
     return true;
   }).join('\n');
   return {headers, body};
 }
 function parseFEN(fen){
-  const parts=(fen||'').trim().split(/\s+/);
+  if(typeof fen!=='string') return null;
+  const trimmed=fen.trim();
+  if(!trimmed) return null;
+  const parts=trimmed.split(/\s+/);
+  if(parts.length<2 || parts.length>6) return null;
   const rows=(parts[0]||'').split('/'); if(rows.length!==8) return null;
   const b=new Array(64).fill(null);
+  let wK=0, bK=0;
   for(let i=0;i<8;i++){
     let f=0; const r=7-i;
     for(const ch of rows[i]){
       if(/[1-8]/.test(ch)) f+=+ch;
-      else if(/^[pnbrqkPNBRQK]$/.test(ch)){ if(f>7) return null; b[r*8+f]=ch; f++; }
-      else return null;
+      else if(/^[pnbrqkPNBRQK]$/.test(ch)){
+        if(f>7) return null;
+        if((ch==='P'||ch==='p') && (r===0||r===7)) return null;
+        if(ch==='K') wK++;
+        else if(ch==='k') bK++;
+        b[r*8+f]=ch; f++;
+      } else return null;
     }
     if(f!==8) return null;
   }
-  const cs=parts[2]||'-';
-  const epStr=(parts[3]&&/^[a-h][36]$/.test(parts[3]))?parts[3]:'';
-  return {b, turn:parts[1]==='b'?'b':'w', cr:{K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0}, ep:epStr?sqi(epStr):-1};
+  if(wK!==1 || bK!==1) return null;
+  const turn=parts[1];
+  if(turn!=='w' && turn!=='b') return null;
+  const cs=parts.length>=3 ? parts[2] : '-';
+  if(!/^(?:-|[KQkq]{1,4})$/.test(cs)) return null;
+  if(cs!=='-' && new Set(cs).size!==cs.length) return null;
+  const epRaw=parts.length>=4 ? parts[3] : '-';
+  let ep=-1;
+  if(epRaw!=='-'){
+    if(!/^[a-h][36]$/.test(epRaw)) return null;
+    ep=sqi(epRaw);
+    if((ep>>3)!==(turn==='w'?5:2)) return null;
+    if(b[ep]!==null) return null;
+  }
+  if(parts.length>=5 && !/^\d+$/.test(parts[4])) return null;
+  if(parts.length>=6 && !/^[1-9]\d*$/.test(parts[5])) return null;
+  return {b, turn, cr:{K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0}, ep};
 }
 
 function tokenizePgnBody(body){
@@ -389,9 +455,9 @@ function tokenizePgnBody(body){
     const tok=body.slice(i,j);
     i=j;
     if(/^(1-0|0-1|1\/2-1\/2|\*)$/.test(tok)) continue;
-    if(/^(\d+\.+|\.{2,3})$/.test(tok)) continue;
+    if(/^(\d+(?:\.+|\u2026+)+|\.{2,3}|\u2026+)$/.test(tok)) continue;
     if(/^\$\d+$/.test(tok)){ out.push({t:'nag', v:tok}); continue; }
-    const clean=tok.replace(/^(\d+\.+|\.{2,3})/,'');
+    const clean=tok.replace(/^(\d+(?:\.+|\u2026+)|\.{2,3}|\u2026+)+/,'').replace(/\u2026/g,'');
     if(clean) out.push({t:'san', v:clean});
   }
   return out;
@@ -399,44 +465,48 @@ function tokenizePgnBody(body){
 
 function parsePgnTree(tokensArr){
   const root={san:null, children:[], comment:'', bad:false};
-  let idx=0;
-  function parseSeq(parent, depth){
-    let cur=parent, prevParent=parent, pendingCom='';
-    while(idx<tokensArr.length){
-      const tk=tokensArr[idx];
-      if(tk.t===')'){ idx++; if(depth===0) continue; return; }
-      if(tk.t==='('){
-        idx++;
-        parseSeq(prevParent, depth+1);
-        continue;
-      }
-      if(tk.t==='com'){
-        if(cur===parent && parent!==root) pendingCom=(pendingCom?(pendingCom+' '):'')+tk.v;
-        else cur.comment=(cur.comment?(cur.comment+' '):'')+tk.v;
-        idx++; continue;
-      }
-      if(tk.t==='nag'){
-        if(tk.v==='$2'||tk.v==='$4') cur.bad=true;
-        idx++; continue;
-      }
-      if(tk.t==='san'){
-        const hasBad=/(?:\?\?|(?:^|[^!])\?(?!\!))/.test(tk.v);
-        const node={san:tk.v.replace(/[!?]+$/,''), raw:tk.v, children:[], comment:pendingCom, bad:hasBad};
-        pendingCom='';
-        cur.children.push(node);
-        prevParent=cur;
-        cur=node;
-        idx++;
-      }
+  const stack=[{parent:root, cur:root, prevParent:root, pendingCom:''}];
+  const list=Array.isArray(tokensArr)?tokensArr:[];
+  for(let idx=0; idx<list.length; idx++){
+    const tk=list[idx];
+    if(!tk) continue;
+    const fr=stack[stack.length-1];
+    if(tk.t===')'){
+      if(stack.length>1) stack.pop();
+      continue;
+    }
+    if(tk.t==='('){
+      const p=fr.prevParent;
+      stack.push({parent:p, cur:p, prevParent:p, pendingCom:''});
+      continue;
+    }
+    if(tk.t==='com'){
+      if(fr.cur===fr.parent && fr.parent!==root) fr.pendingCom=(fr.pendingCom?(fr.pendingCom+' '):'')+tk.v;
+      else fr.cur.comment=(fr.cur.comment?(fr.cur.comment+' '):'')+tk.v;
+      continue;
+    }
+    if(tk.t==='nag'){
+      if(tk.v==='$2'||tk.v==='$4') fr.cur.bad=true;
+      continue;
+    }
+    if(tk.t==='san'){
+      const hasBad=/(?:\?\?|(?:^|[^!])\?(?!\!))/.test(tk.v);
+      const node={san:tk.v.replace(/[!?]+$/,''), raw:tk.v, children:[], comment:fr.pendingCom, bad:hasBad};
+      fr.pendingCom='';
+      fr.cur.children.push(node);
+      fr.prevParent=fr.cur;
+      fr.cur=node;
     }
   }
-  parseSeq(root, 0);
   return root;
 }
 
 function parsePgnStudy(raw, gid, opts){
-  const grpList=(typeof allGroups==='function')?allGroups():DATA;
-  const g=grpList.find(x=>x.id===gid);
+  const o=(opts&&typeof opts==='object')?opts:{};
+  const grpList=(typeof allGroups==='function')?allGroups():(typeof DATA!=='undefined'&&Array.isArray(DATA)?DATA:[]);
+  const g=grpList.find(x=>x&&x.id===gid);
+  if(!g) return {results:[], warns:[`Unknown opening group "${gid}".`]};
+  if(typeof raw!=='string' || !raw.trim()) return {results:[], warns:[]};
   const side=g.side;
   const games=splitPgnGames(raw);
   const results=[], warns=[];
@@ -449,11 +519,16 @@ function parsePgnStudy(raw, gid, opts){
   games.forEach((gm, gIdx)=>{
     const {headers, body}=pgnHeaders(gm);
     const chapName = headers.ChapterName || headers.Event || ('Chapter '+(gIdx+1));
+    if(headers.Variant && !/^standard$/i.test(headers.Variant.trim())){
+      warns.push(`Skipped "${chapName}" - unsupported variant (${headers.Variant.trim()}).`);
+      return;
+    }
     let prefix=[], lineGid=gid, lineSide=side;
-    if(headers.FEN && !headers.FEN.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')){
+    const fenStr=(headers.FEN||'').trim();
+    if(fenStr && !fenStr.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR')){
       // v13: "From Position" chapters — find a repertoire line that reaches this position and use its moves as the prefix
-      const res = opts.resolveFen ? opts.resolveFen(headers.FEN, gid) : null;
-      if(!res){ warns.push(`Skipped "${chapName}" — starts from a position that isn't in your repertoire yet (FEN ${headers.FEN.split(' ').slice(0,2).join(' ')}).`); return; }
+      const res = o.resolveFen ? o.resolveFen(fenStr, gid) : null;
+      if(!res){ warns.push(`Skipped "${chapName}" — starts from a position that isn't in your repertoire yet (FEN ${fenStr.split(/\s+/).slice(0,2).join(' ')}).`); return; }
       prefix=res.sans; lineGid=res.gid; lineSide=res.side;
       if(lineGid!==gid) warns.push(`"${chapName}" starts from a ${res.groupName} position — its lines go to ${res.groupName}.`);
     }
@@ -468,13 +543,13 @@ function parsePgnStudy(raw, gid, opts){
       const kids=node.children;
       const ply=path.length;
       const turn=(ply%2===0)?'w':'b';
-      const capped = opts.maxPlies>0 && ply>=opts.maxPlies+prefix.length;
-      const avail = (opts.skipBad && turn===lineSide) ? kids.filter(ch=>!ch.bad) : kids;
+      const capped = o.maxPlies>0 && ply>=o.maxPlies+prefix.length;
+      const avail = (o.skipBad && turn===lineSide) ? kids.filter(ch=>!ch.bad) : kids;
       if(!avail.length || capped){
         if(path.length>prefix.length) leaves.push({path, comment:lastComment, arrows, plyComments});
         return;
       }
-      const nextKids = (opts.oppOnly && turn===lineSide) ? [avail[0]] : avail;
+      const nextKids = (o.oppOnly && turn===lineSide) ? [avail[0]] : avail;
       nextKids.forEach(ch=>{
         const ann=parseLichessAnnotations(ch.comment);
         const nextCom=ann.cleanText || lastComment;
@@ -488,7 +563,7 @@ function parsePgnStudy(raw, gid, opts){
 
     leaves.forEach((lf, lIdx)=>{
       let sans=lf.path.slice();
-      if(opts.trimOpp && sans.length>1){
+      if(o.trimOpp && sans.length>1){
         const endSide=(sans.length%2===1)?'w':'b';
         if(endSide!==lineSide) sans.pop();
       }
@@ -531,11 +606,15 @@ function exportToPGN(groups, mode, opts){
     return t === 'core' && l.k !== 'p';
   };
   const blocks=[];
-  const esc=s=>String(s||'').replace(/"/g,"'").replace(/[{}]/g,'').replace(/\s+/g,' ').trim();
+  const escHdr=s=>String(s||'').replace(/\\/g,'\\\\').replace(/"/g,"'").replace(/[{}]/g,'').replace(/\s+/g,' ').trim();
+  const escCom=s=>String(s||'').replace(/[{}]/g,'').replace(/\s+/g,' ').trim();
   const pushUniq=(arr, txt)=>{ if(txt && !arr.includes(txt)) arr.push(txt); };
+  const canonSansOf=mvs=>{ let p=startPos(); return mvs.map(mv=>{ const s=moveToSAN(p,mv); p=makeMove(p,mv); return s; }); };
   const formatOverlayTags=l=>{
     const cal=[], csl=[];
-    (l.p && l.p.a || []).forEach(tok=>{
+    const arr=(l && l.p && Array.isArray(l.p.a)) ? l.p.a : [];
+    arr.forEach(tok=>{
+      if(typeof tok !== 'string' || !OVERLAY_RE.test(tok)) return;
       const [kind, spec]=tok.split(':');
       if(!spec) return;
       if(kind==='r' && !spec.includes('-')) csl.push('R'+spec);
@@ -551,10 +630,10 @@ function exportToPGN(groups, mode, opts){
   };
   const formatLeafComment=(l, includeName)=>{
     const parts=[];
-    if(includeName && l.n) parts.push(esc(l.n));
-    const intro=esc(l.i||'');
+    if(includeName && l.n) parts.push(escCom(l.n));
+    const intro=escCom(l.i||'');
     if(intro) parts.push(intro);
-    if(l.p && l.p.g) parts.push('Goal: '+esc(l.p.g));
+    if(l.p && l.p.g) parts.push('Goal: '+escCom(l.p.g));
     let com=parts.join(' | ');
     const ov=formatOverlayTags(l);
     if(ov) com += (com?' ':'') + ov;
@@ -563,16 +642,19 @@ function exportToPGN(groups, mode, opts){
   if(fmt === 'flat'){
     groups.forEach(g=>{
       (g.lines||[]).filter(keepLine).forEach(l=>{
+        const c=compile({...l, side:g.side});
+        if(c.err) return;
+        const canonSans=canonSansOf(c.moves);
         const com=formatLeafComment(l, false);
         const hdr=[
-          `[Event "${esc(g.name)} — ${esc(l.n)}"]`,
-          `[ChapterName "${esc(l.n)}"]`,
+          `[Event "${escHdr(g.name)} — ${escHdr(l.n)}"]`,
+          `[ChapterName "${escHdr(l.n)}"]`,
           `[White "${g.side==='w'?'Repertoire':'Opponent'}"]`,
           `[Black "${g.side==='b'?'Repertoire':'Opponent'}"]`,
           `[Orientation "${g.side==='w'?'white':'black'}"]`,
           `[Result "*"]`
         ].join('\n');
-        blocks.push(hdr + '\n\n' + l.m + (com ? ` { ${com} }` : '') + ' *');
+        blocks.push(hdr + '\n\n' + formatMovesStr(canonSans) + (com ? ` { ${com} }` : '') + ' *');
       });
     });
     return blocks.join('\n\n\n');
@@ -611,30 +693,34 @@ function exportToPGN(groups, mode, opts){
     rawLines.forEach(l=>{
       const c=compile({...l, side:g.side});
       if(c.err) return;
-      const isCore=(!l.t || l.t==='core') && !l.k;
-      const isTrap=(l.k==='p' || l.t==='trap');
-      compiled.push({l, c, isCore, isTrap});
+      const effT=(typeof tierOf==='function')?tierOf(l):(l.t||(l.k==='p'?'trap':'core'));
+      const isCore=effT==='core' && l.k!=='p';
+      const isTrap=(l.k==='p' || effT==='trap');
+      const canonSans=canonSansOf(c.moves);
+      compiled.push({l, c, canonSans, isCore, isTrap});
     });
     if(!compiled.length) return;
     compiled.sort((a,b)=>
       ((b.isCore?1:0)-(a.isCore?1:0)) ||
       ((a.isTrap?1:0)-(b.isTrap?1:0)) ||
-      (b.c.sans.length-a.c.sans.length)
+      (b.c.moves.length-a.c.moves.length)
     );
     const root={ply:0, san:'', children:new Map(), comments:[], isCore:false, count:0};
-    compiled.forEach(({l, c, isCore})=>{
+    compiled.forEach(({l, c, canonSans, isCore})=>{
       let cur=root;
-      for(let k=0;k<c.sans.length;k++){
-        const san=c.sans[k];
-        let ch=cur.children.get(san);
+      for(let k=0;k<c.moves.length;k++){
+        const mv=c.moves[k];
+        const mk=mv.from+'-'+mv.to+(mv.promo||'');
+        const san=canonSans[k];
+        let ch=cur.children.get(mk);
         if(!ch){
           ch={ply:k+1, san, children:new Map(), comments:[], isCore:false, count:0};
-          cur.children.set(san, ch);
+          cur.children.set(mk, ch);
         }
         ch.count++;
         if(isCore) ch.isCore=true;
         if(l.c && Object.prototype.hasOwnProperty.call(l.c, k)){
-          pushUniq(ch.comments, esc(l.c[k]));
+          pushUniq(ch.comments, escCom(l.c[k]));
         }
         cur=ch;
       }
@@ -643,8 +729,8 @@ function exportToPGN(groups, mode, opts){
     const body=emitNode(root, true);
     if(!body) return;
     const hdr=[
-      `[Event "${esc(g.name)}"]`,
-      `[ChapterName "${esc(g.name)}"]`,
+      `[Event "${escHdr(g.name)}"]`,
+      `[ChapterName "${escHdr(g.name)}"]`,
       `[White "${g.side==='w'?'Repertoire':'Opponent'}"]`,
       `[Black "${g.side==='b'?'Repertoire':'Opponent'}"]`,
       `[Orientation "${g.side==='w'?'white':'black'}"]`,
@@ -653,4 +739,191 @@ function exportToPGN(groups, mode, opts){
     blocks.push(hdr + '\n\n' + body + ' *');
   });
   return blocks.join('\n\n\n');
+}
+
+// Pure, non-spoiling tactical feedback for a wrong drill move (<=60 chars or '').
+// Never emits expMove SAN, moving piece name, or destination square name.
+function diagnoseTacticalSlip(pos, badMove, expMove){
+  if(!pos || !Array.isArray(pos.b) || pos.b.length!==64 || !pos.cr || (pos.turn!=='w' && pos.turn!=='b')) return '';
+  const validMvShape = mv => {
+    if(!mv || typeof mv!=='object') return false;
+    if(!Number.isInteger(mv.from) || !Number.isInteger(mv.to)) return false;
+    if(mv.from<0 || mv.from>63 || mv.to<0 || mv.to>63) return false;
+    if(mv.promo!==undefined && mv.promo!==null && mv.promo!==''){
+      if(!['Q','R','B','N'].includes(String(mv.promo).toUpperCase())) return false;
+    }
+    return true;
+  };
+  if(!validMvShape(badMove) || !validMvShape(expMove)) return '';
+  const mySide=pos.turn, oppSide=mySide==='w'?'b':'w';
+  const myKingChar=mySide==='w'?'K':'k', oppKingChar=oppSide==='w'?'K':'k';
+  if(pos.b.indexOf(myKingChar)<0 || pos.b.indexOf(oppKingChar)<0) return '';
+  const bm=userMove(pos, badMove.from, badMove.to, badMove.promo);
+  const em=userMove(pos, expMove.from, expMove.to, expMove.promo);
+  if(!bm || !em) return '';
+  if(bm.from===em.from && bm.to===em.to && (bm.promo||'')===(em.promo||'')) return '';
+
+  const afterBad=makeMove(pos, bm);
+  const afterExp=makeMove(pos, em);
+  if(afterBad.b.indexOf(myKingChar)<0 || afterExp.b.indexOf(myKingChar)<0) return '';
+
+  const TAC_VAL={P:1, N:3, B:3, R:5, Q:9, K:100};
+  const TAC_NAME={P:'pawn', N:'knight', B:'bishop', R:'rook', Q:'queen', K:'king'};
+  const expSan=moveToSAN(pos, em);
+  const expSanClean=expSan.replace(/[+#!?]+$/g,'');
+  const expPieceChar=pos.b[em.from];
+  const expPieceName=expPieceChar?(TAC_NAME[expPieceChar.toUpperCase()]||''):'';
+  const expDestSq=sqNameOf(em.to);
+  const isNonSpoiling=msg=>{
+    if(!msg || msg.length>60) return false;
+    if(expSan && msg.includes(expSan)) return false;
+    if(expSanClean && expSanClean.length>=2 && msg.includes(expSanClean)) return false;
+    if(expDestSq && new RegExp('\\b'+expDestSq+'\\b','i').test(msg)) return false;
+    if(expPieceName && new RegExp('\\b'+expPieceName+'\\b','i').test(msg)) return false;
+    return true;
+  };
+  const safeOr=(primary, fallback)=>{
+    if(isNonSpoiling(primary)) return primary;
+    if(fallback && isNonSpoiling(fallback)) return fallback;
+    return '';
+  };
+
+  // 1. Newly allowed check (pin-aware via userMove + explicit kingSq >= 0)
+  const oppCanCheck=p=>{
+    if(!p || p.turn!==oppSide || p.b.indexOf(myKingChar)<0) return false;
+    for(let from=0; from<64; from++){
+      const pc=p.b[from];
+      if(!pc || colorOf(pc)!==oppSide) continue;
+      const isPawn=pc.toUpperCase()==='P';
+      for(let to=0; to<64; to++){
+        if(from===to) continue;
+        const tgt=p.b[to];
+        if(tgt && colorOf(tgt)===oppSide) continue;
+        const rep=userMove(p, from, to);
+        if(!rep) continue;
+        const nxt=makeMove(p, rep);
+        if(nxt.b.indexOf(myKingChar)>=0 && inCheck(nxt, mySide)) return true;
+        if(isPawn && ((to>>3)===7 || (to>>3)===0)){
+          const promos=['R','B','N'];
+          for(let pi=0; pi<promos.length; pi++){
+            const repPr=userMove(p, from, to, promos[pi]);
+            if(!repPr) continue;
+            const nxtPr=makeMove(p, repPr);
+            if(nxtPr.b.indexOf(myKingChar)>=0 && inCheck(nxtPr, mySide)) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  if(oppCanCheck(afterBad) && !oppCanCheck(afterExp)){
+    return safeOr('Allows a check', '');
+  }
+
+  // 2. Newly hanging piece (pin-aware via userMove; never raw attacks())
+  const hasLegalRecap=(afterCapPos, capSq)=>{
+    for(let def=0; def<64; def++){
+      const dpc=afterCapPos.b[def];
+      if(!dpc || colorOf(dpc)!==mySide) continue;
+      if(userMove(afterCapPos, def, capSq)) return true;
+    }
+    return false;
+  };
+  const legalCapturesOfSq=(p, sq)=>{
+    const caps=[];
+    const vic=p.b[sq];
+    if(!vic || colorOf(vic)!==mySide) return caps;
+    const isEpVic=vic.toUpperCase()==='P' && p.ep>=0 && p.b[p.ep]===null && sq===p.ep+(oppSide==='w'?-8:8);
+    for(let atk=0; atk<64; atk++){
+      const apc=p.b[atk];
+      if(!apc || colorOf(apc)!==oppSide) continue;
+      const m=userMove(p, atk, sq);
+      if(m) caps.push({mv:m, atkVal:TAC_VAL[apc.toUpperCase()]||0});
+      if(isEpVic && apc.toUpperCase()==='P'){
+        const mep=userMove(p, atk, p.ep);
+        if(mep) caps.push({mv:mep, atkVal:1});
+      }
+    }
+    return caps;
+  };
+  const hangingInfo=p=>{
+    let maxVal=0;
+    const list=[];
+    for(let sq=0; sq<64; sq++){
+      const pc=p.b[sq];
+      if(!pc || colorOf(pc)!==mySide) continue;
+      const pt=pc.toUpperCase();
+      if(pt==='K') continue;
+      const vicVal=TAC_VAL[pt]||0;
+      const caps=legalCapturesOfSq(p, sq);
+      if(!caps.length) continue;
+      let hang=false;
+      for(let i=0; i<caps.length; i++){
+        const cap=caps[i];
+        const afterCap=makeMove(p, cap.mv);
+        if(!hasLegalRecap(afterCap, cap.mv.to) || cap.atkVal<vicVal){
+          hang=true;
+          break;
+        }
+      }
+      if(hang){
+        list.push({sq, pt, val:vicVal});
+        if(vicVal>maxVal) maxVal=vicVal;
+      }
+    }
+    list.sort((a,b)=>b.val-a.val);
+    return {maxVal, list};
+  };
+  const badHang=hangingInfo(afterBad);
+  const expHang=hangingInfo(afterExp);
+  if(badHang.maxVal>expHang.maxVal && badHang.list.length){
+    const worst=badHang.list[0];
+    const pName=TAC_NAME[worst.pt]||'';
+    const sqName=sqNameOf(worst.sq);
+    if(pName && pName!==expPieceName && sqName!==expDestSq){
+      return safeOr('Leaves your '+pName+' hanging', 'Leaves a piece hanging');
+    }
+    return safeOr('Leaves a piece hanging', '');
+  }
+
+  // 3. Missed capture (guarding pos.b[pos.ep] === null for en passant)
+  const capVal=(p, mv)=>{
+    const tgt=p.b[mv.to];
+    if(tgt && colorOf(tgt)!==p.turn) return TAC_VAL[tgt.toUpperCase()]||0;
+    const mover=p.b[mv.from];
+    if(mover && mover.toUpperCase()==='P' && mv.to===p.ep && p.ep>=0 && p.b[p.ep]===null){
+      const epVicSq=mv.to+(p.turn==='w'?-8:8);
+      const epVic=p.b[epVicSq];
+      if(epVic && colorOf(epVic)!==p.turn && epVic.toUpperCase()==='P') return 1;
+    }
+    return 0;
+  };
+  const expCap=capVal(pos, em);
+  const badCap=capVal(pos, bm);
+  if(expCap>0 && expCap>badCap){
+    const seeGain=(p, sq, depth)=>{
+      if(depth<=0) return 0;
+      const vic=p.b[sq];
+      if(!vic || colorOf(vic)===p.turn) return 0;
+      const vicVal=TAC_VAL[vic.toUpperCase()]||0;
+      let best=null, bestVal=1e9;
+      for(let from=0; from<64; from++){
+        const pc=p.b[from];
+        if(!pc || colorOf(pc)!==p.turn) continue;
+        const m=userMove(p, from, sq);
+        if(!m) continue;
+        const val=TAC_VAL[pc.toUpperCase()]||0;
+        if(val<bestVal){ bestVal=val; best=m; }
+      }
+      if(!best) return 0;
+      const bestPromo=best.promo?((TAC_VAL[best.promo]||0)-1):0;
+      const gain=vicVal+bestPromo-seeGain(makeMove(p, best), sq, depth-1);
+      return gain>0?gain:0;
+    };
+    const emMover=pos.b[em.from];
+    const emPromo=(em.promo && emMover && emMover.toUpperCase()==='P')?((TAC_VAL[em.promo]||0)-1):0;
+    const see=(expCap+emPromo)-seeGain(afterExp, em.to, 16);
+    return safeOr(see>0?'Missed a winning capture':'Missed a capture', 'Missed a capture');
+  }
+  return '';
 }

@@ -50,7 +50,48 @@ function migrateLineWmToPosErr(){
 }
 
 
-function fuzzIvl(days, maxIvl){ if(days<3) return days; const j=0.9+Math.random()*0.2; const f=Math.max(3, Math.round(days*j*10)/10); return (maxIvl > 0) ? Math.min(maxIvl, f) : f; }
+function fuzzIvl(days, maxIvl){ if(!Number.isFinite(days)) return 0; if(days<3) return days; const j=0.9+Math.random()*0.2; const f=Math.max(3, Math.round(days*j*10)/10); return (maxIvl > 0) ? Math.min(maxIvl, f) : f; }
+function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
+  if(!Number.isFinite(days)) return 0;
+  if(days < 3) return (maxIvl > 0) ? Math.min(maxIvl, days) : days;
+  if(maxIvl > 0 && maxIvl < 3) return maxIvl;
+  let hi = Math.ceil(days * 1.1);
+  if(maxIvl > 0) hi = Math.min(maxIvl, hi);
+  const lo = Math.min(hi, Math.max(3, Math.floor(days * 0.9)));
+  if(lo >= hi) return (maxIvl > 0) ? Math.min(maxIvl, lo) : lo;
+  if(!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo + 1 > lo) || (hi - lo) > 3660){
+    return (maxIvl > 0) ? Math.min(maxIvl, Math.max(1, days)) : Math.max(0, days);
+  }
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const load = Object.create(null);
+  if(typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)){
+    const ids = Object.keys(ST);
+    for(let i = 0; i < ids.length; i++){
+      const id = ids[i];
+      if(id === excludeLineId) continue;
+      const r = ST[id];
+      if(!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      if(!(r.reps > 0) && !(r.lapses > 0) && !r.seen) continue;
+      if(r.state === 'new' && !(r.ivl >= 1)) continue;
+      if(typeof r.due === 'boolean') continue;
+      const due = Number(r.due);
+      if(!Number.isFinite(due) || due <= 0) continue;
+      const dk = localDayKey(new Date(due));
+      load[dk] = (load[dk] || 0) + 1;
+    }
+  }
+  let bestDay = lo;
+  let bestLoad = Infinity;
+  for(let k = lo; k <= hi; k++){
+    const dk = localDayKey(new Date(snapToStudyDay(t, k)));
+    const cnt = load[dk] || 0;
+    if(cnt < bestLoad){
+      bestLoad = cnt;
+      bestDay = k;
+    }
+  }
+  return (maxIvl > 0) ? Math.min(maxIvl, bestDay) : bestDay;
+}
 
 const recOf=l=>ST[l.id]||{reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0};
 const isNew=l=>{const r=recOf(l); return r.reps===0 && !(r.lapses>0) && !r.seen;};
@@ -68,7 +109,8 @@ function ankiCfg(){
     maxIvl: Math.max(30, +c.maxIvl || 180),
     leechAt: Math.max(4, +c.leechAt || 8),
     fsrsRet: [0.85, 0.90, 0.93].includes(ret) ? ret : 0.90,
-    hesitationNudge: c.hesitationNudge !== false
+    hesitationNudge: c.hesitationNudge !== false,
+    loadBalance: c.loadBalance === true
   };
 }
 function migrateSt15(){
@@ -98,7 +140,7 @@ function migrateSt16(){
     const r = ST[id];
     if(!r || typeof r !== 'object' || r.m16) return;
     if((r.ivl||0) >= 1){ r.state = 'review'; r.step = 0; }
-    else if((r.reps||0) === 1 || r.seen){ r.state = 'learning'; r.step = 0; }
+    else if((r.reps||0) > 0 || (r.lapses||0) > 0 || r.seen){ r.state = 'learning'; r.step = 0; }
     else { r.state = 'new'; r.step = 0; }
     r.leech = (r.lapses||0) >= cfg.leechAt ? 1 : 0;
     r.m16 = 1; ch = true;
@@ -432,7 +474,7 @@ function gradeAnki(l, quality, opts){
           r.state = 'review'; r.step = 0;
           r.S = Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100));
           r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-          if(r.ivl >= 3) r.ivl = fuzzIvl(r.ivl, cfg.maxIvl);
+          if(r.ivl >= 3) r.ivl = cfg.loadBalance ? loadBalancedFuzzIvl(r.ivl, cfg.maxIvl, now, l.id) : fuzzIvl(r.ivl, cfg.maxIvl);
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; r.s = (r.s||0) + 1;
           delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
@@ -497,7 +539,7 @@ function gradeAnki(l, quality, opts){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
-        delete r.extPending;
+        delete r.extPending; delete r.extFromPly;
         r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
         r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         r.due = snapToStudyDay(now, r.ivl);
@@ -516,7 +558,7 @@ function gradeAnki(l, quality, opts){
         const targetS = Math.max(baseTarget, delayedS);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
@@ -525,7 +567,7 @@ function gradeAnki(l, quality, opts){
         r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 3, false));
         r.D = fsrsNextD(prevD, 3);
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
         if(!wasDue && prevDue > calcDue){
           r.due = prevDue;
@@ -553,7 +595,7 @@ function gradeAnki(l, quality, opts){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(r.extPending){
-        delete r.extPending;
+        delete r.extPending; delete r.extFromPly;
         r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
         r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         r.due = snapToStudyDay(now, r.ivl);
@@ -571,7 +613,7 @@ function gradeAnki(l, quality, opts){
         r.D = fsrsNextD(baseD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
         r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
@@ -580,7 +622,7 @@ function gradeAnki(l, quality, opts){
         r.D = fsrsNextD(prevD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = fuzzIvl(nextIvl, cfg.maxIvl);
+        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
         if(!wasDue && prevDue > calcDue){
           r.due = prevDue;
@@ -598,7 +640,7 @@ function gradeAnki(l, quality, opts){
         r.s = 0; r.due = now + cfg.learnSteps[0] * MIN;
       } else if(awaitingPartialConfirm){
         const forgetBaseD = (r.prePartialD && r.prePartialD > 0) ? r.prePartialD : prevD;
-        delete r.extPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+        delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
         r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
         r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, R));
         r.D = fsrsNextD(forgetBaseD, 1);
@@ -626,7 +668,7 @@ function gradeAnki(l, quality, opts){
     } else {
       const forgetBaseD = (r.partialTs && r.prePartialD > 0) ? r.prePartialD : prevD;
       const forgetR = (r.partialTs && isSameStudyDay) ? fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS) : R;
-      delete r.extPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+      delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
       r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
       r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, forgetR));
       r.D = fsrsNextD(forgetBaseD, 1);
@@ -756,16 +798,21 @@ function overrideLastGrade(mode, opts){
       r.prevIvl = Math.max(1, b.ivl || 1);
       r.postRelearnS = Math.max(1, Math.round((b.S || b.ivl || 1) * 0.5 * 100) / 100);
       r.S = r.postRelearnS;
-      r.D = fsrsNextD(fsrsClamp(b.D || 5.0, 1, 10), 2);
+      const baseD = fsrsClamp((b.partialTs && b.prePartialD > 0) ? b.prePartialD : (b.D || 5.0), 1, 10);
+      r.D = fsrsNextD(baseD, 2);
       waitMin = cfg.relearnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     } else {
       r.state = 'learning';
+      r.reps = Math.max(1, r.reps || 0);
       waitMin = cfg.learnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     }
-    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
-    if(!(b.state === 'review' && b.extPending)) delete r.extFromPly;
+    r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending;
+    if(!(b.state === 'review' && b.extPending)){
+      delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+      delete r.extFromPly;
+    }
     r.modTs = now;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     r.ease = mirrorEaseFromD(r.D);
@@ -925,8 +972,8 @@ function mergePosMInto(base, inc){
   if(!isPlainObj(inc)) return out;
   Object.keys(inc).forEach(pk=>{
     if(!isSafeMapKey(pk)) return;
-    if(pk === '_m33ScReconciled'){ out._m33ScReconciled = 1; return; }
-    if(pk === '_m33DrReconciled'){ out._m33DrReconciled = 1; return; }
+    if(pk === '_m33ScReconciled'){ if(inc[pk]) out._m33ScReconciled = 1; return; }
+    if(pk === '_m33DrReconciled'){ if(inc[pk]) out._m33DrReconciled = 1; return; }
     const rawA = inc[pk];
     const a = sanitizePosMEntry(rawA);
     if(!a) return;
@@ -948,8 +995,8 @@ function mergePosMInto(base, inc){
       c.last = aLast;
       const aS = rawAS > 0 ? rawAS : posStability(a);
       c.S = aFailedLatest ? (rawAS > 0 ? rawAS : 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
-      if(aFailedLatest) delete c.mv;
-      else if(a.mv) c.mv = a.mv;
+      if(aFailedLatest || !a.mv) delete c.mv;
+      else c.mv = a.mv;
     } else if(aLast === cLast){
       if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = rawAS > 0 ? rawAS : 0.5; delete c.mv; }
       else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
@@ -958,6 +1005,11 @@ function mergePosMInto(base, inc){
         c.S = Math.max(prevS, rawAS > 0 ? rawAS : posStability(a));
         if(a.mv || c.mv) c.mv = a.mv || c.mv;
       }
+    }
+    if(aBad > Math.max(c.last || 0, cBad)){
+      delete c.mv;
+      c.ok = 0;
+      c.S = 0;
     }
     c.bad = Math.max(cBad, aBad);
   });
@@ -1059,10 +1111,23 @@ function reviewPriority(l, now){
     let bestHubBoost = 0;
     if(l.keys && GAME_SCAN.hubGapPks && GAME_SCAN.hubGapPks.size){
       const hasRealGaps = !!(GAME_SCAN.gaps && GAME_SCAN.gaps.size);
+      const activeGapPain = hasRealGaps ? new Map() : null;
+      if(activeGapPain){
+        for(const gp of GAME_SCAN.gaps.values()){
+          if(!gp || GAP_SKIP.has(gp.key)) continue;
+          const gpk = gp.hubPk || (typeof gp.key === 'string' ? gp.key.replace(/^[wb]\|/, '') : '');
+          if(!gpk) continue;
+          const pVal = (typeof gp.pain === 'number' && Number.isFinite(gp.pain)) ? Math.max(0, gp.pain) : Math.max(0, +GAME_SCAN.hubGapPks.get(gpk) || 0);
+          const prev = activeGapPain.get(gpk);
+          if(prev === undefined || pVal > prev) activeGapPain.set(gpk, pVal);
+        }
+      }
       const evalPly = k => {
         const pk = l.keys[k];
         if(!GAME_SCAN.hubGapPks.has(pk)) return;
-        const pain = Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
+        if(activeGapPain && !activeGapPain.has(pk)) return;
+        if(!activeGapPain && l.side && typeof GAP_SKIP !== 'undefined' && GAP_SKIP && GAP_SKIP.has(l.side + '|' + pk)) return;
+        const pain = activeGapPain ? activeGapPain.get(pk) : Math.max(0, +GAME_SCAN.hubGapPks.get(pk) || 0);
         const raw = Math.min(1.8, 0.9 + Math.min(0.9, pain * 0.3));
         const fan = hasRealGaps ? Math.max(1, hubFanout(l, k)) : 1;
         const scale = fan <= 3 ? 1 : Math.sqrt(3 / fan);
@@ -1454,16 +1519,24 @@ function computeDailyReceipt(nowOpt, dpOpt){
     if(S.todayDay === dk && S.todayBeforeS && S.todayBeforeS.has(id)){
       prevS = S.todayBeforeS.get(id);
     } else {
-      for(let i = allRl.length - 1; i >= 0; i--){
+      let bestTs = -Infinity;
+      let bestPe = null;
+      for(let i = 0; i < allRl.length; i++){
         const pe = allRl[i];
-        if(pe && pe.id === id && pe.ts < dayStart){
-          prevS = pe.S || pe.ivl || 0;
-          break;
+        if(!pe || pe.id !== id) continue;
+        if(typeof pe.ts !== 'number' || !Number.isFinite(pe.ts) || pe.ts >= dayStart) continue;
+        if(pe.ts >= bestTs){
+          bestTs = pe.ts;
+          bestPe = pe;
         }
+      }
+      if(bestPe){
+        prevS = bestPe.S || bestPe.ivl || 0;
       }
       const first = firstTodayById.get(id);
       if(first && first.st === 'relearning'){
-        prevS = Math.max(prevS || 0, r.prevIvl || 0);
+        const bestIsRecovery = !!(bestPe && bestPe.st === 'relearning' && (bestPe.q === 'good' || bestPe.q === 'hard' || bestPe.q === 'easy') && prevS >= 1);
+        if(!bestIsRecovery) prevS = Math.max(prevS || 0, r.prevIvl || 0);
       } else if(prevS === null && first && (first.st === 'new' || first.st === 'learning')){
         prevS = 0;
       }
@@ -1552,7 +1625,7 @@ function computeStabilityLadder(coreLines, now){
     const r = raw;
     if(isNew(l) || (!(r.reps > 0) && !(r.lapses > 0) && !r.seen)){
       bNew++;
-    } else if(isLearning(r) || (r.state === 'new' && !(r.reps > 0) && !(r.ivl >= 1))){
+    } else if(isLearning(r) || (r.state === 'new' && !(r.ivl >= 1))){
       bLearn++;
     } else {
       const rawS = (typeof r.S === 'number' && Number.isFinite(r.S) && r.S > 0) ? r.S : 0;

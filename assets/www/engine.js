@@ -51,8 +51,14 @@ function enterSandbox(sparMode, opts){
   render();
 }
 function exitSandbox(silent){
-  if(typeof document !== 'undefined' && document.getElementById){ const pm = document.getElementById('promoModal'); if(pm) pm.remove(); }
-  if(!S.sandbox) return;
+  const pmEl = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('promoModal') : null;
+  const hadPromo = !!(pmEl && pmEl.style.display !== 'none');
+  if(typeof dismissPromoModal === 'function') dismissPromoModal();
+  else if(pmEl){ pmEl.style.display = 'none'; pmEl.remove(); }
+  if(!S.sandbox){
+    if(hadPromo && typeof syncDrillPauseState === 'function') syncDrillPauseState();
+    return;
+  }
   const wasSpar = S.sbSpar;
   stopSandboxEngine();
   S.sandbox=false; S.sbSpar=false; S.sbFromExplore=false;
@@ -136,25 +142,29 @@ function sbReset(){
 
 // ======================= OFFLINE STOCKFISH (SANDBOX) =======================
 var SF_WORKER = null, SF_FEN = '', SF_TIMER = null;
-var SF_INLINE_LOADING = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null;
+var SF_INLINE_LOADING = false, SF_LOAD_FAILED = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null;
 function sendIsReady(w){
   try{ SF_READY_PENDING++; w.postMessage('isready'); }
   catch(e){ SF_READY_PENDING = Math.max(0, SF_READY_PENDING - 1); }
 }
 function loadStockfishInline(){
   if(SF_WORKER) return SF_WORKER;
+  if(SF_LOAD_FAILED) return null;
   if(typeof window.STOCKFISH === 'function'){
     try{
       const sf = window.STOCKFISH();
-      sf.onmessage = line => { try{ onSfLine(String(line || '')); }catch(e){ console.warn('onSfLine err', e); } };
+      const w = { postMessage: m => sf.postMessage(m), _inline: true };
+      sf.onmessage = line => { if(SF_WORKER !== w) return; try{ onSfLine(String(line || '')); }catch(e){ console.warn('onSfLine err', e); } };
       SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
-      SF_WORKER = { postMessage: m => sf.postMessage(m), _inline: true };
+      SF_WORKER = w;
       SF_WORKER.postMessage('uci');
       sendIsReady(SF_WORKER);
       SF_FEN = '';
       if(S.sandbox && isSandboxEngineNeeded()) setTimeout(runSandboxEngine, 60);
       return SF_WORKER;
     }catch(e){
+      SF_WORKER = null;
+      SF_LOAD_FAILED = true;
       if($('engPv')) $('engPv').textContent = 'Engine unavailable: ' + e.message;
       return null;
     }
@@ -164,24 +174,64 @@ function loadStockfishInline(){
   if($('engPv')) $('engPv').textContent = 'Loading offline engine...';
   const sc = document.createElement('script');
   sc.src = 'stockfish.asm.js';
-  sc.onload = () => { SF_INLINE_LOADING = false; loadStockfishInline(); };
-  sc.onerror = () => { SF_INLINE_LOADING = false; if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device'; };
-  document.head.appendChild(sc);
+  sc.onload = () => {
+    SF_INLINE_LOADING = false;
+    if(typeof window.STOCKFISH !== 'function'){
+      SF_LOAD_FAILED = true;
+      if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+      return;
+    }
+    loadStockfishInline();
+  };
+  sc.onerror = () => {
+    SF_INLINE_LOADING = false;
+    SF_LOAD_FAILED = true;
+    if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+  };
+  try{
+    document.head.appendChild(sc);
+  }catch(e){
+    SF_INLINE_LOADING = false;
+    SF_LOAD_FAILED = true;
+    if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+  }
   return null;
 }
 function initStockfish(){
   if(SF_WORKER) return SF_WORKER;
+  if(SF_LOAD_FAILED || SF_INLINE_LOADING) return null;
   if(location.protocol === 'file:') return loadStockfishInline();
+  let w = null;
   try{
-    const w = new Worker('stockfish.asm.js');
-    w.onmessage = e => { try{ onSfLine(String(e.data || '')); }catch(e){ console.warn('onSfLine err', e); } };
-    w.onerror = () => { SF_WORKER = null; loadStockfishInline(); };
+    w = new Worker('stockfish.asm.js');
+    w.onmessage = e => { if(SF_WORKER !== w) return; try{ onSfLine(String(e.data || '')); }catch(e){ console.warn('onSfLine err', e); } };
+    w.onerror = () => {
+      if(SF_WORKER !== w) return;
+      try{ w.terminate(); }catch(e){}
+      if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
+      if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+      if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
+      SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
+      SF_FEN = ''; SF_PV_MAP = {}; SF_PV_DEPTH = 0;
+      SF_SEARCH_ID = (SF_SEARCH_ID || 0) + 1;
+      SF_WORKER = null;
+      loadStockfishInline();
+    };
     SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
     SF_WORKER = w;
     w.postMessage('uci');
+    if (SF_WORKER !== w) return SF_WORKER;
     sendIsReady(w);
     return w;
   }catch(err){
+    if(w){ try{ w.terminate(); }catch(e){} }
+    if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
+    if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+    if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
+    SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
+    SF_FEN = ''; SF_PV_MAP = {}; SF_PV_DEPTH = 0;
+    SF_SEARCH_ID = (SF_SEARCH_ID || 0) + 1;
+    SF_WORKER = null;
     return loadStockfishInline();
   }
 }
@@ -425,15 +475,27 @@ function sbSaveLine(){
     const fresh = ALL.find(x=>x.id===id);
     if(fresh){
       S.line = fresh;
-      let fPos=startPos(), fLast=null;
-      for(const mv of fresh.moves){ fPos=makeMove(fPos,mv); fLast=mv; }
-      if(S.done){ S.pos=fPos; S.ply=fresh.moves.length; S.last=fLast; }
-      S.sbBasePos=clonePos(fPos); S.sbBasePly=fresh.moves.length;
-      S.sbOrigBasePos=clonePos(fPos); S.sbOrigBasePly=fresh.moves.length;
-      S.sbHist=[]; S.sbPly=0; SF_FEN='';
+      SF_FEN = '';
+      if(S.done){
+        let fPos=startPos(), fLast=null;
+        for(const mv of fresh.moves){ fPos=makeMove(fPos,mv); fLast=mv; }
+        S.pos=fPos; S.ply=fresh.moves.length; S.last=fLast;
+        S.sbBasePos=clonePos(fPos); S.sbBasePly=fresh.moves.length;
+        S.sbOrigBasePos=clonePos(fPos); S.sbOrigBasePly=fresh.moves.length;
+        S.sbHist=[]; S.sbPly=0;
+      }
+    }
+    const extMsg = '✅ Extended "'+S.line.n+'" to '+sans.length+' plies'+(syncRes==='extended'?' — new moves queued for mini-intro!':'!');
+    if(!S.done){
+      S.token++;
+      delete S.retryPly[id]; delete S.retryLeft[id]; S.spotOnly.delete(id);
+      SF_FEN = '';
+      buildTabs(); buildSel();
+      startLine(false);
+      setMsg(extMsg,'ok'); render(); return;
     }
     buildTabs(); buildSel();
-    setMsg('✅ Extended "'+S.line.n+'" to '+sans.length+' plies'+(syncRes==='extended'?' — new moves queued for mini-intro!':'!'),'ok'); render(); return;
+    setMsg(extMsg,'ok'); render(); return;
   }
   const from=base.length;
   const name='From games: '+plyLabel(from, sans[from])+(sans.length>from+1?' …':'');
