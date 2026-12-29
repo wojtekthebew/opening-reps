@@ -9669,6 +9669,1113 @@ test('M2 Fix 2: workout nav guards (jumpToPly/arrows/swipe/#moves), blitz mode e
   }
 });
 
+test('M3 transpose: verifyAltPrefixToKey, extractPgnGameId liHostRe, collectTranspositionHubs moveKey disambiguation & GAME_SCAN Branch 3 priority', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // 1. verifyAltPrefixToKey accepts valid SAN & {from,to,promo} prefixes and rejects invalid/non-matching ones
+    const buildLine = (id, gid, side, tier, sansList, overrides) => {
+      let pos = startPos();
+      const moves = [], keys = [], sans = [];
+      for (let i = 0; i < sansList.length; i++) {
+        const lm = parseSAN(pos, sansList[i]);
+        if (!lm) throw new Error('Illegal synthetic SAN ' + sansList[i] + ' in ' + id);
+        keys.push(posKey(pos));
+        sans.push(moveToSAN(pos, lm));
+        moves.push({ from: lm.from, to: lm.to, promo: lm.promo || '' });
+        pos = makeMove(pos, lm);
+      }
+      return Object.assign({ id, gid, group: gid, name: id, side, t: tier, k: tier === 'trap' ? 'p' : '', moves, keys, sans }, overrides || {});
+    };
+
+    const targetSeq = ['Nf3', 'd5', 'd4', 'Nf6'];
+    const altSeq = ['d4', 'Nf6', 'Nf3', 'd5'];
+    let tPos = startPos();
+    const altObjSeq = [];
+    let aPos = startPos();
+    for (const s of targetSeq) tPos = makeMove(tPos, parseSAN(tPos, s));
+    for (const s of altSeq) {
+      const m = parseSAN(aPos, s);
+      altObjSeq.push({ from: m.from, to: m.to, promo: m.promo || '' });
+      aPos = makeMove(aPos, m);
+    }
+    const targetPk = posKey(tPos);
+
+    const vSan = verifyAltPrefixToKey(altSeq, targetPk);
+    const vObj = verifyAltPrefixToKey(altObjSeq, targetPk);
+    const verifyOk =
+      !!vSan && vSan.moves.length === 4 && vSan.sans.join(' ') === altSeq.join(' ') && posKey(vSan.pos) === targetPk &&
+      !!vObj && vObj.moves.length === 4 && vObj.sans.join(' ') === altSeq.join(' ') && posKey(vObj.pos) === targetPk &&
+      verifyAltPrefixToKey(null, targetPk) === null &&
+      verifyAltPrefixToKey([], targetPk) === null &&
+      verifyAltPrefixToKey(altSeq, '') === null &&
+      verifyAltPrefixToKey(['e5'], targetPk) === null &&
+      verifyAltPrefixToKey([{ from: sqi('e2'), to: sqi('e5') }], targetPk) === null &&
+      verifyAltPrefixToKey(['e4', 'e5'], targetPk) === null;
+
+    // 2. extractPgnGameId liHostRe query/hash polish
+    const idExportQ = extractPgnGameId({ Site: 'https://lichess.org/game/export/AbCd1234?evals=0' }, ['e4', 'e5']);
+    const idRootHash = extractPgnGameId({ Site: 'https://lichess.org/AbCd1234/white#10' }, ['e4', 'e5']);
+    const idStudyQ = extractPgnGameId({ Site: 'https://lichess.org/study/st1234/ch5678?foo=bar' }, ['e4', 'e5']);
+    const idHostQ = extractPgnGameId({ Site: 'https://lichess.org?foo=bar' }, ['e4', 'e5']);
+    const idHostHash = extractPgnGameId({ Site: 'https://lichess.org#frag' }, ['e4', 'e5']);
+    const idSpoof = extractPgnGameId({ Site: 'https://lichess.org.evil.com/study/st1234/ch5678' }, ['e4', 'e5']);
+    const liHostOk =
+      idExportQ === 'AbCd1234' &&
+      idRootHash === 'AbCd1234' &&
+      idStudyQ === 'study_st1234_ch5678' &&
+      /^g_[0-9a-z]+$/.test(idHostQ) &&
+      /^g_[0-9a-z]+$/.test(idHostHash) &&
+      idSpoof !== 'study_st1234_ch5678';
+
+    // 3. collectTranspositionHubs() keys strictly by side + '|' + posKey and moveKeyOf(m), never raw SAN
+    const origAll = ALL.slice();
+    const origScan = GAME_SCAN;
+    let disambigRejectOk = false;
+    let disambigMatchOk = false;
+    let sideIsolateOk = false;
+    let branch3Ok = false;
+    try {
+      // Synthetic hub where BOTH knights (b1 and f3) can move to d2: Nbd2 vs Nfd2
+      const synA = buildLine('syn_tr_a', 'sc', 'w', 'core', ['Nf3', 'd5', 'd4', 'Nf6', 'Nbd2']);
+      const synB = buildLine('syn_tr_b', 'sc', 'w', 'extra', ['d4', 'Nf6', 'Nf3', 'd5', 'Nfd2']);
+      // Deliberately collide raw SAN to ambiguous 'Nd2' on both lines
+      synA.sans[4] = 'Nd2';
+      synB.sans[4] = 'Nd2';
+      const synHubPk = synA.keys[4];
+      const mkNbd2 = moveKeyOf(synA.moves[4]);
+      const mkNfd2 = moveKeyOf(synB.moves[4]);
+
+      ALL.length = 0;
+      ALL.push(synA, synB);
+      GAME_SCAN = null;
+      const hubsDistinct = collectTranspositionHubs({ hubPk: synHubPk, side: 'w' });
+      disambigRejectOk = mkNbd2 !== mkNfd2 && synA.keys[4] === synB.keys[4] && hubsDistinct.length === 0;
+
+      // Now add Line C with SAME moveKeyOf(m) (Nbd2) via alt order, but deliberately corrupted raw SAN ('Nfd2')
+      const synC = buildLine('syn_tr_c', 'sc', 'w', 'alt', ['d4', 'Nf6', 'Nf3', 'd5', 'Nbd2']);
+      synC.sans[4] = 'Nfd2';
+      ALL.push(synC);
+      const hubsMatch = collectTranspositionHubs({ hubPk: synHubPk, side: 'w' });
+      disambigMatchOk =
+        hubsMatch.length === 1 &&
+        hubsMatch[0].hubKey === 'w|' + synHubPk &&
+        hubsMatch[0].expMoveKey === mkNbd2 &&
+        hubsMatch[0].altLineId === 'syn_tr_c' &&
+        hubsMatch[0].source === 'rep' &&
+        hubsMatch[0].altSans.join(' ') === 'd4 Nf6 Nf3 d5';
+      const hubsWrongSide = collectTranspositionHubs({ hubPk: synHubPk, side: 'b' });
+      sideIsolateOk = hubsWrongSide.length === 0;
+    } finally {
+      ALL.length = 0;
+      origAll.forEach(l => ALL.push(l));
+      GAME_SCAN = origScan;
+    }
+
+    // 4. GAME_SCAN.transpositions Branch 3 enrichment (returnPrefix, returnMoves, returnMoveKey, shorter-trPly update, source==='game' priority)
+    try {
+      const makePgn = (id, movesArr) => [
+        '[Event "Test"]',
+        '[Site "https://lichess.org/' + id + '"]',
+        '[White "Tester"]',
+        '[Black "Opp"]',
+        '[Result "1-0"]',
+        '',
+        movesArr.map((s, idx) => (idx % 2 === 0 ? ((idx / 2 + 1) + '. ') : '') + s).join(' ') + ' 1-0'
+      ].join('\\n');
+      const baseCore = buildLine('br3_core', 'sc', 'w', 'core', ['Nf3', 'd5', 'd4', 'Nf6', 'Nbd2', 'e6', 'e3']);
+      const oldAll = ALL.slice();
+      const oldIdx = ACTIVE_POS_INDEX.w;
+      try {
+        ALL.push(baseCore);
+        const mapCopy = new Map(oldIdx);
+        for (let ply = 0; ply < baseCore.moves.length; ply++) {
+          const pk = baseCore.keys[ply];
+          const arr = (mapCopy.get(pk) || []).slice();
+          arr.push({ san: baseCore.sans[ply], move: baseCore.moves[ply], lines: [{ l: baseCore, nextPly: ply + 1 }] });
+          mapCopy.set(pk, arr);
+        }
+        ACTIVE_POS_INDEX.w = mapCopy;
+        // gLong returns at ply 6 (e3); gShort shares gapKey (1. Nf3 Nf6) and returns earlier at ply 4 (Nbd2)
+        const gLong = parsePgnToCompactGames(makePgn('Br3Long1', ['Nf3', 'Nf6', 'd4', 'e6', 'Nbd2', 'd5', 'e3']), 'Tester');
+        const gShort = parsePgnToCompactGames(makePgn('Br3Shrt2', ['Nf3', 'Nf6', 'd4', 'd5', 'Nbd2', 'e6', 'e3']), 'Tester');
+        const sLong = analyzeGames(gLong, 'Tester', 'all');
+        const trLong = [...sLong.transpositions.values()].find(t => t.side === 'w' && t.dev === 1 && t.oppMove === 'Nf6');
+        const sBoth = analyzeGames(gLong.concat(gShort), 'Tester', 'all');
+        const trRec = [...sBoth.transpositions.values()].find(t => t.side === 'w' && t.dev === 1 && t.oppMove === 'Nf6');
+        const expMk4 = moveKeyOf(baseCore.moves[4]);
+        const expMk6 = moveKeyOf(baseCore.moves[6]);
+        if (trLong && trRec) {
+          GAME_SCAN = sBoth;
+          const promoted2 = collectTranspositionHubs({ hubPk: baseCore.keys[4], side: 'w' });
+          const vRec = verifyAltPrefixToKey(trRec.returnMoves, trRec.returnPk);
+          branch3Ok =
+            trLong.returnPly === 6 &&
+            trLong.returnPrefix.length === 6 &&
+            trLong.returnMoves.length === 6 &&
+            trLong.returnMoveKey === expMk6 &&
+            trRec.returnPly === 4 &&
+            trRec.returnPrefix.length === 4 &&
+            trRec.returnMoves.length === 4 &&
+            trRec.returnMoveKey === expMk4 &&
+            trRec.returnSan === 'Nbd2' &&
+            !!vRec &&
+            promoted2.length === 1 &&
+            promoted2[0].source === 'game' &&
+            promoted2[0].score >= 100 &&
+            promoted2[0].expMoveKey === expMk4;
+        }
+      } finally {
+        ALL.length = 0;
+        oldAll.forEach(l => ALL.push(l));
+        ACTIVE_POS_INDEX.w = oldIdx;
+      }
+    } finally {
+      GAME_SCAN = origScan;
+    }
+
+    return { verifyOk, liHostOk, disambigRejectOk, disambigMatchOk, sideIsolateOk, branch3Ok };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 transpose check failed: ' + k));
+});
+
+test('M3 transpose runtime: animated replay vs cold-board 1.1s flash, hideName isolation, WORKOUT_REC trRuns/trStreakBest/trColdBest', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    S.hideName = false;
+    WORKOUT_REC = sanitizeWorkoutRec({});
+
+    // 1. Animated replay mode (cold: false)
+    const start1 = startWorkout('transpose', { cold: false, limit: 2 });
+    const w1 = S.workout;
+    const hideIso1 = start1 && w1.hideName === true && S.hideName === false &&
+      $('title').textContent.includes('[Name Hidden]') &&
+      $('turnProg').style.display === 'none' &&
+      w1.transposePlaying === true && userTurn() === false;
+    const card0 = w1.cur;
+    return { start1, hideIso1, altLen: card0 ? card0.altMoves.length : 0, hubPk0: card0 ? card0.hubPk : '' };
+  })()`);
+  assert.strictEqual(res.start1, true, 'transpose replay failed to start');
+  assert.strictEqual(res.hideIso1, true, 'transpose replay hideName isolation or initial state failed');
+  assert(res.altLen >= 1, 'transpose replay expected altMoves');
+
+  // Step through animated prefix using real fake timers (170ms per move)
+  let guard = 0;
+  while (env.eval('!!(S.workout && S.workout.transposePlaying)') && guard++ < 40) {
+    env.advance(200);
+    env.flushTimers();
+  }
+  const mid1 = env.eval(`(() => {
+    const w = S.workout;
+    const card = w.cur;
+    return {
+      stoppedPlaying: !w.transposePlaying,
+      isUserTurn: userTurn(),
+      reachedHub: posKey(S.pos) === card.hubPk,
+      altSansMatch: w.playedAltSans.join(' ') === card.altSans.join(' '),
+      movesHasAlt: $('moves').innerHTML.includes(card.altSans[0]),
+      hideStillOff: S.hideName === false
+    };
+  })()`);
+  Object.entries(mid1).forEach(([k, v]) => assert.strictEqual(v, true, 'transpose replay mid check failed: ' + k));
+
+  // Solve both cards
+  for (let i = 0; i < 2; i++) {
+    let g = 0;
+    while (env.eval('!!(S.workout && S.workout.transposePlaying)') && g++ < 40) {
+      env.advance(200);
+      env.flushTimers();
+    }
+    const played = env.eval(`(() => { const m = S.line.moves[S.ply]; if (!m) return false; attemptMove(m.from, m.to, m.promo); return true; })()`);
+    assert.strictEqual(played, true, 'transpose replay failed to play move on card ' + i);
+    env.advance(1000);
+    env.flushTimers();
+  }
+  const done1 = env.eval(`({
+    over: !!S.workout && S.workout.over === true,
+    cleared: S.workout ? S.workout.cleared : -1,
+    trRuns: WORKOUT_REC.trRuns,
+    trStreakBest: WORKOUT_REC.trStreakBest,
+    trColdBest: WORKOUT_REC.trColdBest,
+    hideUnchanged: S.hideName === false,
+    titleUnmasked: !$('title').textContent.includes('[Name Hidden]')
+  })`);
+  assert.strictEqual(done1.over, true, 'transpose replay should finish');
+  assert.strictEqual(done1.cleared, 2, 'transpose replay should clear 2 cards');
+  assert.strictEqual(done1.trRuns, 1, 'trRuns should be 1 after replay run');
+  assert.strictEqual(done1.trStreakBest, 2, 'trStreakBest should be 2 after replay run');
+  assert.strictEqual(done1.trColdBest, 0, 'trColdBest must remain 0 after non-cold run');
+  assert.strictEqual(done1.hideUnchanged, true, 'user S.hideName must remain false');
+  assert.strictEqual(done1.titleUnmasked, true, 'title must unmask on finish card');
+  env.eval('exitWorkout(true);');
+
+  // 2. Cold-board flash mode (cold: true)
+  const coldInit = env.eval(`(() => {
+    $('profileModal').style.display = 'none'; SHOW_FIRST_LAUNCH = false;
+    $('workoutSheet').style.display = 'none';
+    const ok = startWorkout('transpose', { cold: true, limit: 2 });
+    const w = S.workout;
+    return {
+      ok,
+      hideIso: w.hideName === true && S.hideName === false,
+      noReplay: w.transposePlaying === false,
+      atHub: posKey(S.pos) === w.cur.hubPk,
+      flashOn: w.coldFlashActive === true,
+      hasColdCls: $('boardWrap').classList.contains('wo-cold-flash'),
+      hasLast: S.last !== null,
+      hasColdChip: $('moves').innerHTML.includes('wo-alt-chip')
+    };
+  })()`);
+  Object.entries(coldInit).forEach(([k, v]) => assert.strictEqual(v, true, 'transpose cold init failed: ' + k));
+
+  // Must NOT clear before 1.1s
+  env.advance(1050);
+  env.flushTimers();
+  const coldBefore = env.eval(`({ flashOn: S.workout.coldFlashActive === true, hasLast: S.last !== null, hasColdCls: $('boardWrap').classList.contains('wo-cold-flash') })`);
+  Object.entries(coldBefore).forEach(([k, v]) => assert.strictEqual(v, true, 'transpose cold cleared too early: ' + k));
+
+  // Clears at >= 1.1s
+  env.advance(60);
+  env.flushTimers();
+  const coldAfter = env.eval(`({
+    flashOff: S.workout.coldFlashActive === false,
+    timerCleared: S.workout.coldTimerId === 0,
+    lastCleared: S.last === null,
+    clsRemoved: !$('boardWrap').classList.contains('wo-cold-flash')
+  })`);
+  Object.entries(coldAfter).forEach(([k, v]) => assert.strictEqual(v, true, 'transpose cold did not clear after 1.1s: ' + k));
+
+  // Solve both cold cards & verify trColdBest
+  for (let i = 0; i < 2; i++) {
+    const okMove = env.eval(`(() => { const m = S.line.moves[S.ply]; if (!m) return false; attemptMove(m.from, m.to, m.promo); return true; })()`);
+    assert.strictEqual(okMove, true, 'transpose cold move failed on card ' + i);
+    env.advance(1500);
+    env.flushTimers();
+  }
+  const coldDone = env.eval(`({
+    over: !!S.workout && S.workout.over === true,
+    trRuns: WORKOUT_REC.trRuns,
+    trStreakBest: WORKOUT_REC.trStreakBest,
+    trColdBest: WORKOUT_REC.trColdBest
+  })`);
+  assert.strictEqual(coldDone.over, true, 'transpose cold run should finish');
+  assert.strictEqual(coldDone.trRuns, 2, 'trRuns should increment to 2');
+  assert.strictEqual(coldDone.trStreakBest, 2, 'trStreakBest should stay 2');
+  assert.strictEqual(coldDone.trColdBest, 2, 'trColdBest should update to 2');
+
+  // Verify exitWorkout clears pending coldTimerId without error
+  env.eval(`exitWorkout(true); startWorkout('transpose', { cold: true, limit: 1 }); exitWorkout(true);`);
+  env.advance(2000);
+  env.flushTimers();
+});
+
+test('M3 planquiz: parsePlanQuizTokens validation, multi-token tap/double-tap/drag (incl. empty/opponent origin & al_bf5_qd5), struct fallback & WORKOUT_REC PBs', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const ovRe = /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+    WORKOUT_REC = sanitizeWorkoutRec({});
+    S.hideName = false;
+
+    // 1. parsePlanQuizTokens() validation & dedupe
+    const parsedValid = parsePlanQuizTokens({
+      p: {
+        a: ['g:e4-e5', 'b:f7-h8', 'r:d8', 'r:a1-h8', 'g:e4-e5',
+            'g:a1', 'b:e4', 'x:e2-e4', 'r:a9', 'r:a1-b2-c3', 'g:e2-e9', 'b:e2-e4 ', '', null, 123]
+      }
+    });
+    const parsedNonArr = parsePlanQuizTokens({ p: { a: 'g:e2-e4' } });
+    const parsedOk =
+      parsedValid.join(',') === 'g:e4-e5,b:f7-h8,r:d8,r:a1-h8' &&
+      parsedValid.every(t => ovRe.test(t)) &&
+      parsedNonArr.length === 0;
+
+    // Helper to build a single-card planquiz workout with deterministic card state
+    const loadCustomPq = (line, cardOverrides) => {
+      exitWorkout(true);
+      const c = Object.assign(makeWorkoutCard(line, line.moves.length, line.moves.length, line.moves.length, { needHits: 1, tag: 'planquiz-arrow' }), {
+        pqMode: 'arrow', pqKind: 'b', pqAccepted: [], pqAcceptedSq: new Set(), pqAcceptedArrows: new Set(),
+        pqAcceptsSq: false, pqAcceptsArrows: false, pqHintMove: null, pqAttempts: 0, pqRevealed: false, pqCorrectSt: ''
+      }, cardOverrides || {});
+      S.workout = {
+        kind: 'planquiz', sub: 'mix', queue: [c], cur: c, idx: 0, total: 1,
+        cleared: 0, fails: 0, streak: 0, bestStreak: 0, fastMs: 0, results: [],
+        tempoSec: 0, deadlineAt: 0, pausedRemMs: 0, timerId: 0, lastTickSec: 3,
+        blindPlies: 0, fullBlind: false, fullBlindRun: false, frozenPos: null, virtualPos: null, shadowSans: [], shadowRevealed: false,
+        transposePlaying: false, altIdx: 0, playedAltSans: [], coldTimerId: 0, coldFlashActive: false, pqRevealTokens: [],
+        evalBefore: null, cfg: {}, hideName: true, over: false, endPly: line.moves.length,
+        handoff: null, side: '', gid: '', prefixSans: [], pbNew: false, cardStartMs: Date.now() - 50, msgTimerId: 0, prevLine: null
+      };
+      loadWorkoutCard();
+    };
+
+    // 2. Real line al_bf5_qd5 (b:f7-h8, b:c1-f4, r:d8, r:h8)
+    let alLine = ALL.find(l => l.id === 'al_bf5_qd5');
+    if (!alLine) {
+      // Fall back to DATA lookup if profile preset omits al group
+      const alGrp = DATA.find(g => g.id === 'al');
+      const rawAl = alGrp && alGrp.lines.find(l => l.id === 'al_bf5_qd5');
+      if (rawAl) {
+        let p = startPos(); const moves = [], keys = [], sans = [];
+        for (const s of rawAl.m.replace(/\\d+\\.+\\s*/g, '').trim().split(/\\s+/)) {
+          const lm = parseSAN(p, s); keys.push(posKey(p)); sans.push(moveToSAN(p, lm));
+          moves.push({ from: lm.from, to: lm.to, promo: lm.promo || '' }); p = makeMove(p, lm);
+        }
+        alLine = { id: rawAl.id, gid: 'al', side: 'w', moves, keys, sans, p: rawAl.p };
+      }
+    }
+    const alTokens = parsePlanQuizTokens(alLine).filter(t => t.startsWith('b:'));
+    loadCustomPq(alLine, {
+      pqKind: 'b',
+      pqAccepted: alTokens,
+      pqAcceptedArrows: new Set(['f7-h8', 'c1-f4']),
+      pqAcceptsArrows: true,
+      pqHintMove: { from: sqi('f7'), to: sqi('h8') }
+    });
+    const svgHiddenBefore = $('planSvg').innerHTML === '';
+    const hideIsoPq = S.workout.hideName === true && S.hideName === false;
+    // Tap the SECOND accepted token (c1 -> f4)
+    onTap(sqi('c1'));
+    onTap(sqi('f4'));
+    const alTap2Ok =
+      S.workout.cleared === 1 &&
+      S.workout.cur.pqRevealed === true &&
+      S.workout.pqRevealTokens.every(t => ovRe.test(t)) &&
+      S.workout.pqRevealTokens.length === 2 &&
+      $('planSvg').innerHTML.includes('<line');
+
+    // Drag/attemptMove on first token (f7 -> h8)
+    loadCustomPq(alLine, {
+      pqKind: 'b',
+      pqAccepted: alTokens,
+      pqAcceptedArrows: new Set(['f7-h8', 'c1-f4']),
+      pqAcceptsArrows: true,
+      pqHintMove: { from: sqi('f7'), to: sqi('h8') }
+    });
+    attemptMove(sqi('f7'), sqi('h8'));
+    const alDragOk = S.workout.cleared === 1 && S.workout.cur.pqRevealed === true && S.workout.results[0].san === 'b:f7-h8';
+
+    // 3. Empty origin square & opponent origin square taps + drags
+    const leafPos = S.pos;
+    let emptySq = -1, oppSq = -1;
+    for (let sq = 0; sq < 64; sq++) {
+      if (emptySq < 0 && !leafPos.b[sq]) emptySq = sq;
+      if (oppSq < 0 && leafPos.b[sq] && colorOf(leafPos.b[sq]) !== alLine.side) oppSq = sq;
+    }
+    const emptyName = sqNameOf(emptySq), oppName = sqNameOf(oppSq);
+    const dstName = emptyName === 'h8' ? 'g8' : 'h8';
+    const oppDst = oppName === 'e5' ? 'e4' : 'e5';
+
+    loadCustomPq(alLine, {
+      pqKind: 'b',
+      pqAccepted: ['b:' + emptyName + '-' + dstName],
+      pqAcceptedArrows: new Set([emptyName + '-' + dstName]),
+      pqAcceptsArrows: true
+    });
+    onTap(emptySq);
+    onTap(sqi(dstName));
+    const emptyTapOk = S.workout.cleared === 1 && S.workout.results[0].san === 'b:' + emptyName + '-' + dstName;
+
+    loadCustomPq(alLine, {
+      pqKind: 'g',
+      pqAccepted: ['g:' + oppName + '-' + oppDst],
+      pqAcceptedArrows: new Set([oppName + '-' + oppDst]),
+      pqAcceptsArrows: true
+    });
+    attemptPlanQuizInput(oppSq, sqi(oppDst), true);
+    const oppDragOk = S.workout.cleared === 1 && S.workout.results[0].san === 'g:' + oppName + '-' + oppDst;
+
+    // 4. r:<sq> single-tap (arrowless), mixed r:<sq> + r:<s1>-<s2> double-tap & drag
+    loadCustomPq(alLine, {
+      pqKind: 'r',
+      pqAccepted: ['r:d8'],
+      pqAcceptedSq: new Set(['d8']),
+      pqAcceptsSq: true,
+      pqAcceptsArrows: false
+    });
+    onTap(sqi('d8'));
+    const rSingleTapOk = S.workout.cleared === 1 && S.workout.results[0].san === 'r:d8' && $('planSvg').innerHTML.includes('<circle');
+
+    loadCustomPq(alLine, {
+      pqKind: 'r',
+      pqAccepted: ['r:d8', 'r:a1-h8'],
+      pqAcceptedSq: new Set(['d8']),
+      pqAcceptedArrows: new Set(['a1-h8']),
+      pqAcceptsSq: true,
+      pqAcceptsArrows: true
+    });
+    onTap(sqi('d8'));
+    const firstTapSelectsOnly = S.selSq === sqi('d8') && S.workout.cleared === 0;
+    onTap(sqi('d8'));
+    const rDoubleTapOk = firstTapSelectsOnly && S.workout.cleared === 1 && S.workout.results[0].san === 'r:d8';
+
+    loadCustomPq(alLine, {
+      pqKind: 'r',
+      pqAccepted: ['r:d8', 'r:a1-h8'],
+      pqAcceptedSq: new Set(['d8']),
+      pqAcceptedArrows: new Set(['a1-h8']),
+      pqAcceptsSq: true,
+      pqAcceptsArrows: true
+    });
+    attemptPlanQuizInput(sqi('a1'), sqi('h8'), true);
+    const rArrowDragOk = S.workout.cleared === 1 && S.workout.results[0].san === 'r:a1-h8';
+
+    // 5. Wrong attempt 1 keeps #planSvg hidden; wrong attempt 2 reveals valid OVERLAY_RE tokens
+    loadCustomPq(alLine, {
+      pqKind: 'b',
+      pqAccepted: alTokens,
+      pqAcceptedArrows: new Set(['f7-h8', 'c1-f4']),
+      pqAcceptsArrows: true
+    });
+    onTap(sqi('a2'));
+    onTap(sqi('a3'));
+    const miss1Ok = S.workout.fails === 1 && S.workout.cur.missed === true && S.workout.cur.pqRevealed === false && $('planSvg').innerHTML === '';
+    onTap(sqi('b2'));
+    onTap(sqi('b3'));
+    const miss2Ok = S.workout.fails === 2 && S.workout.cur.pqRevealed === true &&
+      S.workout.pqRevealTokens.every(t => ovRe.test(t)) &&
+      $('planSvg').innerHTML.includes('<line') &&
+      S.workout.results[0].reason === 'reveal' && S.workout.results[0].ok === false;
+
+    // 6. Struct fallback (3 distinct p.st choices when p.a has no valid tokens) + PQ_FALLBACK_STRUCTS
+    const origAll = ALL.slice();
+    let structFallbackOk = false;
+    let structGradeOk = false;
+    try {
+      const dummyBase = origAll.find(l => l.side === 'w' && isActiveLine(l) && tierOf(l) === 'core' && l.moves.length >= 4);
+      const stLine = Object.assign({}, dummyBase, { id: 'syn_pq_struct', p: { a: ['bad:token', 'g:z9'], st: 'Carlsbad' } });
+      ALL.length = 0;
+      ALL.push(stLine);
+      const qSt = buildPlanQuizQueue({ limit: 5 });
+      structFallbackOk =
+        qSt.length === 1 &&
+        qSt[0].pqMode === 'struct' &&
+        qSt[0].pqCorrectSt === 'Carlsbad' &&
+        Array.isArray(qSt[0].pqChoices) &&
+        qSt[0].pqChoices.length === 3 &&
+        new Set(qSt[0].pqChoices).size === 3 &&
+        qSt[0].pqChoices.includes('Carlsbad');
+
+      // Test attemptPlanQuizStruct right, wrong, and out-of-range
+      const cRight = Object.assign({}, qSt[0]);
+      const cWrong = Object.assign({}, qSt[0], { pqPickedIdx: -1, pqRevealed: false, missed: false });
+      const okIdx = cRight.pqChoices.indexOf('Carlsbad');
+      const badIdx = (okIdx + 1) % 3;
+      exitWorkout(true);
+      S.workout = {
+        kind: 'planquiz', sub: 'mix', queue: [cRight, cWrong], cur: cRight, idx: 0, total: 2,
+        cleared: 0, fails: 0, streak: 0, bestStreak: 0, fastMs: 0, results: [],
+        tempoSec: 0, deadlineAt: 0, pausedRemMs: 0, timerId: 0, lastTickSec: 3,
+        blindPlies: 0, fullBlind: false, fullBlindRun: false, frozenPos: null, virtualPos: null, shadowSans: [], shadowRevealed: false,
+        transposePlaying: false, altIdx: 0, playedAltSans: [], coldTimerId: 0, coldFlashActive: false, pqRevealTokens: [],
+        evalBefore: null, cfg: {}, hideName: true, over: false, endPly: stLine.moves.length,
+        handoff: null, side: '', gid: '', prefixSans: [], pbNew: false, cardStartMs: Date.now() - 20, msgTimerId: 0, prevLine: null
+      };
+      S.line = stLine;
+      attemptPlanQuizStruct(-1);
+      attemptPlanQuizStruct(99);
+      const oobNoop = S.workout.results.length === 0;
+      attemptPlanQuizStruct(okIdx);
+      const rightOk = S.workout.cleared === 1 && S.workout.streak === 1 && S.workout.results[0].ok === true;
+      // Advance to cWrong directly (clear msgTimerId)
+      if (S.workout.msgTimerId) { clearTimeout(S.workout.msgTimerId); S.workout.msgTimerId = 0; }
+      S.workout.idx = 1; S.workout.cur = cWrong; S.done = false;
+      attemptPlanQuizStruct(badIdx);
+      const wrongOk = S.workout.fails === 1 && S.workout.streak === 0 && cWrong.pqPickedIdx === badIdx && S.workout.results[1].ok === false;
+      structGradeOk = oobNoop && rightOk && wrongOk;
+      if (S.workout.msgTimerId) { clearTimeout(S.workout.msgTimerId); S.workout.msgTimerId = 0; }
+    } finally {
+      ALL.length = 0;
+      origAll.forEach(l => ALL.push(l));
+      exitWorkout(true);
+    }
+
+    // 7. WORKOUT_REC updates: pqRuns, pqPctBest, pqStreakBest (and lower run does not overwrite PBs)
+    const runPq = (wins) => {
+      const ok = startWorkout('planquiz', { limit: wins.length, pqKind: 'mix' });
+      if (!ok) return false;
+      for (let i = 0; i < wins.length; i++) {
+        const w = S.workout;
+        if (!w || w.over) break;
+        const card = w.cur;
+        if (card.pqMode === 'struct') {
+          const ci = card.pqChoices.indexOf(card.pqCorrectSt);
+          attemptPlanQuizStruct(wins[i] ? ci : (ci + 1) % card.pqChoices.length);
+        } else if (wins[i]) {
+          const tok = card.pqAccepted[0];
+          const spec = tok.slice(2);
+          if (spec.includes('-')) {
+            const [s1, s2] = spec.split('-');
+            attemptPlanQuizInput(sqi(s1), sqi(s2), true);
+          } else {
+            attemptPlanQuizInput(sqi(spec), sqi(spec), false);
+          }
+        } else {
+          // Two wrong inputs on an unrelated square
+          const pickBad = () => {
+            for (let sq = 0; sq < 64; sq++) {
+              const sn = sqNameOf(sq);
+              if (!card.pqAcceptedSq.has(sn) && ![...card.pqAcceptedArrows].some(a => a.endsWith('-' + sn))) return sq;
+            }
+            return 0;
+          };
+          const bq = pickBad();
+          attemptPlanQuizInput(bq, bq, false);
+          attemptPlanQuizInput(bq, bq, false);
+        }
+        if (w.msgTimerId) { clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+        advanceWorkoutCard();
+      }
+      exitWorkout(true);
+      return true;
+    };
+    const r1 = runPq([true, true]);
+    const recAfter1 = { pqRuns: WORKOUT_REC.pqRuns, pqPctBest: WORKOUT_REC.pqPctBest, pqStreakBest: WORKOUT_REC.pqStreakBest };
+    const r2 = runPq([true, false]);
+    const recAfter2 = { pqRuns: WORKOUT_REC.pqRuns, pqPctBest: WORKOUT_REC.pqPctBest, pqStreakBest: WORKOUT_REC.pqStreakBest };
+    const recOk = r1 && r2 &&
+      recAfter1.pqRuns === 1 && recAfter1.pqPctBest === 100 && recAfter1.pqStreakBest === 2 &&
+      recAfter2.pqRuns === 2 && recAfter2.pqPctBest === 100 && recAfter2.pqStreakBest === 2;
+
+    return {
+      parsedOk, svgHiddenBefore, hideIsoPq, alTap2Ok, alDragOk,
+      emptyTapOk, oppDragOk, rSingleTapOk, rDoubleTapOk, rArrowDragOk,
+      miss1Ok, miss2Ok, structFallbackOk, structGradeOk, recOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 planquiz check failed: ' + k));
+});
+
+test('M3 shadow: freeze 2p/4p, virtualPos castling/promo/ep, no null-crash moveToSAN, non-spoiling diagnoseTacticalSlip, fullBlindRun PB gate', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    WORKOUT_REC = sanitizeWorkoutRec({});
+
+    const buildLine = (id, sansList) => {
+      let p = startPos();
+      const moves = [], keys = [], sans = [];
+      for (const s of sansList) {
+        const lm = parseSAN(p, s);
+        if (!lm) throw new Error('Illegal shadow test SAN ' + s + ' in ' + id);
+        keys.push(posKey(p));
+        sans.push(moveToSAN(p, lm));
+        moves.push({ from: lm.from, to: lm.to, promo: lm.promo || '' });
+        p = makeMove(p, lm);
+      }
+      return { id, gid: 'sc', group: 'sc', name: id, side: 'w', t: 'core', k: '', moves, keys, sans };
+    };
+    const replayTo = (moves, n) => {
+      let p = startPos();
+      for (let i = 0; i < n; i++) p = makeMove(p, moves[i]);
+      return p;
+    };
+    const loadCustomShadow = (line, blindPlies, fullBlind) => {
+      exitWorkout(true);
+      const tp = line.moves.length - 1;
+      const fp = tp - blindPlies;
+      const card = makeWorkoutCard(line, fp, tp, tp + 1, { needHits: 1, tag: 'shadow' });
+      card.shadowPlies = blindPlies;
+      card.shadowSans = line.sans.slice(fp, tp);
+      card.shadowMoves = line.moves.slice(fp, tp);
+      S.workout = {
+        kind: 'shadow', sub: blindPlies + 'p', queue: [card], cur: card, idx: 0, total: 1,
+        cleared: 0, fails: 0, streak: 0, bestStreak: 0, fastMs: 0, results: [],
+        tempoSec: 0, deadlineAt: 0, pausedRemMs: 0, timerId: 0, lastTickSec: 3,
+        blindPlies, fullBlind: !!fullBlind, fullBlindRun: !!fullBlind,
+        frozenPos: null, virtualPos: null, shadowSans: [], shadowRevealed: false,
+        transposePlaying: false, altIdx: 0, playedAltSans: [], coldTimerId: 0, coldFlashActive: false, pqRevealTokens: [],
+        evalBefore: null, cfg: { blindPlies, fullBlind: !!fullBlind }, hideName: false, over: false, endPly: tp + 1,
+        handoff: null, side: '', gid: '', prefixSans: [], pbNew: false, cardStartMs: Date.now() - 20, msgTimerId: 0, prevLine: null
+      };
+      loadWorkoutCard();
+    };
+
+    // 1. Freeze 2p & 4p + #shadowBar chips + #moves hides intervening plies
+    startWorkout('shadow', { blindPlies: 2, limit: 2 });
+    const w2 = S.workout, c2 = w2.cur;
+    const freeze2Ok =
+      w2.blindPlies === 2 &&
+      c2.startPly === c2.targetPly - 2 &&
+      posKey(S.pos) === posKey(replayTo(c2.line.moves, c2.targetPly - 2)) &&
+      posKey(w2.virtualPos) === posKey(replayTo(c2.line.moves, c2.targetPly)) &&
+      w2.shadowSans.length === 2 &&
+      $('shadowBar').style.display === 'flex' &&
+      $('shadowBar').innerHTML.includes('wo-sh-chip') &&
+      !$('moves').innerHTML.includes('data-k="' + (c2.targetPly - 1) + '"') &&
+      !$('moves').innerHTML.includes('data-k="' + c2.targetPly + '"');
+    exitWorkout(true);
+
+    startWorkout('shadow', { blindPlies: 4, limit: 2 });
+    const w4 = S.workout, c4 = w4.cur;
+    const freeze4Ok =
+      w4.blindPlies === 4 &&
+      c4.startPly === c4.targetPly - 4 &&
+      posKey(S.pos) === posKey(replayTo(c4.line.moves, c4.targetPly - 4)) &&
+      posKey(w4.virtualPos) === posKey(replayTo(c4.line.moves, c4.targetPly)) &&
+      w4.shadowSans.length === 4;
+    exitWorkout(true);
+
+    // 2. Kingside castling (e1->g1) illegal on frozen S.pos, legal on virtualPos via onTap
+    const castleK = buildLine('sh_oo', ['e4', 'e5', 'Bc4', 'Nc6', 'Nf3', 'Be7', 'O-O']);
+    loadCustomShadow(castleK, 2, false);
+    const frozenBlocksOO = userMove(S.pos, sqi('e1'), sqi('g1')) === null;
+    const virtualAllowsOO = userMove(S.workout.virtualPos, sqi('e1'), sqi('g1')) !== null;
+    onTap(sqi('e1'));
+    onTap(sqi('g1'));
+    const castleKOk = frozenBlocksOO && virtualAllowsOO && S.workout.shadowRevealed === true &&
+      S.pos.b[sqi('g1')] === 'K' && S.pos.b[sqi('f1')] === 'R' && S.workout.cleared === 1;
+
+    // 3. Queenside castling (e1->c1) illegal on frozen S.pos, legal on virtualPos via attemptWorkoutMove
+    const castleQ = buildLine('sh_ooo', ['d4', 'd5', 'Nc3', 'Nf6', 'Bf4', 'Nc6', 'Qd2', 'e6', 'O-O-O']);
+    loadCustomShadow(castleQ, 2, false);
+    const frozenBlocksOOO = userMove(S.pos, sqi('e1'), sqi('c1')) === null;
+    attemptWorkoutMove(sqi('e1'), sqi('c1'));
+    const castleQOk = frozenBlocksOOO && S.workout.shadowRevealed === true &&
+      S.pos.b[sqi('c1')] === 'K' && S.pos.b[sqi('d1')] === 'R' && S.workout.cleared === 1;
+
+    // 4. Promotion (needsPromoChoice on virtualPos, promo modal & Q vs N validation)
+    const promoLine = buildLine('sh_promo', ['h4', 'a5', 'h5', 'a4', 'h6', 'a3', 'hxg7', 'Nh6', 'gxh8=Q']);
+    loadCustomShadow(promoLine, 2, false);
+    const frozenNoPromo = needsPromoChoice(S.pos, sqi('g7'), sqi('h8')) === false;
+    const virtualNeedsPromo = needsPromoChoice(S.workout.virtualPos, sqi('g7'), sqi('h8')) === true;
+    // Intercept #promoModal creation
+    const origAppend = document.body.appendChild;
+    let promoModalEl = null;
+    try {
+      document.body.appendChild = (el) => { if (el.id === 'promoModal') { promoModalEl = el; el.remove = () => { promoModalEl = null; }; } return el; };
+      attemptWorkoutMove(sqi('g7'), sqi('h8'));
+    } finally {
+      document.body.appendChild = origAppend;
+    }
+    const openedPromoModal = !!promoModalEl;
+    // Wrong underpromotion N rejected
+    attemptWorkoutMove(sqi('g7'), sqi('h8'), 'N');
+    const underpromoRejected = S.workout.fails === 1 && S.workout.cleared === 0 && !S.workout.shadowRevealed && S.msg.includes('gxh8=N');
+    // Correct promotion Q completes & reveals board (cleared stays 0 because of prior miss)
+    attemptWorkoutMove(sqi('g7'), sqi('h8'), 'Q');
+    const promoRevealedAfterMiss = S.workout.shadowRevealed === true && S.pos.b[sqi('h8')] === 'Q' && S.workout.cleared === 0 && S.workout.over === true;
+    // Clean promotion Q on fresh card clears with cleared === 1
+    loadCustomShadow(promoLine, 2, false);
+    attemptWorkoutMove(sqi('g7'), sqi('h8'), 'Q');
+    const promoOk = frozenNoPromo && virtualNeedsPromo && openedPromoModal && underpromoRejected && promoRevealedAfterMiss &&
+      S.workout.shadowRevealed === true && S.pos.b[sqi('h8')] === 'Q' && S.workout.cleared === 1;
+
+    // 5. En-passant (virtualPos.ep)
+    const epLine = buildLine('sh_ep', ['e4', 'a6', 'e5', 'd5', 'exd6']);
+    loadCustomShadow(epLine, 2, false);
+    const frozenNoEp = S.pos.ep === -1 && userMove(S.pos, sqi('e5'), sqi('d6')) === null;
+    const virtualHasEp = S.workout.virtualPos.ep === sqi('d6');
+    attemptWorkoutMove(sqi('e5'), sqi('d6'));
+    const epOk = frozenNoEp && virtualHasEp && S.workout.shadowRevealed === true &&
+      S.pos.b[sqi('d6')] === 'P' && S.pos.b[sqi('d5')] === null && S.workout.cleared === 1;
+
+    // 6. Wrong move from square EMPTY in frozen S.pos -> no null crash in moveToSAN + non-spoiling diagnoseTacticalSlip against virtualPos
+    const slipLine = buildLine('sh_slip', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
+    loadCustomShadow(slipLine, 2, false);
+    const originEmptyFrozen = S.pos.b[sqi('f3')] === null;
+    const badMv = userMove(S.workout.virtualPos, sqi('f3'), sqi('e5'));
+    const expMv = slipLine.moves[4];
+    const expDiag = diagnoseTacticalSlip(S.workout.virtualPos, badMv, expMv);
+    S.mode = 'learn'; // Verify tacDiff still renders in #mvNoteBox during shadow even if launched from Learn
+    attemptWorkoutMove(sqi('f3'), sqi('e5'));
+    const slipOk =
+      originEmptyFrozen &&
+      S.lastWrong && S.lastWrong.badSan === 'Nxe5' &&
+      S.tacDiff === expDiag &&
+      expDiag.length > 0 && expDiag.length <= 60 &&
+      !expDiag.includes('Bc4') && !/\\bc4\\b/i.test(expDiag) && !/\\bbishop\\b/i.test(expDiag) &&
+      $('mvNoteBox').textContent.includes(expDiag);
+    S.mode = 'drill';
+    exitWorkout(true);
+
+    // 7. fullBlind: true & fullBlindRun PB gate (toggling off mid-run prevents shBlindBest update even if toggled back on)
+    WORKOUT_REC = sanitizeWorkoutRec({});
+    const runShadowSolve = (opts, toggleMid) => {
+      const ok = startWorkout('shadow', opts);
+      if (!ok) return false;
+      const w = S.workout;
+      let blindChecks = true;
+      if (opts.fullBlind) {
+        blindChecks = w.fullBlind === true && w.fullBlindRun === true && $('board').classList.contains('wo-blind');
+        // Tapping an empty square must NOT be suppressed as an occupancy oracle
+        const emptySq = w.virtualPos.b.findIndex(x => !x);
+        onTap(emptySq);
+        blindChecks = blindChecks && S.selSq === emptySq;
+        S.selSq = -1;
+      }
+      if (toggleMid && $('woBlindTogBtn')) {
+        $('woBlindTogBtn').onclick();
+        blindChecks = blindChecks && w.fullBlind === false && w.fullBlindRun === false && !$('board').classList.contains('wo-blind');
+        // Flip back ON before finishing -> fullBlindRun must STAY false!
+        $('woBlindTogBtn').onclick();
+        blindChecks = blindChecks && w.fullBlind === true && w.fullBlindRun === false && $('board').classList.contains('wo-blind');
+      }
+      for (let i = 0; i < w.total; i++) {
+        if (w.over) break;
+        const m = S.line.moves[S.ply];
+        attemptWorkoutMove(m.from, m.to, m.promo);
+        if (w.msgTimerId) { clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+        advanceWorkoutCard();
+      }
+      exitWorkout(true);
+      return blindChecks;
+    };
+    const b1 = runShadowSolve({ blindPlies: 2, fullBlind: true, limit: 1 }, false);
+    const rec1 = { shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest };
+    const b2 = runShadowSolve({ blindPlies: 2, fullBlind: true, limit: 2 }, true);
+    const rec2 = { shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest };
+    const b3 = runShadowSolve({ blindPlies: 4, fullBlind: false, limit: 1 }, false);
+    const rec3 = { shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest };
+    const blindPbOk = b1 && b2 && b3 &&
+      rec1.shRuns === 1 && rec1.sh2Best === 1 && rec1.sh4Best === 0 && rec1.shBlindBest === 1 &&
+      rec2.shRuns === 2 && rec2.sh2Best === 2 && rec2.sh4Best === 0 && rec2.shBlindBest === 1 &&
+      rec3.shRuns === 3 && rec3.sh2Best === 2 && rec3.sh4Best === 1 && rec3.shBlindBest === 1;
+
+    return { freeze2Ok, freeze4Ok, castleKOk, castleQOk, promoOk, epOk, slipOk, blindPbOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 shadow check failed: ' + k));
+});
+
+test('M3 isolation, guards & WORKOUT_REC hygiene: byte-identical SRS stores across transpose/planquiz/shadow, <=2048B, excluded from REPS_V4, nav/blitz guards', () => {
+  const env = createAppEnv();
+  const fireKey = (key) => {
+    const fns = env.docListeners.get('keydown') || [];
+    let prevented = false;
+    const ev = { key, ctrlKey: false, metaKey: false, altKey: false, target: { tagName: 'BODY' }, preventDefault() { prevented = true; } };
+    fns.forEach(fn => fn(ev));
+    return prevented;
+  };
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const core = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.keys && l.keys.length >= 6);
+    const pk0 = core.keys[2];
+    ST[core.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, lapses: 1, leech: 0, due: now + DAY };
+    POS_M[pk0] = { ok: 3, S: 8, last: now - DAY, bad: 0, mv: moveKeyOf(core.moves[2]) };
+    POS_ERR[pk0] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 2, last: now - 1000, first: now - 5000 } } };
+    DAILY_STAT = { day: localDayKey(), snap: { v: 6, ids: [core.id], revIds: [core.id], newIds: [], newAllow: 5, rolled: 0, rolledRev: 0, rolledLearn: 0 } };
+    REVLOG = [{ id: core.id, ts: now - 3600000, st: 'review', q: 'good', maxSec: 4 }];
+    PATCHES = { [core.id]: { n: 'seed-note' } };
+    WORKOUT_REC = sanitizeWorkoutRec({});
+    if (typeof renderDailyBar === 'function') renderDailyBar();
+
+    const snap = () => ({
+      ST: JSON.stringify(ST),
+      POS_M: JSON.stringify(POS_M),
+      POS_ERR: JSON.stringify(POS_ERR),
+      DAILY_STAT: JSON.stringify(DAILY_STAT),
+      REVLOG: JSON.stringify(REVLOG),
+      PATCHES: JSON.stringify(PATCHES),
+    });
+    const before = snap();
+
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    let seq = 8000;
+    const pending = new Map();
+    window.setTimeout = (fn) => { const id = seq++; pending.set(id, fn); return id; };
+    window.clearTimeout = (id) => { pending.delete(id); };
+    const drainOne = () => {
+      const it = pending.entries().next();
+      if (it.done) return false;
+      pending.delete(it.value[0]);
+      it.value[1]();
+      return true;
+    };
+    const drainTranspose = () => {
+      let g = 0;
+      while (S.workout && S.workout.transposePlaying && pending.size && g++ < 50) drainOne();
+    };
+    const hitGuards = () => {
+      overrideLastGrade('easy');
+      overrideLastGrade('shaky');
+      const savedMistakes = S.mistakes, savedHint = S.usedHint, savedPly = S.ply, savedDone = S.done;
+      S.mistakes = 2; S.usedHint = true; S.done = false; S.graded = false;
+      penalizeIfDirty();
+      S.moveT0 = Date.now() - 15000;
+      recordMoveThinkTime();
+      S.mistakes = savedMistakes; S.usedHint = savedHint; S.ply = savedPly; S.done = savedDone;
+    };
+    const checkNavNoop = () => {
+      const beforeNav = { ply: S.ply, token: S.token, done: S.done, idx: S.workout.idx };
+      jumpToPly(0);
+      const mvEl = { dataset: { k: '0' }, closest: (sel) => sel === '.mv' ? mvEl : null };
+      $('moves').dispatchEvent({ type: 'click', target: mvEl });
+      const sqEl = { dataset: { i: '0' }, querySelector: () => null };
+      const pTarget = { closest: (sel) => sel === '.sq' ? sqEl : null };
+      $('board').dispatchEvent({ type: 'pointerdown', target: pTarget, button: 0, pointerId: 9, clientX: 220, clientY: 120 });
+      $('board').dispatchEvent({ type: 'pointerup', target: pTarget, button: 0, pointerId: 9, clientX: 80, clientY: 120 });
+      const afterNav = { ply: S.ply, token: S.token, done: S.done, idx: S.workout.idx };
+      return JSON.stringify(beforeNav) === JSON.stringify(afterNav);
+    };
+
+    const modeChecks = {};
+    try {
+      const runs = [
+        { name: 'transpose_replay', kind: 'transpose', cfg: { cold: false, limit: 2 } },
+        { name: 'transpose_cold', kind: 'transpose', cfg: { cold: true, limit: 2 } },
+        { name: 'planquiz', kind: 'planquiz', cfg: { pqKind: 'mix', limit: 2 } },
+        { name: 'shadow_2p', kind: 'shadow', cfg: { blindPlies: 2, fullBlind: false, limit: 2 } },
+        { name: 'shadow_4p_blind', kind: 'shadow', cfg: { blindPlies: 4, fullBlind: true, limit: 2 } },
+      ];
+      for (const r of runs) {
+        // Launch from Blitz to verify clean exit into drill
+        S.mode = 'blitz';
+        $('blitzHud').style.display = 'block';
+        $('drillBtns').style.display = 'none';
+        const ok = startWorkout(r.kind, r.cfg);
+        render();
+        const blitzExited = ok && S.mode === 'drill' && $('blitzHud').style.display === 'none' && $('drillBtns').style.display === 'flex';
+        drainTranspose();
+        const navOk = checkNavNoop();
+        hitGuards();
+
+        // Exercise restart & hint on first card without SRS mutation
+        const idx0 = S.workout.idx;
+        requestRestartLine();
+        drainTranspose();
+        const restartOk = S.workout.idx === idx0 && !S.graded;
+        if ($('hintBtn') && !$('hintBtn').disabled) $('hintBtn').click();
+
+        // Exercise 1 wrong move + solve all cards
+        let didSolve = true;
+        let steps = 0;
+        let didWrong = false;
+        while (S.workout && !S.workout.over && steps++ < 40) {
+          drainTranspose();
+          const w = S.workout;
+          if (!w || w.over) break;
+          if (w.kind === 'planquiz') {
+            const card = w.cur;
+            if (card.pqMode === 'struct') {
+              attemptPlanQuizStruct(card.pqChoices.indexOf(card.pqCorrectSt));
+            } else {
+              if (!didWrong) {
+                didWrong = true;
+                attemptPlanQuizInput(0, 0, false);
+              }
+              const spec = card.pqAccepted[0].slice(2);
+              if (spec.includes('-')) {
+                const [s1, s2] = spec.split('-');
+                attemptPlanQuizInput(sqi(s1), sqi(s2), true);
+              } else {
+                attemptPlanQuizInput(sqi(spec), sqi(spec), false);
+              }
+            }
+            if (w.msgTimerId) { clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+            advanceWorkoutCard();
+          } else {
+            const activePos = (w.kind === 'shadow' && w.virtualPos) ? w.virtualPos : S.pos;
+            const exp = S.line.moves[S.ply];
+            if (!exp) { didSolve = false; break; }
+            if (!didWrong) {
+              for (let f = 0; f < 64 && !didWrong; f++) {
+                const pc = activePos.b[f];
+                if (!pc || colorOf(pc) !== S.line.side) continue;
+                for (let t = 0; t < 64; t++) {
+                  const lm = userMove(activePos, f, t);
+                  if (lm && (lm.from !== exp.from || lm.to !== exp.to)) {
+                    attemptWorkoutMove(f, t, lm.promo);
+                    didWrong = true;
+                    break;
+                  }
+                }
+              }
+            }
+            attemptWorkoutMove(exp.from, exp.to, exp.promo);
+            if (w.msgTimerId) { clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+            if (!w.over) advanceWorkoutCard();
+          }
+        }
+        const finishedOk = !!S.workout && S.workout.over === true && didSolve;
+        exitWorkout(true);
+        pending.clear();
+        modeChecks[r.name] = blitzExited && navOk && restartOk && finishedOk;
+      }
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      exitWorkout(true);
+    }
+
+    const after = snap();
+    const diffKeys = Object.keys(before).filter(k => before[k] !== after[k]);
+    const recJson = JSON.stringify(WORKOUT_REC);
+    const encoded = encodeSave();
+    const decodedV4 = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
+    const encExcludes = !('workoutRec' in decodedV4) && !('workout' in decodedV4) && !('WORKOUT_REC' in decodedV4);
+
+    return {
+      byteIdentical: diffKeys.length === 0,
+      diffKeys,
+      modeChecks,
+      recJson,
+      encExcludes,
+      hasM3Stats: WORKOUT_REC.trRuns === 2 && WORKOUT_REC.pqRuns === 1 && WORKOUT_REC.shRuns === 2
+    };
+  })()`);
+
+  // Also confirm ArrowLeft / ArrowRight return false (do not preventDefault) during M3 workouts
+  for (const [kind, cfg] of [['transpose', { cold: true, limit: 1 }], ['planquiz', { limit: 1 }], ['shadow', { blindPlies: 2, limit: 1 }]]) {
+    const started = env.eval(`startWorkout(${JSON.stringify(kind)}, ${JSON.stringify(cfg)})`);
+    assert.strictEqual(started, true, 'guard test failed to start ' + kind);
+    const prevL = fireKey('ArrowLeft');
+    const prevR = fireKey('ArrowRight');
+    assert.strictEqual(prevL || prevR, false, 'Arrow keys must not fire during ' + kind);
+    env.eval('exitWorkout(true);');
+  }
+
+  assert.strictEqual(res.byteIdentical, true, 'M3 workouts mutated SRS stores: ' + res.diffKeys.join(','));
+  Object.entries(res.modeChecks).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 isolation/guard check failed for ' + k));
+  assert(Buffer.byteLength(res.recJson, 'utf8') <= 2048, 'WORKOUT_REC exceeds 2048 bytes');
+  assert.strictEqual(res.encExcludes, true, 'REPS_V4 encodeSave must exclude workoutRec/workout');
+  assert.strictEqual(res.hasM3Stats, true, 'expected M3 WORKOUT_REC run counters to update');
+});
+
+test('M3 fix P1-1: cleanupDrag clears DRAG, .drag-ghost nodes, and prevents phantom moves across all 4 mid-drag transitions', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // Track live DOM attach/remove for .drag-ghost nodes since makeEl().remove is a no-op
+    const origCreate = document.createElement;
+    document.createElement = function(tag) {
+      const el = origCreate.call(document, tag);
+      el.remove = function() {
+        const p = el.parentNode;
+        if (p && Array.isArray(p.children)) {
+          const i = p.children.indexOf(el);
+          if (i >= 0) p.children.splice(i, 1);
+        }
+        el.parentNode = null;
+      };
+      return el;
+    };
+    const countGhosts = () => document.body.children.filter(c => c && (/(?:^|\\s)drag-ghost(?:\\s|$)/.test(c.className || '') || (c.classList && c.classList.contains('drag-ghost')))).length;
+    const dragInfo = () => DRAG ? { dragging: !!DRAG.dragging, fromSq: DRAG.fromSq, isNull: false } : { dragging: false, fromSq: -1, isNull: true };
+    const isClean = () => {
+      const d = dragInfo();
+      return d.isNull && d.dragging === false && d.fromSq === -1 && countGhosts() === 0;
+    };
+    const sqCenter = (sq) => {
+      const flip = (S.line && S.line.side === 'b') !== S.flipped;
+      const r = Math.floor(sq / 8), f = sq % 8;
+      const rr = flip ? r : 7 - r;
+      const c = flip ? 7 - f : f;
+      return { x: c * 40 + 20, y: rr * 40 + 20 };
+    };
+    const findDraggableSq = (allowEmpty) => {
+      const shVirtual = !!(S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos && !S.workout.shadowRevealed);
+      const pos = shVirtual ? S.workout.virtualPos : S.pos;
+      if (allowEmpty) return 12;
+      for (let i = 0; i < 64; i++) {
+        const pc = pos.b[i];
+        if (pc && S.line && colorOf(pc) === S.line.side) return i;
+      }
+      return -1;
+    };
+    const startDrag = (sq, pointerId) => {
+      const pt = sqCenter(sq);
+      const sqEl = { dataset: { i: String(sq) }, querySelector: () => null };
+      const target = { closest: (sel) => sel === '.sq' ? sqEl : null };
+      $('board').dispatchEvent({ type: 'pointerdown', target, button: 0, pointerId, clientX: pt.x, clientY: pt.y });
+      // Move >= 8px to an adjacent square so DRAG.dragging becomes true and ghost spawns
+      const dx = pt.x > 160 ? -40 : 40;
+      $('board').dispatchEvent({ type: 'pointermove', target, button: 0, pointerId, clientX: pt.x + dx, clientY: pt.y });
+      return { pt, target };
+    };
+    const dropAt = (sq, pointerId) => {
+      const pt = sqCenter(sq);
+      $('board').dispatchEvent({ type: 'pointerup', target: {}, button: 0, pointerId, clientX: pt.x, clientY: pt.y });
+    };
+
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const origSI = window.setInterval, origCI = window.clearInterval;
+    const pendingT = new Map();
+    let seq = 9000;
+    window.setTimeout = (fn) => { const id = seq++; pendingT.set(id, fn); return id; };
+    window.clearTimeout = (id) => { pendingT.delete(id); };
+    window.setInterval = () => 9999;
+    window.clearInterval = () => {};
+
+    try {
+      // Case 1: Normal Drill mid-drag -> startWorkout('shadow', { blindPlies: 2, fullBlind: true })
+      const wLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.side === 'w');
+      S.mode = 'drill'; S.line = wLine; S.pos = startPos(); S.ply = 0; S.autoTo = 0;
+      S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.mistakes = 0;
+      const sq1 = findDraggableSq(false);
+      startDrag(sq1, 101);
+      const c1Active = !!DRAG && DRAG.dragging === true && DRAG.fromSq === sq1 && countGhosts() === 1;
+      const c1Started = startWorkout('shadow', { blindPlies: 2, fullBlind: true, limit: 2 });
+      const c1Clean = isClean();
+      exitWorkout(true);
+
+      // Case 2: planquiz arrow drag -> __handleAndroidBack() (exitWorkout)
+      const c2Started = startWorkout('planquiz', { pqKind: 'g', limit: 2 });
+      const sq2 = findDraggableSq(true);
+      startDrag(sq2, 102);
+      const c2Active = !!DRAG && DRAG.dragging === true && DRAG.fromSq === sq2 && S.workout && S.workout.cur && S.workout.cur.pqMode === 'arrow';
+      const backHandled = window.__handleAndroidBack();
+      const c2Clean = backHandled && !S.workout && isClean();
+      const plyAfterBack = S.ply, mistAfterBack = S.mistakes;
+      dropAt((sq2 + 8) % 64, 102);
+      const c2NoPhantom = S.ply === plyAfterBack && S.mistakes === mistAfterBack;
+
+      // Case 3: pressure timeout mid-drag -> Card 2 (no ghost, no phantom fail on Card 2)
+      const c3Started = startWorkout('pressure', { sub: 'blitz', limit: 3 });
+      const c3Has2 = !!(S.workout && S.workout.queue.length >= 2);
+      const sq3 = findDraggableSq(false);
+      startDrag(sq3, 103);
+      const c3Active = !!DRAG && DRAG.dragging === true && DRAG.fromSq === sq3 && countGhosts() === 1;
+      const expCard1 = S.line.moves[S.ply];
+      handlePressureTimeout();
+      const c3CleanAtTimeout = isClean();
+      const failsAfterTimeout = S.workout.fails;
+      advanceWorkoutCard();
+      const c3OnCard2 = S.workout.idx === 1 && isClean();
+      // Drop old Card 1 gesture onto Card 2 (including expCard1.to) — must NOT cause a phantom fail
+      dropAt(expCard1 ? expCard1.to : (sq3 + 16) % 64, 103);
+      const c3NoPhantom = S.workout.fails === failsAfterTimeout;
+      // Also verify loadWorkoutCard() directly cleans up an active drag via resetDrillTransientState()
+      const sq3b = findDraggableSq(false);
+      startDrag(sq3b, 104);
+      const c3bActive = !!DRAG && DRAG.dragging === true && countGhosts() === 1;
+      advanceWorkoutCard();
+      const c3bClean = isClean();
+      exitWorkout(true);
+
+      // Case 4a: switchProfile() mid-drag in normal Drill mode (calls startLine(true), not exitWorkout)
+      S.mode = 'drill'; S.line = wLine; S.pos = startPos(); S.ply = 0; S.autoTo = 0;
+      S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.mistakes = 0;
+      const sq4a = findDraggableSq(false);
+      startDrag(sq4a, 105);
+      const c4aActive = !!DRAG && DRAG.dragging === true && countGhosts() === 1;
+      const sw4a = switchProfile('yatta');
+      const c4aClean = sw4a && PROFILE_ID === 'yatta' && isClean();
+      const p4aPly = S.ply, p4aMist = S.mistakes;
+      dropAt((sq4a + 16) % 64, 105);
+      const c4aNoPhantom = S.ply === p4aPly && S.mistakes === p4aMist;
+
+      // Case 4b: switchProfile() mid-drag in active workout mode
+      const c4bStarted = startWorkout('pressure', { sub: 'blitz', limit: 2 });
+      const sq4b = findDraggableSq(false);
+      startDrag(sq4b, 106);
+      const c4bActive = !!DRAG && DRAG.dragging === true && countGhosts() === 1;
+      const sw4b = switchProfile('nara');
+      const c4bClean = sw4b && PROFILE_ID === 'nara' && !S.workout && isClean();
+
+      return {
+        c1: c1Active && c1Started && c1Clean,
+        c2: c2Started && c2Active && c2Clean && c2NoPhantom,
+        c3: c3Started && c3Has2 && c3Active && c3CleanAtTimeout && c3OnCard2 && c3NoPhantom && c3bActive && c3bClean,
+        c4a: c4aActive && c4aClean && c4aNoPhantom,
+        c4b: c4bStarted && c4bActive && c4bClean
+      };
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      window.setInterval = origSI;
+      window.clearInterval = origCI;
+      document.createElement = origCreate;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 P1-1 drag cleanup failed for ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });

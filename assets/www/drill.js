@@ -22,7 +22,10 @@ function dismissPromoModal(){
 const userTurn=()=>{
   if(S.sandbox) return true;
   if(S.workout){
-    if(S.workout.over || S.workout.msgTimerId) return false;
+    if(S.workout.over || S.workout.msgTimerId || S.workout.transposePlaying) return false;
+    if(S.workout.kind === 'planquiz'){
+      return !!(S.line && !S.done && !S.graded && S.workout.cur && S.workout.cur.pqMode === 'arrow');
+    }
     const endP = S.workout.endPly || (S.line ? S.line.moves.length : 0);
     return !!(S.line && !S.done && !S.graded && S.ply < endP && ((S.ply%2===0)?'w':'b')===S.line.side);
   }
@@ -193,6 +196,7 @@ function disarmRestartConfirm(noRender){
 }
 function resetDrillTransientState(opts){
   dismissPromoModal();
+  if(typeof cleanupDrag === 'function') cleanupDrag();
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
@@ -1001,6 +1005,7 @@ function captureRunPreSnapshots(line, now, minPly, opts){
 function startLine(fresh){
   if(S.workout){ exitWorkout(true); }
   dismissPromoModal();
+  if(typeof cleanupDrag === 'function') cleanupDrag();
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
@@ -1178,6 +1183,28 @@ function startLine(fresh){
 function step(){
   if(S.workout){
     if(S.workout.over) return;
+    if(S.workout.transposePlaying) return;
+    if(S.workout.kind === 'planquiz'){
+      const w = S.workout;
+      const card = w.cur;
+      w.cardStartMs = Date.now();
+      updateShotClockUi();
+      if(S.msgCls !== 'bad' && card){
+        if(card.pqMode === 'struct'){
+          setMsg('Plan Tap · Identify the defining pawn structure below', 'info');
+        } else if(card.pqKind === 'g'){
+          setMsg('Plan Tap · Tap/drag a pawn break (from -> to)', 'info');
+        } else if(card.pqKind === 'b'){
+          setMsg('Plan Tap · Tap/drag a piece route (from -> to)', 'info');
+        } else if(card.pqKind === 'r' && card.pqAcceptsArrows){
+          setMsg('Plan Tap · Double-tap a target square or drag a red arrow', 'info');
+        } else {
+          setMsg('Plan Tap · Tap a key target square', 'info');
+        }
+      }
+      render();
+      return;
+    }
     const endP = S.workout.endPly || (S.line ? S.line.moves.length : 0);
     if(!S.line || S.ply >= endP){ finish(); return; }
   }
@@ -1211,6 +1238,10 @@ function step(){
         } else if(w.kind === 'gauntlet'){
           const oppSan = (S.last && S.ply > 0 && S.line.sans[S.ply - 1]) ? S.line.sans[S.ply - 1] : '';
           setMsg('⚔️ Gauntlet · ' + (w.idx + 1) + '/' + w.queue.length + (oppSan ? (' · reply to ' + oppSan) : '') + ' — find your move', 'info');
+        } else if(w.kind === 'transpose'){
+          setMsg((w.cfg && w.cfg.cold ? 'Cold Board · ' : 'Transpose · ') + (w.idx + 1) + '/' + w.queue.length + ' — find the book move', 'info');
+        } else if(w.kind === 'shadow'){
+          setMsg('Shadow ' + w.blindPlies + '-Ply' + (w.fullBlind ? ' (Blind)' : '') + ' · ' + (w.idx + 1) + '/' + w.queue.length + ' — play after the chips', 'info');
         }
       }
       render();
@@ -1275,7 +1306,13 @@ function step(){
 function play(m, byUser){
   if(S.workout){
     const quietW = !byUser && S.ply < S.autoTo - 1;
-    S.pos=makeMove(S.pos,m); S.last=m; S.ply++; S.selSq=-1; S.hint=0;
+    if(S.workout.kind === 'shadow' && S.workout.virtualPos){
+      S.workout.shadowRevealed = true;
+      S.pos = makeMove(S.workout.virtualPos, m);
+    } else {
+      S.pos = makeMove(S.pos, m);
+    }
+    S.last=m; S.ply++; S.selSq=-1; S.hint=0;
     if(!quietW) beep('move');
     step();
     return;
@@ -1938,11 +1975,21 @@ function onTap(i){
     attemptMove(S.sbSelSq, i);
     return;
   }
+  if(S.workout && S.workout.kind === 'planquiz'){ onPlanQuizTap(i); return; }
   if(!userTurn()) return;
-  const p=S.pos.b[i], own=p&&colorOf(p)===S.line.side;
-  if(S.selSq<0){ if(own){S.selSq=i;render();} return; }
-  if(i===S.selSq){S.selSq=-1;render();return;}
-  if(own){S.selSq=i;render();return;}
+  const shVirtual = !!(S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos && !S.workout.shadowRevealed);
+  const shBlind = shVirtual && !!S.workout.fullBlind;
+  const activePos = shVirtual ? S.workout.virtualPos : S.pos;
+  if(shBlind){
+    if(S.selSq < 0){ S.selSq = i; render(); return; }
+    if(i === S.selSq){ S.selSq = -1; render(); return; }
+    attemptMove(S.selSq, i);
+    return;
+  }
+  const p = activePos.b[i], own = p && colorOf(p) === S.line.side;
+  if(S.selSq < 0){ if(own){ S.selSq = i; render(); } return; }
+  if(i === S.selSq){ S.selSq = -1; render(); return; }
+  if(own){ S.selSq = i; render(); return; }
   attemptMove(S.selSq, i);
 }
 
@@ -1960,10 +2007,14 @@ function squareAtPoint(x, y){
 }
 function cleanupDrag(){
   if(!DRAG) return;
+  const wasPq = !!(S.workout && S.workout.kind === 'planquiz' && DRAG.dragging);
   if(DRAG.ghost) DRAG.ghost.remove();
   if(DRAG.srcPcEl) DRAG.srcPcEl.classList.remove('dragging');
   if(DRAG.overEl) DRAG.overEl.classList.remove('drop-over');
   DRAG = null;
+  if(wasPq && typeof renderPlanArrows === 'function'){
+    renderPlanArrows((S.line && S.line.side === 'b') !== S.flipped);
+  }
 }
 
 // ======================= TRAINING STUDIO WORKOUT ENGINE (PHASE 1) =======================
@@ -1990,6 +2041,9 @@ function clearWorkoutTimer(){
   if(w){
     if(w.timerId){ clearInterval(w.timerId); w.timerId = 0; }
     if(w.msgTimerId){ clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+    if(w.coldTimerId){ clearTimeout(w.coldTimerId); w.coldTimerId = 0; }
+    w.coldFlashActive = false;
+    w.transposePlaying = false;
     w.deadlineAt = 0;
     w.pausedRemMs = 0;
   }
@@ -2033,6 +2087,7 @@ function handlePressureTimeout(){
   S.flash = exp ? exp.from : -1;
   S.hint = 2;
   S.selSq = -1;
+  if(typeof cleanupDrag === 'function') cleanupDrag();
   S.tacDiff = '';
   card.missed = true;
   card.hits = 0;
@@ -2457,6 +2512,313 @@ function buildPressureQueue(opts){
   }
   return dedupWorkoutCards(cards, limit);
 }
+
+// ======================= TRAINING STUDIO WORKOUT ENGINE (PHASE 2: M3) =======================
+const PQ_OVERLAY_RE = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+const PQ_FALLBACK_STRUCTS = ['Carlsbad', 'IQP', 'Closed Center', 'Open Center', 'Maroczy Bind'];
+
+function parsePlanQuizTokens(line){
+  const p = line && line.p;
+  if(!p || !Array.isArray(p.a)) return [];
+  const seen = new Set(), out = [];
+  for(let i = 0; i < p.a.length; i++){
+    const tok = p.a[i];
+    if(typeof tok !== 'string' || !PQ_OVERLAY_RE.test(tok) || seen.has(tok)) continue;
+    seen.add(tok);
+    out.push(tok);
+  }
+  return out;
+}
+function planQuizKindLabel(kind){
+  if(kind === 'g') return 'pawn break';
+  if(kind === 'b') return 'piece route';
+  if(kind === 'r') return 'target';
+  return 'structure';
+}
+function getPlanQuizCounts(opts){
+  const o = opts || {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  let arrows = 0, structOnly = 0;
+  for(let i = 0; i < ALL.length; i++){
+    const l = ALL[i];
+    if(!l || !isActiveLine(l) || tierOf(l) === 'off' || (gidFilter && l.gid !== gidFilter) || !l.p) continue;
+    if(parsePlanQuizTokens(l).length > 0) arrows++;
+    else if(typeof l.p.st === 'string' && l.p.st.trim()) structOnly++;
+  }
+  return { arrows, structOnly };
+}
+function buildPlanQuizQueue(opts){
+  const o = opts || {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const wantKind = (o.pqKind === 'g' || o.pqKind === 'b' || o.pqKind === 'r') ? o.pqKind : 'mix';
+  const limit = Math.max(1, Math.min(20, o.limit || 10));
+  const active = ALL.filter(l => l && isActiveLine(l) && tierOf(l) !== 'off' && (!gidFilter || l.gid === gidFilter) && Array.isArray(l.moves) && l.moves.length > 0 && l.p);
+  const allStructs = [], stSeen = new Set();
+  for(let i = 0; i < ALL.length; i++){
+    const st = (ALL[i] && ALL[i].p && typeof ALL[i].p.st === 'string') ? ALL[i].p.st.trim() : '';
+    if(st && !stSeen.has(st)){ stSeen.add(st); allStructs.push(st); }
+  }
+  const coreFirst = shuffleWorkoutArr(active.filter(l => tierOf(l) === 'core'))
+    .concat(shuffleWorkoutArr(active.filter(l => tierOf(l) !== 'core')));
+  const cards = [];
+  let rot = 0;
+  for(let i = 0; i < coreFirst.length && cards.length < limit; i++){
+    const l = coreFirst[i];
+    const valid = parsePlanQuizTokens(l);
+    const stName = (l.p && typeof l.p.st === 'string') ? l.p.st.trim() : '';
+    if(valid.length > 0 && o.pqMode !== 'struct'){
+      const kinds = ['g', 'b', 'r'].filter(k => valid.some(t => t.startsWith(k + ':')));
+      if(!kinds.length) continue;
+      let pickedKind = '';
+      if(wantKind !== 'mix'){
+        if(!kinds.includes(wantKind)) continue;
+        pickedKind = wantKind;
+      } else {
+        pickedKind = kinds[rot % kinds.length];
+        rot++;
+      }
+      const accepted = valid.filter(t => t.startsWith(pickedKind + ':'));
+      const acceptedSq = new Set();
+      const acceptedArrows = new Set();
+      let hintMove = null;
+      for(let j = 0; j < accepted.length; j++){
+        const spec = accepted[j].slice(2);
+        if(spec.includes('-')){
+          acceptedArrows.add(spec);
+          if(!hintMove){
+            const parts = spec.split('-');
+            hintMove = { from: sqi(parts[0]), to: sqi(parts[1]) };
+          }
+        } else {
+          acceptedSq.add(spec);
+        }
+      }
+      const c = makeWorkoutCard(l, l.moves.length, l.moves.length, l.moves.length, { needHits: 1, tag: 'planquiz-arrow' });
+      c.startPly = l.moves.length;
+      c.targetPly = l.moves.length;
+      c.endPly = l.moves.length;
+      c.pqMode = 'arrow';
+      c.pqKind = pickedKind;
+      c.pqAccepted = accepted;
+      c.pqAcceptedSq = acceptedSq;
+      c.pqAcceptedArrows = acceptedArrows;
+      c.pqAcceptsSq = acceptedSq.size > 0;
+      c.pqAcceptsArrows = acceptedArrows.size > 0;
+      c.pqHintMove = hintMove;
+      c.pqAttempts = 0;
+      c.pqRevealed = false;
+      c.pqCorrectSt = stName;
+      cards.push(c);
+    } else if(stName && (wantKind === 'mix' || o.pqMode === 'struct')){
+      const pool = allStructs.filter(s => s !== stName);
+      for(let f = 0; f < PQ_FALLBACK_STRUCTS.length && pool.length < 2; f++){
+        if(PQ_FALLBACK_STRUCTS[f] !== stName && !pool.includes(PQ_FALLBACK_STRUCTS[f])) pool.push(PQ_FALLBACK_STRUCTS[f]);
+      }
+      const distractors = shuffleWorkoutArr(pool).slice(0, 2);
+      const choices = shuffleWorkoutArr([stName].concat(distractors));
+      const c = makeWorkoutCard(l, l.moves.length, l.moves.length, l.moves.length, { needHits: 1, tag: 'planquiz-struct' });
+      c.startPly = l.moves.length;
+      c.targetPly = l.moves.length;
+      c.endPly = l.moves.length;
+      c.pqMode = 'struct';
+      c.pqKind = 'st';
+      c.pqAccepted = [];
+      c.pqAcceptsSq = false;
+      c.pqAcceptsArrows = false;
+      c.pqCorrectSt = stName;
+      c.pqChoices = choices;
+      c.pqPickedIdx = -1;
+      c.pqAttempts = 0;
+      c.pqRevealed = false;
+      cards.push(c);
+    }
+  }
+  return cards;
+}
+function matchPlanQuizInput(card, fromSq, toSq, isArrow){
+  if(!card || card.pqMode !== 'arrow') return null;
+  if(fromSq < 0 || fromSq > 63 || toSq < 0 || toSq > 63) return null;
+  const s1 = sqNameOf(fromSq), s2 = sqNameOf(toSq);
+  if(isArrow && fromSq !== toSq){
+    if(card.pqAcceptsArrows){
+      const key = s1 + '-' + s2;
+      if(card.pqAcceptedArrows && card.pqAcceptedArrows.has(key)) return card.pqKind + ':' + key;
+      return null;
+    }
+    if(card.pqKind === 'r' && card.pqAcceptsSq && card.pqAcceptedSq && card.pqAcceptedSq.has(s2)){
+      return 'r:' + s2;
+    }
+    return null;
+  }
+  if(card.pqKind === 'r' && card.pqAcceptsSq && card.pqAcceptedSq && card.pqAcceptedSq.has(s2)){
+    return 'r:' + s2;
+  }
+  return null;
+}
+function onPlanQuizTap(i){
+  const w = S.workout;
+  if(!w || w.over || w.msgTimerId || w.kind !== 'planquiz' || !w.cur || w.cur.pqMode !== 'arrow') return;
+  const card = w.cur;
+  if(card.pqKind === 'r' && card.pqAcceptsSq && !card.pqAcceptsArrows){
+    attemptPlanQuizInput(i, i, false);
+    return;
+  }
+  if(S.selSq < 0){
+    S.selSq = i;
+    if(typeof render === 'function') render();
+    return;
+  }
+  if(i === S.selSq){
+    if(card.pqKind === 'r' && card.pqAcceptsSq){
+      attemptPlanQuizInput(i, i, false);
+    } else {
+      S.selSq = -1;
+      if(typeof render === 'function') render();
+    }
+    return;
+  }
+  const fromSq = S.selSq;
+  S.selSq = -1;
+  attemptPlanQuizInput(fromSq, i, true);
+}
+function attemptPlanQuizInput(fromSq, toSq, isArrow){
+  const w = S.workout;
+  if(!w || w.over || w.msgTimerId || w.kind !== 'planquiz' || !w.cur || w.cur.pqMode !== 'arrow') return;
+  const card = w.cur;
+  const matched = matchPlanQuizInput(card, fromSq, toSq, isArrow);
+  const ms = Math.max(1, w.cardStartMs > 0 ? (Date.now() - w.cardStartMs) : 1);
+  S.selSq = -1;
+  if(matched){
+    card.pqRevealed = true;
+    w.pqRevealTokens = card.pqAccepted.slice();
+    const clean = !card.missed;
+    if(clean){ w.cleared++; w.streak++; if(w.streak > w.bestStreak) w.bestStreak = w.streak; }
+    else { w.streak = 0; }
+    w.results.push({ lineId: S.line ? S.line.id : '', pk: card.pk || '', ply: card.targetPly, san: matched, ok: clean, reason: clean ? 'clean' : 'retry', ms });
+    beep('ok'); haptic(16);
+    setMsg('OK ' + matched + (card.pqAccepted.length > 1 ? (' (all: ' + card.pqAccepted.join(', ') + ')') : ''), 'ok');
+    S.done = true;
+    if(typeof render === 'function') render();
+    const tk = S.token;
+    w.msgTimerId = setTimeout(()=>{
+      if(S.workout !== w || w.over || tk !== S.token) return;
+      w.msgTimerId = 0;
+      advanceWorkoutCard();
+    }, 900);
+    return;
+  }
+  card.pqAttempts = (card.pqAttempts || 0) + 1;
+  card.missed = true;
+  w.fails++;
+  w.streak = 0;
+  S.flash = toSq;
+  beep('bad'); haptic(18);
+  if(card.pqAttempts >= 2){
+    card.pqRevealed = true;
+    w.pqRevealTokens = card.pqAccepted.slice();
+    w.results.push({ lineId: S.line ? S.line.id : '', pk: card.pk || '', ply: card.targetPly, san: card.pqAccepted.join('/'), ok: false, reason: 'reveal', ms });
+    setMsg('Revealed: ' + card.pqAccepted.join(', '), 'bad');
+    S.done = true;
+    if(typeof render === 'function') render();
+    const tk = S.token;
+    w.msgTimerId = setTimeout(()=>{
+      if(S.workout !== w || w.over || tk !== S.token) return;
+      w.msgTimerId = 0;
+      S.flash = -1;
+      advanceWorkoutCard();
+    }, 1300);
+  } else {
+    setMsg('Not one of the marked ' + planQuizKindLabel(card.pqKind) + 's. Try again!', 'bad');
+    if(typeof render === 'function') render();
+    const tk = S.token;
+    setTimeout(()=>{ if(tk !== S.token) return; S.flash = -1; if(typeof render === 'function') render(); }, 420);
+  }
+}
+function attemptPlanQuizStruct(choiceIdx){
+  const w = S.workout;
+  if(!w || w.over || w.msgTimerId || w.kind !== 'planquiz' || !w.cur || w.cur.pqMode !== 'struct') return;
+  const card = w.cur;
+  if(!Array.isArray(card.pqChoices) || choiceIdx < 0 || choiceIdx >= card.pqChoices.length) return;
+  const pick = card.pqChoices[choiceIdx];
+  const ok = pick === card.pqCorrectSt;
+  const ms = Math.max(1, w.cardStartMs > 0 ? (Date.now() - w.cardStartMs) : 1);
+  card.pqPickedIdx = choiceIdx;
+  card.pqRevealed = true;
+  if(ok){ w.cleared++; w.streak++; if(w.streak > w.bestStreak) w.bestStreak = w.streak; beep('ok'); haptic(16); setMsg('OK Structure: ' + card.pqCorrectSt, 'ok'); }
+  else { card.missed = true; w.fails++; w.streak = 0; beep('bad'); haptic(18); setMsg('Structure is: ' + card.pqCorrectSt, 'bad'); }
+  w.results.push({ lineId: S.line ? S.line.id : '', pk: card.pk || '', ply: card.targetPly, san: card.pqCorrectSt, ok, reason: ok ? 'clean' : 'miss', ms });
+  S.done = true;
+  if(typeof render === 'function') render();
+  const tk = S.token;
+  w.msgTimerId = setTimeout(()=>{
+    if(S.workout !== w || w.over || tk !== S.token) return;
+    w.msgTimerId = 0;
+    advanceWorkoutCard();
+  }, ok ? 850 : 1200);
+}
+function buildShadowQueue(opts){
+  const o = opts || {};
+  const blindPlies = (o.blindPlies === 4 || o.plies === 4 || o.sub === '4' || o.sub === '4p') ? 4 : 2;
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const limit = Math.max(1, Math.min(20, o.limit || 10));
+  const now = Date.now();
+  const active = ALL.filter(l => l && isActiveLine(l) && tierOf(l) !== 'off' && (!gidFilter || l.gid === gidFilter) && Array.isArray(l.moves) && l.moves.length > blindPlies);
+  const coreFirst = shuffleWorkoutArr(active.filter(l => tierOf(l) === 'core'))
+    .concat(shuffleWorkoutArr(active.filter(l => tierOf(l) !== 'core')));
+  const cards = [];
+  for(let i = 0; i < coreFirst.length && cards.length < limit; i++){
+    const l = coreFirst[i];
+    const wt = l.side === 'w' ? 0 : 1;
+    let tp = pickKeyUserPly(l, now);
+    if(tp < blindPlies){
+      tp = -1;
+      for(let k = wt; k < l.moves.length; k += 2){
+        if(k >= blindPlies){ tp = k; break; }
+      }
+    }
+    if(tp < blindPlies || tp >= l.moves.length) continue;
+    if(((tp % 2 === 0) ? 'w' : 'b') !== l.side) continue;
+    const freezePly = tp - blindPlies;
+    const c = makeWorkoutCard(l, freezePly, tp, tp + 1, { needHits: 1, tag: 'shadow' });
+    c.shadowPlies = blindPlies;
+    c.shadowSans = l.sans.slice(freezePly, tp);
+    c.shadowMoves = l.moves.slice(freezePly, tp);
+    cards.push(c);
+  }
+  return cards;
+}
+function playTransposePrefixStep(){
+  const w = S.workout;
+  if(!w || w.over || w.kind !== 'transpose' || !w.cur) return;
+  const card = w.cur;
+  if(w.altIdx >= card.altMoves.length){
+    w.transposePlaying = false;
+    w.msgTimerId = 0;
+    if(posKey(S.pos) !== card.hubPk){ advanceWorkoutCard(); return; }
+    S.ply = card.targetPly;
+    S.autoTo = card.targetPly;
+    w.endPly = card.targetPly + 1;
+    step();
+    return;
+  }
+  const mv = card.altMoves[w.altIdx];
+  const lm = userMove(S.pos, mv.from, mv.to, mv.promo || undefined);
+  if(!lm){ w.transposePlaying = false; w.msgTimerId = 0; advanceWorkoutCard(); return; }
+  const mvSan = card.altSans[w.altIdx] || moveToSAN(S.pos, lm);
+  S.pos = makeMove(S.pos, lm);
+  S.last = lm;
+  w.playedAltSans.push(mvSan);
+  w.altIdx++;
+  if(w.altIdx < card.altMoves.length) beep('move');
+  setMsg('Transposing... (' + w.altIdx + '/' + card.altMoves.length + ')', 'info');
+  if(typeof render === 'function') render();
+  const tk = S.token;
+  w.msgTimerId = setTimeout(()=>{
+    if(S.workout !== w || w.over || tk !== S.token) return;
+    w.msgTimerId = 0;
+    playTransposePrefixStep();
+  }, 170);
+}
 function loadWorkoutCard(){
   const w = S.workout;
   if(!w || w.over) return;
@@ -2471,6 +2833,98 @@ function loadWorkoutCard(){
   S.pos = startPos();
   S.last = null;
   S.ply = 0;
+  S.done = false;
+  S.graded = false;
+  S.planRevealed = false;
+  S.planOpen = false;
+  S.planCollapsed = false;
+  w.pqRevealTokens = [];
+  w.playedAltSans = [];
+  w.altIdx = 0;
+  w.transposePlaying = false;
+  w.frozenPos = null;
+  w.virtualPos = null;
+  w.shadowSans = [];
+  w.shadowRevealed = false;
+  w.coldFlashActive = false;
+
+  if(w.kind === 'planquiz'){
+    for(let k = 0; k < card.line.moves.length; k++){
+      const mv = card.line.moves[k];
+      S.pos = makeMove(S.pos, mv);
+      S.last = mv;
+      S.ply++;
+    }
+    S.autoTo = S.ply;
+    w.endPly = S.ply;
+    setMsg('', '');
+    step();
+    return;
+  }
+  if(w.kind === 'shadow'){
+    const fp = Math.max(0, Math.min(card.startPly || 0, Math.max(0, card.line.moves.length - 1)));
+    for(let k = 0; k < fp; k++){
+      const mv = card.line.moves[k];
+      S.pos = makeMove(S.pos, mv);
+      S.last = mv;
+    }
+    const frozenPos = clonePos(S.pos);
+    let virtualPos = clonePos(frozenPos);
+    const shMoves = Array.isArray(card.shadowMoves) ? card.shadowMoves : card.line.moves.slice(fp, card.targetPly);
+    for(let k = 0; k < shMoves.length; k++){
+      virtualPos = makeMove(virtualPos, shMoves[k]);
+    }
+    w.frozenPos = frozenPos;
+    w.virtualPos = virtualPos;
+    w.shadowSans = Array.isArray(card.shadowSans) ? card.shadowSans.slice() : card.line.sans.slice(fp, card.targetPly);
+    w.blindPlies = card.shadowPlies || w.blindPlies || 2;
+    w.shadowRevealed = false;
+    S.ply = card.targetPly;
+    S.autoTo = card.targetPly;
+    w.endPly = card.targetPly + 1;
+    setMsg('', '');
+    step();
+    return;
+  }
+  if(w.kind === 'transpose' && Array.isArray(card.altMoves) && card.altMoves.length){
+    if(card.coldBoard){
+      let p = startPos(), lastMv = null;
+      const played = [];
+      for(let k = 0; k < card.altMoves.length; k++){
+        const mv = card.altMoves[k];
+        const lm = userMove(p, mv.from, mv.to, mv.promo || undefined);
+        if(!lm){ advanceWorkoutCard(); return; }
+        played.push(card.altSans[k] || moveToSAN(p, lm));
+        p = makeMove(p, lm);
+        lastMv = lm;
+      }
+      if(posKey(p) !== card.hubPk){ advanceWorkoutCard(); return; }
+      S.pos = p;
+      S.last = lastMv;
+      w.playedAltSans = played;
+      S.ply = card.targetPly;
+      S.autoTo = card.targetPly;
+      w.endPly = card.targetPly + 1;
+      w.coldFlashActive = true;
+      setMsg('', '');
+      const tk = S.token;
+      w.coldTimerId = setTimeout(()=>{
+        if(S.workout !== w || w.over || tk !== S.token) return;
+        w.coldTimerId = 0;
+        w.coldFlashActive = false;
+        S.last = null;
+        if(typeof render === 'function' && !isDrillUiPaused()) render();
+      }, 1100);
+      step();
+      return;
+    }
+    S.autoTo = 0;
+    w.endPly = card.targetPly + 1;
+    w.transposePlaying = true;
+    playTransposePrefixStep();
+    return;
+  }
+
   const sp = Math.max(0, Math.min(card.startPly || 0, Math.max(0, card.line.moves.length - 1)));
   for(let k = 0; k < sp; k++){
     const mv = card.line.moves[k];
@@ -2479,18 +2933,13 @@ function loadWorkoutCard(){
     S.ply++;
   }
   S.autoTo = sp;
-  S.done = false;
-  S.graded = false;
-  S.planRevealed = false;
-  S.planOpen = false;
-  S.planCollapsed = false;
   w.endPly = Math.max(sp + 1, Math.min(card.endPly || card.line.moves.length, card.line.moves.length));
   setMsg('', '');
   step();
 }
 function startWorkout(kind, cfg){
   const k = String(kind || '');
-  if(k !== 'pressure' && k !== 'cram' && k !== 'gauntlet'){
+  if(k !== 'pressure' && k !== 'cram' && k !== 'gauntlet' && k !== 'transpose' && k !== 'planquiz' && k !== 'shadow'){
     setMsg('Unknown workout mode.', 'info');
     if(typeof render === 'function') render();
     return false;
@@ -2535,6 +2984,46 @@ function startWorkout(kind, cfg){
       line: (pickHub.replies[0] && pickHub.replies[0].line) || null
     };
     sub = 'hub';
+  } else if(k === 'transpose'){
+    const hubs = (typeof collectTranspositionHubs === 'function')
+      ? collectTranspositionHubs(Object.assign({}, c, { limit: Math.max(1, Math.min(20, c.limit || 10)) }))
+      : [];
+    if(!hubs.length){
+      setMsg('No transposition hubs found in your active mix yet.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+    queue = hubs.map(h => {
+      const card = makeWorkoutCard(h.line, 0, h.targetPly, h.targetPly + 1, { needHits: 1, tag: 'transpose' });
+      card.altMoves = h.altMoves.slice();
+      card.altSans = h.altSans.slice();
+      card.hubPk = h.hubPk;
+      card.expMove = h.expMove;
+      card.expMoveKey = h.expMoveKey;
+      card.source = h.source;
+      card.crossGid = h.crossGid;
+      card.altGroupName = h.altGroupName;
+      card.coldBoard = (c.cold === true);
+      return card;
+    });
+    sub = c.cold === true ? 'cold' : 'replay';
+  } else if(k === 'planquiz'){
+    queue = buildPlanQuizQueue(c);
+    if(!queue.length){
+      setMsg('No lines with plan arrows or pawn structures found in your active mix.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+    sub = (c.pqKind === 'g' || c.pqKind === 'b' || c.pqKind === 'r') ? c.pqKind : 'mix';
+  } else if(k === 'shadow'){
+    const bp = (c.blindPlies === 4 || c.plies === 4 || c.sub === '4' || c.sub === '4p') ? 4 : 2;
+    queue = buildShadowQueue(Object.assign({}, c, { blindPlies: bp }));
+    if(!queue.length){
+      setMsg('No active lines long enough for Shadow ' + bp + '-Ply yet.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+    sub = bp + 'p';
   }
   const prevLine = S.workout ? S.workout.prevLine : S.line;
   if(!S.workout) penalizeIfDirty();
@@ -2570,10 +3059,22 @@ function startWorkout(kind, cfg){
     pausedRemMs: 0,
     timerId: 0,
     lastTickSec: 3,
-    blindPlies: 0,
+    blindPlies: (k === 'shadow' && (c.blindPlies === 4 || c.plies === 4 || c.sub === '4' || c.sub === '4p')) ? 4 : ((k === 'shadow') ? 2 : 0),
+    fullBlind: (k === 'shadow' && c.fullBlind === true),
+    fullBlindRun: (k === 'shadow' && c.fullBlind === true),
+    frozenPos: null,
+    virtualPos: null,
+    shadowSans: [],
+    shadowRevealed: false,
+    transposePlaying: false,
+    altIdx: 0,
+    playedAltSans: [],
+    coldTimerId: 0,
+    coldFlashActive: false,
+    pqRevealTokens: [],
     evalBefore: null,
     cfg: c,
-    hideName: k === 'gauntlet',
+    hideName: (k === 'gauntlet' || k === 'transpose' || k === 'planquiz'),
     over: false,
     endPly: 0,
     handoff,
@@ -2624,12 +3125,18 @@ function advanceWorkoutCard(){
 }
 function attemptWorkoutMove(fromSq, toSq, chosenPromo){
   const w = S.workout;
-  if(!w || w.over || w.msgTimerId || !userTurn()) return;
-  if(!chosenPromo && typeof needsPromoChoice === 'function' && needsPromoChoice(S.pos, fromSq, toSq)){
-    promptPromotionChoice(S.pos.turn, pr => attemptWorkoutMove(fromSq, toSq, pr));
+  if(!w || w.over || w.msgTimerId || w.transposePlaying) return;
+  if(w.kind === 'planquiz'){
+    attemptPlanQuizInput(fromSq, toSq, fromSq !== toSq);
     return;
   }
-  const m = userMove(S.pos, fromSq, toSq, chosenPromo);
+  if(!userTurn()) return;
+  const activePos = (w.kind === 'shadow' && w.virtualPos) ? w.virtualPos : S.pos;
+  if(!chosenPromo && typeof needsPromoChoice === 'function' && needsPromoChoice(activePos, fromSq, toSq)){
+    promptPromotionChoice(activePos.turn, pr => attemptWorkoutMove(fromSq, toSq, pr));
+    return;
+  }
+  const m = userMove(activePos, fromSq, toSq, chosenPromo);
   if(!m){
     S.flash = toSq; S.selSq = -1; beep('bad');
     if(typeof render === 'function') render();
@@ -2639,7 +3146,7 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
   }
   const exp = (S.line && S.line.moves) ? S.line.moves[S.ply] : null;
   if(!exp) return;
-  if(m.from === exp.from && m.to === exp.to && (m.promo || 'Q') === (exp.promo || 'Q')){
+  if(m.from === exp.from && m.to === exp.to && (m.promo || '') === (exp.promo || '')){
     if(isWorkoutClocked(w)){
       const remMs = w.deadlineAt > 0 ? Math.max(0, w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
       stopWorkoutIntervalOnly(w);
@@ -2655,13 +3162,12 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     setMsg('✅ ' + S.line.sans[S.ply], 'ok');
     play(exp, true);
   } else {
-    const badSan = moveToSAN(S.pos, m);
+    const badSan = moveToSAN(activePos, m);
     if(w.cur) w.cur.missed = true;
     S.mistakes++;
     if(S.plyMissed) S.plyMissed.add(S.ply);
     w.fails++;
     w.streak = 0;
-    const activePos = (w.kind === 'shadow' && w.virtualPos) ? w.virtualPos : S.pos;
     const wrongObj = { ply: S.ply, pos: clonePos(activePos), move: m, badSan, expectedSan: S.line.sans[S.ply] };
     S.lastWrong = wrongObj;
     if(!S.firstWrong) S.firstWrong = wrongObj;
@@ -2730,11 +3236,12 @@ function finishWorkoutCard(){
   }
   if(typeof render === 'function') render();
   const tk = S.token;
+  const advDelay = w.kind === 'shadow' ? 850 : 450;
   w.msgTimerId = setTimeout(()=>{
     if(S.workout !== w || w.over || tk !== S.token) return;
     w.msgTimerId = 0;
     advanceWorkoutCard();
-  }, 450);
+  }, advDelay);
 }
 function completeWorkoutRun(){
   const w = S.workout;
@@ -2765,6 +3272,24 @@ function completeWorkoutRun(){
       WORKOUT_REC.gaRuns = (WORKOUT_REC.gaRuns || 0) + 1;
       if(w.cleared > (WORKOUT_REC.gaCleanBest || 0)){ WORKOUT_REC.gaCleanBest = w.cleared; pbNew = true; }
       if(w.total >= 2 && w.cleared === w.total) WORKOUT_REC.gaHubsCleared = (WORKOUT_REC.gaHubsCleared || 0) + 1;
+    } else if(w.kind === 'transpose'){
+      WORKOUT_REC.trRuns = (WORKOUT_REC.trRuns || 0) + 1;
+      if(w.bestStreak > (WORKOUT_REC.trStreakBest || 0)){ WORKOUT_REC.trStreakBest = w.bestStreak; pbNew = true; }
+      if(w.cfg && w.cfg.cold === true && w.cleared > (WORKOUT_REC.trColdBest || 0)){ WORKOUT_REC.trColdBest = w.cleared; pbNew = true; }
+    } else if(w.kind === 'planquiz'){
+      WORKOUT_REC.pqRuns = (WORKOUT_REC.pqRuns || 0) + 1;
+      const okCnt = w.results.filter(r => r && r.ok).length;
+      const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
+      if(pct > (WORKOUT_REC.pqPctBest || 0)){ WORKOUT_REC.pqPctBest = pct; pbNew = true; }
+      if(w.bestStreak > (WORKOUT_REC.pqStreakBest || 0)){ WORKOUT_REC.pqStreakBest = w.bestStreak; pbNew = true; }
+    } else if(w.kind === 'shadow'){
+      WORKOUT_REC.shRuns = (WORKOUT_REC.shRuns || 0) + 1;
+      if(w.blindPlies === 4){
+        if(w.cleared > (WORKOUT_REC.sh4Best || 0)){ WORKOUT_REC.sh4Best = w.cleared; pbNew = true; }
+      } else {
+        if(w.cleared > (WORKOUT_REC.sh2Best || 0)){ WORKOUT_REC.sh2Best = w.cleared; pbNew = true; }
+      }
+      if(w.fullBlindRun && w.cleared > (WORKOUT_REC.shBlindBest || 0)){ WORKOUT_REC.shBlindBest = w.cleared; pbNew = true; }
     }
     w.pbNew = pbNew;
     if(typeof saveWorkoutRec === 'function') saveWorkoutRec();

@@ -1032,7 +1032,7 @@ function parsePgnTs(headers){
 function extractPgnGameId(headers, sans){
   const hObj = (headers && typeof headers === 'object') ? headers : {};
   const site = (hObj.Site || '').trim();
-  const liHostRe = /^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?(?:\/|$)/i;
+  const liHostRe = /^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?(?:[/?#]|$)/i;
   const reserved = new Set([
     'study','game','export','training','analysis','broadcast','tournament','swiss',
     'practice','embed','paste','coach','forum','players','tv','editor','puzzles',
@@ -1528,18 +1528,27 @@ function analyzeGames(rawOrGames, user, filterOpt){
       const trGid = trLine ? trLine.gid : gid;
       const trTurn = (trPly % 2 === 0) ? 'w' : 'b';
       let trReturnSan = sans[trPly] || '';
+      let trReturnMv = null;
       if(trTurn === side){
         const trIdx = (trLine && trLine.keys) ? trLine.keys.indexOf(keys[trPly]) : -1;
-        trReturnSan = (trIdx >= 0 && trLine.sans && trLine.sans[trIdx])
-          ? trLine.sans[trIdx]
-          : ((trEnts && trEnts[0] && trEnts[0].san) || sans[trPly] || '');
+        if(trIdx >= 0 && trLine.moves && trLine.moves[trIdx]){
+          trReturnSan = (trLine.sans && trLine.sans[trIdx]) || trReturnSan;
+          trReturnMv = trLine.moves[trIdx];
+        } else if(trEnts && trEnts[0]){
+          trReturnSan = trEnts[0].san || trReturnSan;
+          trReturnMv = trEnts[0].move || null;
+        }
       }
+      const trReturnMoveKey = (trReturnMv && typeof moveKeyOf === 'function') ? moveKeyOf(trReturnMv) : '';
+      const trReturnPrefix = sans.slice(0, trPly);
+      const trReturnMoves = moves.slice(0, trPly).map(m => ({ from: m.from, to: m.to, promo: m.promo || '' }));
       let tr = res.transpositions.get(gapKey);
       if(!tr){
         tr = {
           key: gapKey, hubPk, returnPk: keys[trPly], returnPly: trPly,
           movesToReturn: Math.ceil((trPly - dev) / 2),
           side, dev, gapPly, prefix: sans.slice(0, gapPly), oppMove: sans[dev],
+          returnPrefix: trReturnPrefix, returnMoves: trReturnMoves, returnMoveKey: trReturnMoveKey,
           returnSan: trReturnSan, gid: trGid, replies: {},
           count: 0, scored: 0, scoreN: 0, lastTs: 0, line: trLine
         };
@@ -1548,6 +1557,9 @@ function analyzeGames(rawOrGames, user, filterOpt){
         tr.returnPk = keys[trPly];
         tr.returnPly = trPly;
         tr.movesToReturn = Math.ceil((trPly - dev) / 2);
+        tr.returnPrefix = trReturnPrefix;
+        tr.returnMoves = trReturnMoves;
+        tr.returnMoveKey = trReturnMoveKey;
         tr.returnSan = trReturnSan;
         if(trLine) tr.line = trLine;
         tr.gid = trGid;
@@ -1754,6 +1766,249 @@ function recomputeGameScan(){
     GAME_SCAN = null;
   }
   return GAME_SCAN;
+}
+
+function verifyAltPrefixToKey(altMoves, targetPk){
+  if(!Array.isArray(altMoves) || !altMoves.length || typeof targetPk !== 'string' || !targetPk) return null;
+  let pos = startPos();
+  const outMoves = [], outSans = [];
+  for(let i = 0; i < altMoves.length; i++){
+    const raw = altMoves[i];
+    let lm = null;
+    if(typeof raw === 'string'){
+      lm = parseSAN(pos, raw);
+    } else if(raw && typeof raw === 'object' && Number.isInteger(raw.from) && Number.isInteger(raw.to)){
+      lm = userMove(pos, raw.from, raw.to, raw.promo || undefined);
+    }
+    if(!lm) return null;
+    outSans.push(moveToSAN(pos, lm));
+    outMoves.push({ from: lm.from, to: lm.to, promo: lm.promo || '' });
+    pos = makeMove(pos, lm);
+  }
+  if(posKey(pos) !== targetPk) return null;
+  return { moves: outMoves, sans: outSans, pos };
+}
+
+// Keyed strictly by side + '|' + posKey and expected reply moveKeyOf(m) (never raw SAN, avoiding Ncb4 collisions).
+function collectTranspositionHubs(opts){
+  const o = opts || {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const sideFilter = (o.side === 'w' || o.side === 'b') ? o.side : '';
+  const now = Date.now();
+  const tierRank = l => { const tr = tierOf(l); return tr === 'core' ? 0 : (tr === 'extra' ? 1 : (tr === 'alt' ? 2 : 3)); };
+  const activeLines = ALL.filter(l =>
+    l && isActiveLine(l) && tierOf(l) !== 'off' &&
+    (!gidFilter || l.gid === gidFilter) &&
+    (!sideFilter || l.side === sideFilter) &&
+    Array.isArray(l.moves) && Array.isArray(l.keys) && l.moves.length >= 3
+  );
+  const byId = new Map(activeLines.map(l => [l.id, l]));
+  const hubsMap = new Map();
+  const mvSig = arr => arr.map(m => moveKeyOf(m)).join(',');
+
+  const addHubCandidate = (side, hubPk, canonLine, targetPly, altRawMoves, meta) => {
+    if(!canonLine || !Array.isArray(canonLine.moves) || !Array.isArray(canonLine.keys)) return;
+    if(targetPly < 2 || targetPly >= canonLine.moves.length) return;
+    if(((targetPly % 2 === 0) ? 'w' : 'b') !== side) return;
+    if(canonLine.keys[targetPly] !== hubPk) return;
+    const expMove = canonLine.moves[targetPly];
+    const expMoveKey = moveKeyOf(expMove);
+    if(!expMoveKey) return;
+    const canonPrefixSig = mvSig(canonLine.moves.slice(0, targetPly));
+    const verified = verifyAltPrefixToKey(altRawMoves, hubPk);
+    if(!verified) return;
+    const altPrefixSig = mvSig(verified.moves);
+    if(!altPrefixSig || altPrefixSig === canonPrefixSig) return;
+    const hubKey = side + '|' + hubPk;
+    let hub = hubsMap.get(hubKey);
+    const altObj = {
+      altMoves: verified.moves,
+      altSans: verified.sans,
+      altPrefixSig,
+      altLineId: meta.altLineId || '',
+      altGid: meta.altGid || '',
+      altGroupName: meta.altGroupName || '',
+      crossGid: !!(meta.altGid && meta.altGid !== canonLine.gid),
+      sameExpMove: meta.sameExpMove !== false,
+      source: meta.source || 'rep',
+      gameCount: meta.gameCount || 0
+    };
+    if(!hub){
+      hub = {
+        hubKey,
+        hubPk,
+        side,
+        gid: canonLine.gid,
+        line: canonLine,
+        targetPly,
+        expMove: { from: expMove.from, to: expMove.to, promo: expMove.promo || '' },
+        expMoveKey,
+        canonPrefixSig,
+        alts: [],
+        altSigSet: new Set()
+      };
+      hubsMap.set(hubKey, hub);
+    } else if(tierRank(canonLine) < tierRank(hub.line)){
+      hub.line = canonLine;
+      hub.gid = canonLine.gid;
+      hub.targetPly = targetPly;
+      hub.expMove = { from: expMove.from, to: expMove.to, promo: expMove.promo || '' };
+      hub.expMoveKey = expMoveKey;
+      hub.canonPrefixSig = canonPrefixSig;
+    }
+    if(!hub.altSigSet.has(altPrefixSig) && altPrefixSig !== hub.canonPrefixSig){
+      hub.altSigSet.add(altPrefixSig);
+      hub.alts.push(altObj);
+    } else if(meta.source === 'game'){
+      const ex = hub.alts.find(a => a.altPrefixSig === altPrefixSig);
+      if(ex){ ex.source = 'game'; ex.gameCount = Math.max(ex.gameCount, meta.gameCount || 1); }
+    }
+  };
+
+  // Source 1: GAME_SCAN.transpositions (real games, highest priority)
+  if(typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.transpositions && typeof GAME_SCAN.transpositions.forEach === 'function'){
+    GAME_SCAN.transpositions.forEach(tr => {
+      if(!tr || !tr.returnPk || (tr.side !== 'w' && tr.side !== 'b')) return;
+      if(sideFilter && tr.side !== sideFilter) return;
+      let canonLine = (tr.line && tr.line.id && byId.get(tr.line.id)) || null;
+      if(!canonLine && typeof ACTIVE_POS_INDEX !== 'undefined' && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[tr.side]){
+        const ents = ACTIVE_POS_INDEX[tr.side].get(tr.returnPk) || [];
+        const cands = [];
+        for(let ei = 0; ei < ents.length; ei++){
+          const ls = ents[ei].lines || [];
+          for(let li = 0; li < ls.length; li++){
+            const item = ls[li];
+            if(item && item.l && byId.has(item.l.id)) cands.push(item.l);
+          }
+        }
+        cands.sort((a, b) => tierRank(a) - tierRank(b));
+        canonLine = cands[0] || null;
+      }
+      if(!canonLine) return;
+      const rIdx = canonLine.keys.indexOf(tr.returnPk);
+      if(rIdx < 0 || rIdx >= canonLine.moves.length) return;
+      const rawAlt = (Array.isArray(tr.returnMoves) && tr.returnMoves.length)
+        ? tr.returnMoves.slice()
+        : ((Array.isArray(tr.returnPrefix) && tr.returnPrefix.length) ? tr.returnPrefix.slice() : null);
+      if(!rawAlt || !rawAlt.length) return;
+      let targetPly = rIdx;
+      let targetPk = tr.returnPk;
+      if(((rIdx % 2 === 0) ? 'w' : 'b') !== tr.side){
+        if(rIdx + 1 >= canonLine.moves.length) return;
+        const oppMv = canonLine.moves[rIdx];
+        rawAlt.push({ from: oppMv.from, to: oppMv.to, promo: oppMv.promo || '' });
+        targetPly = rIdx + 1;
+        targetPk = canonLine.keys[targetPly];
+      }
+      addHubCandidate(tr.side, targetPk, canonLine, targetPly, rawAlt, {
+        source: 'game',
+        gameCount: tr.count || 1,
+        altLineId: '',
+        altGid: tr.gid || '',
+        altGroupName: 'Your Game',
+        sameExpMove: true
+      });
+    });
+  }
+
+  // Source 2: Repertoire-internal move-order transpositions (100% offline)
+  const occByPos = new Map();
+  for(let i = 0; i < activeLines.length; i++){
+    const l = activeLines[i];
+    const wt = l.side === 'w' ? 0 : 1;
+    for(let k = wt; k < l.moves.length; k += 2){
+      if(k < 2) continue;
+      const pk = l.keys[k];
+      if(!pk) continue;
+      const mk = moveKeyOf(l.moves[k]);
+      if(!mk) continue;
+      const key = l.side + '|' + pk;
+      let arr = occByPos.get(key);
+      if(!arr){ arr = []; occByPos.set(key, arr); }
+      arr.push({
+        line: l,
+        k,
+        mk,
+        prefixSig: mvSig(l.moves.slice(0, k))
+      });
+    }
+  }
+  occByPos.forEach((arr, key) => {
+    if(arr.length < 2) return;
+    const sep = key.indexOf('|');
+    const side = key.slice(0, sep);
+    const hubPk = key.slice(sep + 1);
+    const sorted = arr.slice().sort((a, b) => tierRank(a.line) - tierRank(b.line) || a.k - b.k);
+    const canon = sorted[0];
+    const altCands = sorted.slice(1).filter(x => x.prefixSig !== canon.prefixSig && x.mk === canon.mk);
+    if(!altCands.length) return;
+    const cFirst = canon.prefixSig.split(',').slice(0, 2).join(',');
+    altCands.sort((a, b) => {
+      const ac = a.line.gid !== canon.line.gid ? 1 : 0;
+      const bc = b.line.gid !== canon.line.gid ? 1 : 0;
+      if(ac !== bc) return bc - ac;
+      const ad = a.prefixSig.split(',').slice(0, 2).join(',') !== cFirst ? 1 : 0;
+      const bd = b.prefixSig.split(',').slice(0, 2).join(',') !== cFirst ? 1 : 0;
+      return bd - ad;
+    });
+    for(let j = 0; j < Math.min(3, altCands.length); j++){
+      const alt = altCands[j];
+      addHubCandidate(side, hubPk, canon.line, canon.k, alt.line.moves.slice(0, alt.k), {
+        source: 'rep',
+        gameCount: 0,
+        altLineId: alt.line.id,
+        altGid: alt.line.gid,
+        altGroupName: alt.line.group || alt.line.gid || '',
+        sameExpMove: alt.mk === canon.mk
+      });
+    }
+  });
+
+  const hubs = [];
+  hubsMap.forEach(h => {
+    const validAlts = h.alts.filter(a => a.altPrefixSig !== h.canonPrefixSig);
+    if(!validAlts.length) return;
+    if(o.hubPk && h.hubPk !== o.hubPk) return;
+    validAlts.sort((a, b) => {
+      const ag = a.source === 'game' ? 1 : 0;
+      const bg = b.source === 'game' ? 1 : 0;
+      if(ag !== bg) return bg - ag;
+      if(a.gameCount !== b.gameCount) return b.gameCount - a.gameCount;
+      if(a.crossGid !== b.crossGid) return (b.crossGid ? 1 : 0) - (a.crossGid ? 1 : 0);
+      return 0;
+    });
+    const bestAlt = validAlts[0];
+    const isGame = bestAlt.source === 'game';
+    const weakBonus = (typeof isAutoPos === 'function' && !isAutoPos(h.hubPk, now, h.expMove)) ? 4 : 0;
+    const coreBonus = tierOf(h.line) === 'core' ? 8 : 0;
+    const depthBonus = (h.targetPly >= 4 && h.targetPly <= 16) ? 4 : 0;
+    const score = (isGame ? (100 + bestAlt.gameCount * 10) : 0)
+      + (bestAlt.crossGid ? 12 : 0)
+      + coreBonus + depthBonus + weakBonus + Math.min(5, validAlts.length * 2);
+    hubs.push({
+      hubKey: h.hubKey,
+      hubPk: h.hubPk,
+      side: h.side,
+      gid: h.gid,
+      crossGid: bestAlt.crossGid,
+      source: bestAlt.source,
+      gameCount: bestAlt.gameCount,
+      line: h.line,
+      targetPly: h.targetPly,
+      expMove: h.expMove,
+      expMoveKey: h.expMoveKey,
+      altMoves: bestAlt.altMoves,
+      altSans: bestAlt.altSans,
+      altLineId: bestAlt.altLineId,
+      altGroupName: bestAlt.altGroupName,
+      canonPrefixSig: h.canonPrefixSig,
+      altPrefixSig: bestAlt.altPrefixSig,
+      score
+    });
+  });
+  hubs.sort((a, b) => b.score - a.score || b.gameCount - a.gameCount);
+  const lim = Math.max(1, Math.min(50, o.limit || 20));
+  return hubs.slice(0, lim);
 }
 
 // Save a new line (moves from move 1) into a group; auto-tier keeps "one position = one answer"

@@ -713,6 +713,21 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 .wo-fin-btns .wo-btn{flex:1 1 110px;min-height:38px;padding:6px 10px;font-size:12px}
 #startHintBar.workout{background:rgba(47,191,113,.12);border-color:rgba(47,191,113,.45);color:var(--ok)}
 
+/* Training Studio Phase 2 (M3): Transpose cold flash, Plan Tap struct quiz, Shadow Ply chips & blindfold */
+#board.wo-blind .pc{opacity:0}
+#boardWrap.wo-cold-flash{box-shadow:0 0 0 2px var(--blu),0 6px 24px rgba(0,0,0,.45)}
+.wo-shadow-bar{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:4px 0 6px;padding:6px 8px;border-radius:8px;background:rgba(77,163,255,.10);border:1px solid rgba(77,163,255,.4);font-size:12px;min-width:0}
+.wo-sh-lbl{color:var(--blu);font-weight:700;font-size:11px;white-space:nowrap}
+.wo-sh-chip{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;font-weight:700;background:var(--card);color:var(--ink);border:1px solid #3d5270;border-radius:6px;padding:2px 7px;white-space:nowrap}
+.wo-sh-tog{margin-left:auto;background:var(--card);color:var(--mute);border:1px solid #343b44;border-radius:6px;padding:3px 8px;min-height:30px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.wo-sh-tog.on{background:rgba(77,163,255,.18);color:#8ec5ff;border-color:rgba(77,163,255,.55)}
+.wo-pq-card{background:var(--card2);border:1px solid #323a46;border-radius:9px;padding:10px 11px}
+.wo-pq-opts{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.wo-pq-opt{text-align:left;font-weight:600}
+.wo-pq-opt.ok{background:rgba(47,191,113,.22);border-color:var(--ok);color:var(--ok);opacity:1}
+.wo-pq-opt.bad{background:rgba(224,82,82,.22);border-color:var(--bad);color:#ff9b9b;opacity:1}
+.wo-alt-chip{display:inline-block;font-size:11.5px;color:#8ec5ff;background:rgba(77,163,255,.12);border:1px solid rgba(77,163,255,.35);border-radius:6px;padding:2px 7px}
+
 /* Phone header status rule: keep single-row header unless showing an error */
 @media (max-width: 520px){
   #status:not(.err){display:none}
@@ -850,7 +865,7 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 
 /* Coarse touch devices on tablets get full 44px targets */
 @media (min-width: 720px) and (pointer: coarse){
-  .iconBtn,.pillTog,#modeSeg button,#lineSel,.rm-star,.rm-seg button,.rm-ltier,.act-chip,.gm-chip,.db-done button,.fc-ovr button,.fc-act,.st-sel,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.st-hz-cram{min-height:44px}
+  .iconBtn,.pillTog,#modeSeg button,#lineSel,.rm-star,.rm-seg button,.rm-ltier,.act-chip,.gm-chip,.db-done button,.fc-ovr button,.fc-act,.st-sel,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,.st-hz-cram{min-height:44px}
   .iconBtn,.rm-star{min-width:44px}
 }
 

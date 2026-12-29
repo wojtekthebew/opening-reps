@@ -123,6 +123,7 @@
     <div id="dailyBar" style="display:none"></div>
     <div id="startHintBar" style="display:none"></div>
     <div id="turnProg" style="display:none"></div>
+    <div id="shadowBar" class="wo-shadow-bar" style="display:none"></div>
   </div>
   <div class="col-board">
     <div id="boardWrap">
@@ -401,6 +402,39 @@
       <div class="wo-sec-desc">Face every sibling opponent reply at a branching hub back-to-back with line names hidden.</div>
       <div id="woGauntletInfo" class="wo-info"></div>
       <button id="woStartGauntletBtn" type="button" class="wo-btn pri">Start Gauntlet</button>
+    </div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Transpose</span><span class="wo-sec-tag">Move orders</span></div>
+      <div class="wo-sec-desc">Reach a familiar hub via an alternate move order (or Cold-Board Flash) with line names hidden.</div>
+      <label class="wo-chk" for="woTransposeCold"><input type="checkbox" id="woTransposeCold"> Cold-Board Flash (jump straight in)</label>
+      <div id="woTransposeInfo" class="wo-info"></div>
+      <button id="woStartTransposeBtn" type="button" class="wo-btn pri">Start Transpose</button>
+    </div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Plan Tap</span><span class="wo-sec-tag">Offline plan</span></div>
+      <div class="wo-sec-desc">At a line leaf, tap/drag the marked break, route, or target square (falls back to a 3-choice structure quiz).</div>
+      <div class="wo-chips" role="group" aria-label="Plan Tap prompt type">
+        <button type="button" class="wo-chip on" data-wo-pq="mix" aria-pressed="true">Mix</button>
+        <button type="button" class="wo-chip" data-wo-pq="g" aria-pressed="false">Breaks</button>
+        <button type="button" class="wo-chip" data-wo-pq="b" aria-pressed="false">Routes</button>
+        <button type="button" class="wo-chip" data-wo-pq="r" aria-pressed="false">Targets</button>
+      </div>
+      <div id="woPlanQuizInfo" class="wo-info"></div>
+      <button id="woStartPlanQuizBtn" type="button" class="wo-btn pri">Start Plan Tap</button>
+    </div>
+
+    <div class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Shadow Ply</span><span class="wo-sec-tag">Visualization</span></div>
+      <div class="wo-sec-desc">Board freezes 2 or 4 plies early. Read the intervening SAN chips and play the next move mentally.</div>
+      <div class="wo-chips" role="group" aria-label="Shadow depth">
+        <button type="button" class="wo-chip on" data-wo-sh="2" aria-pressed="true">2 Plies</button>
+        <button type="button" class="wo-chip" data-wo-sh="4" aria-pressed="false">4 Plies</button>
+      </div>
+      <label class="wo-chk" for="woShadowBlind"><input type="checkbox" id="woShadowBlind"> Full blindfold (hide glyphs)</label>
+      <div id="woShadowInfo" class="wo-info"></div>
+      <button id="woStartShadowBtn" type="button" class="wo-btn pri">Start Shadow</button>
     </div>
   </div>
 </div>

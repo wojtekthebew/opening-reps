@@ -2587,6 +2587,438 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     )
     check("M2 #treePanel #trGauntletBtn launches matching branching hub", tr_g_ok, tr_g_detail)
 
+    # 8g. Milestone 3 Training Studio Phase 2 (transpose, planquiz, shadow) — offline, zero SRS mutation
+    m3_pre = page.evaluate(
+        """() => ({
+            hideName: S.hideName,
+            srs: JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES }),
+            modeSegCnt: document.querySelectorAll('#modeSeg button').length,
+            scriptsCnt: document.querySelectorAll('script[src]').length,
+            scriptsOrder: [...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src')),
+            wsOutsideApp: (() => {
+                const ws = document.getElementById('workoutSheet');
+                const app = document.getElementById('app');
+                return !!(ws && app && !app.contains(ws) && ws.parentElement === document.body);
+            })()
+        })"""
+    )
+    page.evaluate("() => { S.hideName = false; }")
+    page.click("#workoutBtn")
+    page.wait_for_timeout(120)
+    m3_sheet = page.evaluate(
+        """() => {
+            const ws = document.getElementById('workoutSheet');
+            const card = ws ? ws.querySelector('.wo-card') : null;
+            const els = {
+                woTransposeCold: !!document.getElementById('woTransposeCold'),
+                woStartTransposeBtn: !!document.getElementById('woStartTransposeBtn'),
+                woPqChips: ws ? ws.querySelectorAll('[data-wo-pq]').length : 0,
+                woStartPlanQuizBtn: !!document.getElementById('woStartPlanQuizBtn'),
+                woShChips: ws ? ws.querySelectorAll('[data-wo-sh]').length : 0,
+                woShadowBlind: !!document.getElementById('woShadowBlind'),
+                woStartShadowBtn: !!document.getElementById('woStartShadowBtn'),
+            };
+            return {
+                els,
+                trInfo: (document.getElementById('woTransposeInfo')?.textContent || '').trim(),
+                pqInfo: (document.getElementById('woPlanQuizInfo')?.textContent || '').trim(),
+                shInfo: (document.getElementById('woShadowInfo')?.textContent || '').trim(),
+                docScrollW: document.documentElement.scrollWidth,
+                iw: window.innerWidth,
+                cardScrollW: card ? card.scrollWidth : 0,
+                cardClientW: card ? card.clientWidth : 0,
+            };
+        }"""
+    )
+    expected_scripts = [
+        "repertoire.js", "chess.js", "storage.js", "srs.js",
+        "repertoire_mgr.js", "engine.js", "drill.js", "ui.js",
+    ]
+    check(
+        "M3 #workoutSheet outside #app, #modeSeg=3, 8 scripts in order, M3 sections render with 0 overflow",
+        m3_pre["wsOutsideApp"]
+        and m3_pre["modeSegCnt"] == 3
+        and m3_pre["scriptsCnt"] == 8
+        and m3_pre["scriptsOrder"] == expected_scripts
+        and m3_sheet["els"]["woTransposeCold"]
+        and m3_sheet["els"]["woStartTransposeBtn"]
+        and m3_sheet["els"]["woPqChips"] == 4
+        and m3_sheet["els"]["woStartPlanQuizBtn"]
+        and m3_sheet["els"]["woShChips"] == 2
+        and m3_sheet["els"]["woShadowBlind"]
+        and m3_sheet["els"]["woStartShadowBtn"]
+        and m3_sheet["docScrollW"] <= m3_sheet["iw"] + 1
+        and m3_sheet["cardScrollW"] <= m3_sheet["cardClientW"] + 2,
+        f"pre={m3_pre} sheet={m3_sheet}",
+    )
+
+    # (a) transpose E2E with cold: true
+    page.evaluate("() => { const cb = document.getElementById('woTransposeCold'); if (cb) cb.checked = true; }")
+    page.click("#woStartTransposeBtn")
+    page.wait_for_timeout(120)
+    tr_res = page.evaluate(
+        """() => ({
+            kind: S.workout ? S.workout.kind : '',
+            woHide: !!(S.workout && S.workout.hideName === true),
+            userHideKeptFalse: S.hideName === false,
+            coldFlash: !!document.querySelector('#boardWrap.wo-cold-flash'),
+            hasAltChip: !!document.querySelector('#moves .wo-alt-chip'),
+            titleHidden: (document.getElementById('title').textContent || '').includes('[Name Hidden]'),
+            sw: document.documentElement.scrollWidth,
+            iw: window.innerWidth
+        })"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    tr_after = page.evaluate(
+        """() => {
+            const cb = document.getElementById('woTransposeCold');
+            if (cb) cb.checked = false;
+            return {
+                exited: S.workout === null,
+                flashCleared: !document.querySelector('#boardWrap.wo-cold-flash')
+            };
+        }"""
+    )
+    check(
+        "M3 Transpose (cold:true) activates #boardWrap.wo-cold-flash, hides name without mutating S.hideName, 0 overflow & Escape exits",
+        tr_res["kind"] == "transpose"
+        and tr_res["woHide"]
+        and tr_res["userHideKeptFalse"]
+        and tr_res["coldFlash"]
+        and tr_res["hasAltChip"]
+        and tr_res["titleHidden"]
+        and tr_res["sw"] <= tr_res["iw"] + 1
+        and tr_after["exited"]
+        and tr_after["flashCleared"],
+        f"{tr_res} after={tr_after}",
+    )
+
+    # (b) planquiz E2E: hidden #planSvg while unanswered, DOM tap answer, empty/opp-origin real drag preview, struct fallback
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.click('#workoutSheet [data-wo-pq="b"]')
+    page.click("#woStartPlanQuizBtn")
+    page.wait_for_timeout(140)
+    pq_init = page.evaluate(
+        """() => {
+            const svg = document.getElementById('planSvg');
+            const cur = S.workout && S.workout.cur;
+            return {
+                kind: S.workout ? S.workout.kind : '',
+                woHide: !!(S.workout && S.workout.hideName === true),
+                userHideKeptFalse: S.hideName === false,
+                svgEmpty: !!(svg && svg.innerHTML.trim() === '' && svg.children.length === 0),
+                pqMode: cur ? cur.pqMode : '',
+                fromSq: (cur && cur.pqHintMove) ? cur.pqHintMove.from : -1,
+                toSq: (cur && cur.pqHintMove) ? cur.pqHintMove.to : -1,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    pq_tap_ok = False
+    pq_tap_detail = str(pq_init)
+    if pq_init["pqMode"] == "arrow" and pq_init["fromSq"] >= 0 and pq_init["toSq"] >= 0:
+        page.click(f'#board .sq[data-i="{pq_init["fromSq"]}"]')
+        page.click(f'#board .sq[data-i="{pq_init["toSq"]}"]')
+        page.wait_for_timeout(140)
+        pq_after_tap = page.evaluate(
+            """() => {
+                const svg = document.getElementById('planSvg');
+                const re = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+                const toks = (S.workout && Array.isArray(S.workout.pqRevealTokens)) ? S.workout.pqRevealTokens : [];
+                return {
+                    revealed: !!(S.workout && S.workout.cur && S.workout.cur.pqRevealed),
+                    tokCnt: toks.length,
+                    toksValid: toks.length > 0 && toks.every(t => typeof t === 'string' && re.test(t)),
+                    svgShapes: svg ? svg.querySelectorAll('line, circle').length : 0
+                };
+            }"""
+        )
+        pq_tap_ok = pq_after_tap["revealed"] and pq_after_tap["toksValid"] and pq_after_tap["svgShapes"] >= 1
+        pq_tap_detail = f"init={pq_init} afterTap={pq_after_tap}"
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+
+    # Empty/opponent-origin arrow drag + dashed preview check
+    pq_drag_setup = page.evaluate(
+        """() => {
+            if (!startWorkout('planquiz', { pqKind: 'b', limit: 20 })) return null;
+            const w = S.workout;
+            const q = w.queue || [];
+            const origKind = w.cur;
+            const findEmptyOrOpp = (card) => {
+                if (!card || card.pqMode !== 'arrow' || !card.pqAcceptsArrows || !card.pqHintMove) return null;
+                let p = startPos();
+                for (let k = 0; k < card.line.moves.length; k++) p = makeMove(p, card.line.moves[k]);
+                const pc = p.b[card.pqHintMove.from];
+                if (!pc || colorOf(pc) !== card.line.side) {
+                    return { from: card.pqHintMove.from, to: card.pqHintMove.to, occ: pc || 'empty' };
+                }
+                return null;
+            };
+            let pickedIdx = -1, hit = null;
+            for (let i = 0; i < q.length; i++) {
+                const h = findEmptyOrOpp(q[i]);
+                if (h) { pickedIdx = i; hit = h; break; }
+            }
+            if (pickedIdx < 0) return { found: false };
+            w.idx = pickedIdx;
+            loadWorkoutCard();
+            const svg = document.getElementById('planSvg');
+            return {
+                found: true,
+                from: hit.from,
+                to: hit.to,
+                occ: hit.occ,
+                svgEmpty: !!(svg && svg.innerHTML.trim() === '')
+            };
+        }"""
+    )
+    pq_drag_ok = False
+    pq_drag_detail = str(pq_drag_setup)
+    if pq_drag_setup and pq_drag_setup.get("found") and pq_drag_setup.get("svgEmpty"):
+        from_loc = page.locator(f'#board .sq[data-i="{pq_drag_setup["from"]}"]')
+        to_loc = page.locator(f'#board .sq[data-i="{pq_drag_setup["to"]}"]')
+        from_loc.scroll_into_view_if_needed()
+        to_loc.scroll_into_view_if_needed()
+        fb = from_loc.bounding_box()
+        tb = to_loc.bounding_box()
+        if fb and tb:
+            fx, fy = fb["x"] + fb["width"] / 2, fb["y"] + fb["height"] / 2
+            tx, ty = tb["x"] + tb["width"] / 2, tb["y"] + tb["height"] / 2
+            page.mouse.move(fx, fy)
+            page.mouse.down()
+            page.mouse.move(tx, ty, steps=6)
+            page.wait_for_timeout(60)
+            mid_drag = page.evaluate(
+                """() => ({
+                    hasDashedPreview: !!document.querySelector('#planSvg line[stroke-dasharray]')
+                })"""
+            )
+            page.mouse.up()
+            page.wait_for_timeout(140)
+            after_drag = page.evaluate(
+                """() => {
+                    const svg = document.getElementById('planSvg');
+                    const re = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+                    const toks = (S.workout && Array.isArray(S.workout.pqRevealTokens)) ? S.workout.pqRevealTokens : [];
+                    return {
+                        revealed: !!(S.workout && S.workout.cur && S.workout.cur.pqRevealed),
+                        toksValid: toks.length > 0 && toks.every(t => typeof t === 'string' && re.test(t)),
+                        svgShapes: svg ? svg.querySelectorAll('line, circle').length : 0
+                    };
+                }"""
+            )
+            pq_drag_ok = mid_drag["hasDashedPreview"] and after_drag["revealed"] and after_drag["toksValid"] and after_drag["svgShapes"] >= 1
+            pq_drag_detail = f"setup={pq_drag_setup} mid={mid_drag} after={after_drag}"
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+
+    # Struct fallback quiz check
+    pq_st_init = page.evaluate(
+        """() => {
+            if (!startWorkout('planquiz', { pqMode: 'struct', limit: 1 })) return null;
+            const svg = document.getElementById('planSvg');
+            const btns = [...document.querySelectorAll('#idea .wo-pq-opt[data-pq-choice]')];
+            const cur = S.workout && S.workout.cur;
+            const matchIdx = cur && Array.isArray(cur.pqChoices) ? cur.pqChoices.indexOf(cur.pqCorrectSt) : -1;
+            return {
+                pqMode: cur ? cur.pqMode : '',
+                svgEmpty: !!(svg && svg.innerHTML.trim() === ''),
+                choiceCnt: btns.length,
+                distinctCnt: new Set(btns.map(b => b.textContent.trim())).size,
+                matchIdx,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    pq_st_ok = False
+    pq_st_detail = str(pq_st_init)
+    if pq_st_init and pq_st_init["pqMode"] == "struct" and pq_st_init["choiceCnt"] == 3 and pq_st_init["matchIdx"] >= 0:
+        page.click(f'#idea .wo-pq-opt[data-pq-choice="{pq_st_init["matchIdx"]}"]')
+        page.wait_for_timeout(100)
+        pq_st_after = page.evaluate(
+            """() => ({
+                hasOkCls: !!document.querySelector('#idea .wo-pq-opt.ok'),
+                cleared: S.workout ? S.workout.cleared : 0
+            })"""
+        )
+        pq_st_ok = (
+            pq_st_init["svgEmpty"]
+            and pq_st_init["distinctCnt"] == 3
+            and pq_st_init["sw"] <= pq_st_init["iw"] + 1
+            and pq_st_after["hasOkCls"]
+            and pq_st_after["cleared"] == 1
+        )
+        pq_st_detail = f"init={pq_st_init} after={pq_st_after}"
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    page.evaluate("() => { const m = document.querySelector('#workoutSheet [data-wo-pq=\"mix\"]'); if (m) m.click(); }")
+    check(
+        "M3 Plan Tap hides #planSvg while unanswered, accepts tap & empty/opp-origin drag preview, reveals valid tokens & 3-choice struct fallback",
+        pq_init["kind"] == "planquiz"
+        and pq_init["woHide"]
+        and pq_init["userHideKeptFalse"]
+        and pq_init["svgEmpty"]
+        and pq_init["sw"] <= pq_init["iw"] + 1
+        and pq_tap_ok
+        and pq_drag_ok
+        and pq_st_ok,
+        f"tap={pq_tap_detail} drag={pq_drag_detail} struct={pq_st_detail}",
+    )
+
+    # (c) shadow E2E (blindPlies: 2, fullBlind: true, #shadowBar in .col-top, 0 CLS blind toggle, clean exit)
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.click('#workoutSheet [data-wo-sh="2"]')
+    page.evaluate("() => { const cb = document.getElementById('woShadowBlind'); if (cb) cb.checked = true; }")
+    page.click("#woStartShadowBtn")
+    page.wait_for_timeout(140)
+    sh_init = page.evaluate(
+        """() => {
+            const sb = document.getElementById('shadowBar');
+            const app = document.getElementById('app');
+            const b = document.getElementById('board');
+            const pcs = [...document.querySelectorAll('#board .pc')];
+            const visMv = document.querySelectorAll('#moves .mv:not(.fut)').length;
+            const sbR = sb ? sb.getBoundingClientRect() : null;
+            return {
+                kind: S.workout ? S.workout.kind : '',
+                blindPlies: S.workout ? S.workout.blindPlies : 0,
+                fullBlind: !!(S.workout && S.workout.fullBlind === true),
+                sbVisible: !!(sb && sb.style.display !== 'none' && getComputedStyle(sb).display !== 'none'),
+                sbInColTop: !!document.querySelector('.col-top #shadowBar'),
+                sbNotDirectAppChild: !!(sb && app && sb.parentElement !== app),
+                chipCnt: sb ? sb.querySelectorAll('.wo-sh-chip').length : 0,
+                startPly: S.workout && S.workout.cur ? S.workout.cur.startPly : -1,
+                targetPly: S.workout && S.workout.cur ? S.workout.cur.targetPly : -1,
+                visMv,
+                boardBlindCls: !!(b && b.classList.contains('wo-blind')),
+                allPcOpacity0: pcs.length > 0 && pcs.every(el => getComputedStyle(el).opacity === '0'),
+                sbNoSelfOvf: !!(sb && sb.scrollWidth <= sb.clientWidth + 2),
+                sbFitsRight: !!(sbR && sbR.right <= window.innerWidth + 1),
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    sh_cls = page.evaluate(
+        """async () => {
+            let clsVal = 0;
+            let po = null;
+            if (typeof PerformanceObserver === 'function') {
+                try {
+                    po = new PerformanceObserver(list => {
+                        for (const entry of list.getEntries()) {
+                            if (!entry.hadRecentInput) clsVal += (entry.value || 0);
+                        }
+                    });
+                    po.observe({ type: 'layout-shift', buffered: false });
+                } catch (e) {}
+            }
+            const rectOf = () => {
+                const r = document.getElementById('board').getBoundingClientRect();
+                return { top: r.top, left: r.left, width: r.width, height: r.height };
+            };
+            const r0 = rectOf();
+            document.getElementById('woBlindTogBtn').click();
+            await new Promise(r => setTimeout(r, 60));
+            const offPcs = [...document.querySelectorAll('#board .pc')];
+            const offState = {
+                blindOff: !document.getElementById('board').classList.contains('wo-blind'),
+                allPcOpacity1: offPcs.length > 0 && offPcs.every(el => getComputedStyle(el).opacity === '1'),
+                rect: rectOf()
+            };
+            document.getElementById('woBlindTogBtn').click();
+            await new Promise(r => setTimeout(r, 60));
+            const onPcs = [...document.querySelectorAll('#board .pc')];
+            const onState = {
+                blindOn: document.getElementById('board').classList.contains('wo-blind'),
+                allPcOpacity0: onPcs.length > 0 && onPcs.every(el => getComputedStyle(el).opacity === '0'),
+                rect: rectOf()
+            };
+            if (po) po.disconnect();
+            const sameRect = (a, b) => a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
+            return {
+                clsVal,
+                offBlindOk: offState.blindOff && offState.allPcOpacity1,
+                onBlindOk: onState.blindOn && onState.allPcOpacity0,
+                rectStableOff: sameRect(r0, offState.rect),
+                rectStableOn: sameRect(r0, onState.rect),
+                r0, rOff: offState.rect, rOn: onState.rect
+            };
+        }"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    sh_exit = page.evaluate(
+        """() => {
+            const cb = document.getElementById('woShadowBlind');
+            if (cb) cb.checked = false;
+            const b = document.getElementById('board');
+            const sb = document.getElementById('shadowBar');
+            const pcs = [...document.querySelectorAll('#board .pc')];
+            return {
+                exited: S.workout === null,
+                sbHidden: !!(sb && sb.style.display === 'none'),
+                blindCleared: !!(b && !b.classList.contains('wo-blind')),
+                allPcOpacity1: pcs.length > 0 && pcs.every(el => getComputedStyle(el).opacity === '1')
+            };
+        }"""
+    )
+    check(
+        "M3 Shadow (2-ply blindfold) renders #shadowBar in .col-top, hides chips from #moves, opacity:0 with 0 CLS toggle & Escape restores board",
+        sh_init["kind"] == "shadow"
+        and sh_init["blindPlies"] == 2
+        and sh_init["fullBlind"]
+        and sh_init["sbVisible"]
+        and sh_init["sbInColTop"]
+        and sh_init["sbNotDirectAppChild"]
+        and sh_init["chipCnt"] == 2
+        and sh_init["visMv"] == sh_init["startPly"]
+        and sh_init["visMv"] < sh_init["targetPly"]
+        and sh_init["boardBlindCls"]
+        and sh_init["allPcOpacity0"]
+        and sh_init["sbNoSelfOvf"]
+        and sh_init["sbFitsRight"]
+        and sh_init["sw"] <= sh_init["iw"] + 1
+        and sh_cls["clsVal"] == 0
+        and sh_cls["offBlindOk"]
+        and sh_cls["onBlindOk"]
+        and sh_cls["rectStableOff"]
+        and sh_cls["rectStableOn"]
+        and sh_exit["exited"]
+        and sh_exit["sbHidden"]
+        and sh_exit["blindCleared"]
+        and sh_exit["allPcOpacity1"],
+        f"init={sh_init} cls={sh_cls} exit={sh_exit}",
+    )
+
+    m3_post = page.evaluate(
+        """(prevHideName) => {
+            S.hideName = prevHideName;
+            const postSrs = JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES });
+            const raw = encodeSave();
+            const decoded = JSON.parse(decodeURIComponent(escape(atob(raw.slice('REPS_V4:'.length)))));
+            const woStr = JSON.stringify(WORKOUT_REC);
+            const m3Keys = ['trRuns','trStreakBest','trColdBest','pqRuns','pqPctBest','pqStreakBest','shRuns','sh2Best','sh4Best','shBlindBest'];
+            return {
+                postSrs,
+                woSize: woStr.length,
+                noWoInBackup: !('workoutRec' in decoded) && !('workout' in decoded) && m3Keys.every(k => !(k in decoded))
+            };
+        }""",
+        m3_pre["hideName"],
+    )
+    check(
+        "M3 workouts leave all 6 SRS stores byte-identical & exclude WORKOUT_REC (<=2048B) from encodeSave()",
+        m3_post["postSrs"] == m3_pre["srs"] and m3_post["noWoInBackup"] and m3_post["woSize"] <= 2048,
+        f"srsSame={m3_post['postSrs'] == m3_pre['srs']} noWoInBackup={m3_post['noWoInBackup']} woSize={m3_post['woSize']}",
+    )
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx, zero local requestfailed
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))
@@ -2672,6 +3104,44 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
     )
     page.click("#woCloseBtn")
     page.wait_for_timeout(100)
+    # Also verify active #shadowBar .wo-sh-tog & rendered .wo-fin-btns .wo-btn reach >=44px on coarse 820x1180
+    page.evaluate("() => { startWorkout('shadow', { blindPlies: 2, fullBlind: true, limit: 1 }); }")
+    page.wait_for_timeout(120)
+    sh_coarse = page.evaluate(
+        """() => {
+            const sb = document.getElementById('shadowBar');
+            const tog = document.getElementById('woBlindTogBtn');
+            const togH = tog ? tog.getBoundingClientRect().height : 0;
+            return {
+                sbVisible: !!(sb && sb.style.display !== 'none'),
+                sbNoSelfOvf: !!(sb && sb.scrollWidth <= sb.clientWidth + 2),
+                togH,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    sh_mv = page.evaluate(
+        """() => {
+            if (!S.workout || !S.line || !S.line.moves) return null;
+            const m = S.line.moves[S.ply];
+            return m ? { from: m.from, to: m.to } : null;
+        }"""
+    )
+    fin_btns_coarse = {"cnt": 0, "badFin": []}
+    if sh_mv:
+        page.click(f'#board .sq[data-i="{sh_mv["from"]}"]')
+        page.click(f'#board .sq[data-i="{sh_mv["to"]}"]')
+        page.wait_for_timeout(1100)
+        fin_btns_coarse = page.evaluate(
+            """() => {
+                const btns = [...document.querySelectorAll('#idea .wo-fin-btns .wo-btn')];
+                const badFin = btns.filter(el => el.getBoundingClientRect().height < 43.5).map(el => ({ t: el.textContent.trim(), h: el.getBoundingClientRect().height }));
+                return { cnt: btns.length, badFin };
+            }"""
+        )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
     page.click("#statsTogBtn")
     page.wait_for_timeout(120)
     hz_coarse = page.evaluate(
@@ -2695,6 +3165,12 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and wo_coarse["finBtnCoarse44"]
         and not wo_coarse["badWo"]
         and wo_coarse["sw"] <= wo_coarse["iw"] + 1
+        and sh_coarse["sbVisible"]
+        and sh_coarse["sbNoSelfOvf"]
+        and sh_coarse["togH"] >= 43.5
+        and sh_coarse["sw"] <= sh_coarse["iw"] + 1
+        and fin_btns_coarse["cnt"] >= 1
+        and not fin_btns_coarse["badFin"]
         and hz_coarse["cnt"] >= 1
         and not hz_coarse["badHz"]
         and hz_coarse["sw"] <= hz_coarse["iw"] + 1
@@ -2704,7 +3180,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and not req_failed
     )
     if not ok_coarse:
-        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, hz={hz_coarse}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
+        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -2712,7 +3188,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn, .wo-chip, .wo-chk, .st-hz-cram), #workoutSheet scroll, 0 overflow, 0 errors ({res})")
+        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn rendered, .wo-chip, .wo-chk, .wo-sh-tog, .st-hz-cram), #workoutSheet scroll, #shadowBar 0 overflow, 0 errors ({res})")
     context.close()
 
 
@@ -2749,17 +3225,23 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             if (!S.anki || typeof S.anki !== 'object') S.anki = {};
             S.anki.loadBalance = true;
             GAME_CACHE = { user: 'syn_u', games: [{ id: 'syn_g1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4', 'e5'], clk: null }], newestTs: now - 5000 };
-            WORKOUT_REC = sanitizeWorkoutRec({ lastDay: '2026-12-29', totalRuns: 3, totalCleared: 11, prBlitzBest: 7, prStreakBest: 5, prFastMs: 850 });
+            WORKOUT_REC = sanitizeWorkoutRec({
+                lastDay: '2026-12-29', totalRuns: 3, totalCleared: 11, prBlitzBest: 7, prStreakBest: 5, prFastMs: 850,
+                trRuns: 2, trStreakBest: 4, trColdBest: 3,
+                pqRuns: 1, pqPctBest: 90, pqStreakBest: 5,
+                shRuns: 2, sh2Best: 4, sh4Best: 2, shBlindBest: 3
+            });
             saveWorkoutRec();
             if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
             const raw = encodeSave();
             const decoded = JSON.parse(decodeURIComponent(escape(atob(raw.slice('REPS_V4:'.length)))));
+            const m3Keys = ['trRuns','trStreakBest','trColdBest','pqRuns','pqPctBest','pqStreakBest','shRuns','sh2Best','sh4Best','shBlindBest'];
             return {
                 raw,
                 l0Id: l0.id,
                 v: decoded.v,
                 noGameCache: !('gameCache' in decoded),
-                noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded),
+                noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded) && m3Keys.every(k => !(k in decoded)),
                 hasGapSkip: Array.isArray(decoded.gapSkip) && decoded.gapSkip.includes('w|syn_gap_key'),
                 hasDaily: decoded.daily && decoded.daily.streak === 7,
                 hasPrefs: decoded.prefs && decoded.prefs.haptics === false && decoded.prefs.anki?.loadBalance === true
@@ -2771,7 +3253,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
     page.reload(wait_until="domcontentloaded")
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(300)
-    wo_reloaded = page.evaluate("() => ({ runs: WORKOUT_REC.totalRuns, blitz: WORKOUT_REC.prBlitzBest, fastMs: WORKOUT_REC.prFastMs })")
+    wo_reloaded = page.evaluate(
+        """() => ({
+            runs: WORKOUT_REC.totalRuns, blitz: WORKOUT_REC.prBlitzBest, fastMs: WORKOUT_REC.prFastMs,
+            trRuns: WORKOUT_REC.trRuns, trStreakBest: WORKOUT_REC.trStreakBest, trColdBest: WORKOUT_REC.trColdBest,
+            pqRuns: WORKOUT_REC.pqRuns, pqPctBest: WORKOUT_REC.pqPctBest, pqStreakBest: WORKOUT_REC.pqStreakBest,
+            shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest
+        })"""
+    )
 
     # Clear storage in fresh context via localStorage.clear() and reload cleanly before importing REPS_V4
     page.evaluate("() => { localStorage.clear(); }")
@@ -2796,7 +3285,8 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             haptics: S.haptics,
             loadBalance: ankiCfg().loadBalance,
             cacheLen: GAME_CACHE.games.length,
-            woRunsAfterImp: WORKOUT_REC.totalRuns
+            woRunsAfterImp: WORKOUT_REC.totalRuns,
+            woM3ZeroAfterImp: WORKOUT_REC.trRuns === 0 && WORKOUT_REC.trColdBest === 0 && WORKOUT_REC.pqRuns === 0 && WORKOUT_REC.pqPctBest === 0 && WORKOUT_REC.shRuns === 0 && WORKOUT_REC.shBlindBest === 0
         })""",
         enc["l0Id"],
     )
@@ -2810,6 +3300,16 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and wo_reloaded["runs"] == 3
         and wo_reloaded["blitz"] == 7
         and wo_reloaded["fastMs"] == 850
+        and wo_reloaded["trRuns"] == 2
+        and wo_reloaded["trStreakBest"] == 4
+        and wo_reloaded["trColdBest"] == 3
+        and wo_reloaded["pqRuns"] == 1
+        and wo_reloaded["pqPctBest"] == 90
+        and wo_reloaded["pqStreakBest"] == 5
+        and wo_reloaded["shRuns"] == 2
+        and wo_reloaded["sh2Best"] == 4
+        and wo_reloaded["sh4Best"] == 2
+        and wo_reloaded["shBlindBest"] == 3
         and imp_ok is True
         and after["hasRec"]
         and after["hasGap"]
@@ -2818,6 +3318,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and after["loadBalance"] is True
         and after["cacheLen"] == 0
         and after["woRunsAfterImp"] == 0
+        and after["woM3ZeroAfterImp"] is True
         and not errors
         and not bad_http
         and not console_errs
@@ -2832,7 +3333,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
+        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC (incl. M3 PBs) locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
     context.close()
 
 
