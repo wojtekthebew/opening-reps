@@ -373,6 +373,13 @@
     <div class="wo-sub">Zero-SRS tactical sprints to sharpen recall speed, horizon edges &amp; branching hubs.</div>
     <div id="woEmptyMsg" class="wo-empty" role="status" aria-live="polite" style="display:none"></div>
 
+    <div id="woWarmupSec" class="wo-sec wo-sec-warmup">
+      <div class="wo-sec-hd"><span class="wo-sec-t">5-Min Warmup</span><span class="wo-sec-tag">8-card circuit</span></div>
+      <div class="wo-sec-desc">3 Pressure -&gt; 2 Transpose -&gt; 2 Horizon Cram -&gt; 1 Gauntlet (auto-substitutes if a deck is empty).</div>
+      <div id="woWarmupInfo" class="wo-info"></div>
+      <button id="woStartWarmupBtn" type="button" class="wo-btn pri">Start 5-Min Warmup</button>
+    </div>
+
     <div class="wo-sec">
       <div class="wo-sec-hd"><span class="wo-sec-t">Pressure</span><span class="wo-sec-tag">Shot-clock reps</span></div>
       <div class="wo-sec-desc">Rapid-fire repertoire moves on a strict per-move clock (+1s past move 8).</div>
@@ -435,6 +442,23 @@
       <label class="wo-chk" for="woShadowBlind"><input type="checkbox" id="woShadowBlind"> Full blindfold (hide glyphs)</label>
       <div id="woShadowInfo" class="wo-info"></div>
       <button id="woStartShadowBtn" type="button" class="wo-btn pri">Start Shadow</button>
+    </div>
+
+    <div id="woCurveballSec" class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Curveball</span><span class="wo-sec-tag">Deviation spar</span></div>
+      <div class="wo-sec-desc">Punish a real game gap, trap line, or Stockfish MultiPV imperfection for 3-4 moves inside Sandbox Spar.</div>
+      <div class="wo-chips" role="group" aria-label="Curveball source">
+        <button type="button" class="wo-chip on" data-wo-cbsrc="auto" aria-pressed="true">Auto</button>
+        <button type="button" class="wo-chip" data-wo-cbsrc="gap" aria-pressed="false">My Gaps</button>
+        <button type="button" class="wo-chip" data-wo-cbsrc="trap" aria-pressed="false">Traps</button>
+        <button type="button" class="wo-chip" data-wo-cbsrc="engine" aria-pressed="false">Engine</button>
+      </div>
+      <div class="wo-chips" role="group" aria-label="Punishment moves">
+        <button type="button" class="wo-chip on" data-wo-cbplies="3" aria-pressed="true">3 moves</button>
+        <button type="button" class="wo-chip" data-wo-cbplies="4" aria-pressed="false">4 moves</button>
+      </div>
+      <div id="woCurveballInfo" class="wo-info"></div>
+      <button id="woStartCurveballBtn" type="button" class="wo-btn pri">Start Curveball</button>
     </div>
   </div>
 </div>

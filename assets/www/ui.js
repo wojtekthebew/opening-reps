@@ -264,14 +264,21 @@ function render(){
       $('sbTurn').textContent = (S.sbSpar?'Spar · ':'Sandbox · ')+(sparWait?'Engine thinking...':((dispPos.turn==='w'?'White':'Black')+' to move'+(inCheck(dispPos,dispPos.turn)?' (Check!)':'')));
     }
     if($('sbSparBtn')){ $('sbSparBtn').textContent = S.sbSpar ? 'Spar: ON' : 'Spar: OFF'; $('sbSparBtn').classList.toggle('on', S.sbSpar); }
-    const canUndo = S.sbPly>0 || S.sbBasePly>0;
-    const canRedo = S.sbPly < S.sbHist.length;
-    $('sbUndoBtn2').disabled = !canUndo;
-    $('sbRedoBtn2').disabled = !canRedo;
+    if(S.workout && S.workout.kind === 'curveball' && S.workout.cb){
+      const cb = S.workout.cb;
+      $('sbUndoBtn2').disabled = !!(cb.waitingDeviation || cb.roundDone) || S.sbPly <= (cb.baseHistLen || 0);
+      $('sbRedoBtn2').disabled = true;
+    } else {
+      const canUndo = S.sbPly>0 || S.sbBasePly>0;
+      const canRedo = S.sbPly < S.sbHist.length;
+      $('sbUndoBtn2').disabled = !canUndo;
+      $('sbRedoBtn2').disabled = !canRedo;
+    }
     if($('sbEngBtn')) $('sbEngBtn').textContent = S.sbEngineOn ? 'Engine: ON' : 'Engine: OFF';
   }
+  if($('sbSaveBtn')) $('sbSaveBtn').disabled = !!S.workout;
   if($('sbEngine')){
-    $('sbEngine').style.display = (S.sandbox && !treeOpenNow && S.sbEngineOn) ? 'block' : 'none';
+    $('sbEngine').style.display = (S.sandbox && !treeOpenNow && S.sbEngineOn && !(S.workout && S.workout.kind === 'curveball' && !S.workout.over)) ? 'block' : 'none';
     if(S.sandbox && !treeOpenNow && !sbTerm && isSandboxEngineNeeded()) runSandboxEngine();
     else stopSandboxEngine();
   }
@@ -319,7 +326,7 @@ function render(){
   }
 
   const r=recOf(S.line);
-  const hideNm = !S.sandbox && ((S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && !S.done && S.mode !== 'learn'));
+  const hideNm = ((S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && S.mode!=='learn' && !S.sandbox)) && !S.done;
   $('title').textContent = hideNm ? ((S.line.side==='w'?'White':'Black')+' · [Name Hidden]') : (tag(S.line)+S.line.group+' · '+S.line.n+'  ('+(S.line.side==='w'?'White':'Black')+')');
   if($('hideNameBtn')){ $('hideNameBtn').classList.toggle('on', S.hideName); $('hideNameBtn').textContent = 'Hide Name: '+(S.hideName?'ON':'OFF'); }
   if($('autoNextBtn')){ $('autoNextBtn').classList.toggle('on', S.autoNext); $('autoNextBtn').textContent = 'Auto-Next: '+(S.autoNext?'ON':'OFF'); }
@@ -359,7 +366,7 @@ function render(){
       else if(S.mode==='drill' && (S.intro || S.extIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
     }
-    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (S.workout.kind !== 'pressure' && S.workout.kind !== 'planquiz') : S.mode === 'drill');
+    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (S.workout.kind !== 'pressure' && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'warmup' && S.workout.cur && S.workout.cur.clocked)) : S.mode === 'drill');
     const tacTxt = (tacAllowed && typeof S.tacDiff === 'string') ? S.tacDiff : '';
     mnBox.textContent = '';
     if(noteTxt || tacTxt){
@@ -464,7 +471,7 @@ function render(){
   }
   const tpEl=$('turnProg');
   if(tpEl){
-    const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done && !(S.workout && (S.workout.over || S.workout.kind==='planquiz' || S.workout.kind==='shadow' || S.workout.kind==='transpose'));
+    const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done && !(S.workout && (S.workout.over || S.workout.kind==='planquiz' || S.workout.kind==='shadow' || S.workout.kind==='transpose' || (S.workout.kind==='warmup' && S.workout.cur && S.workout.cur.stageKind==='transpose')));
     if(showTp){
       const uPlies = getUserTurnPlies(S.line);
       const curIdx = uPlies.findIndex(p => p >= S.ply);
@@ -581,6 +588,8 @@ function render(){
   const woNoHint = !!(S.workout && (
     S.workout.kind==='pressure' ||
     S.workout.kind==='gauntlet' ||
+    S.workout.kind==='curveball' ||
+    (S.workout.kind==='warmup' && S.workout.cur && (S.workout.cur.clocked || S.workout.cur.stageKind==='gauntlet')) ||
     (S.workout.kind==='planquiz' && (!S.workout.cur || S.workout.cur.pqMode==='struct' || !S.workout.cur.pqAcceptsArrows || S.hint>=1))
   ));
   if($('hintBtn')) $('hintBtn').disabled = !!(S.sandbox || (S.mode==='learn' && !S.workout) || S.done || S.graded || woNoHint || !userTurn());
@@ -596,7 +605,7 @@ function render(){
 
   let mv='';
   const woCur = S.workout && !S.workout.over ? S.workout : null;
-  if(woCur && woCur.kind === 'transpose'){
+  if(woCur && (woCur.kind === 'transpose' || (woCur.kind === 'warmup' && woCur.cur && woCur.cur.stageKind === 'transpose' && Array.isArray(woCur.playedAltSans)))){
     if(woCur.cfg && woCur.cfg.cold){
       mv = '<span class="wo-alt-chip">Cold board · alternate move order</span>';
     } else {
@@ -2073,6 +2082,8 @@ function formatWorkoutBadge(wo){
   if(kind === 'shadow'){
     return 'Shadow ' + (wo.blindPlies === 4 ? '4-Ply' : '2-Ply') + (wo.fullBlind ? ' Blind' : '');
   }
+  if(kind === 'curveball') return 'Curveball';
+  if(kind === 'warmup') return '5-Min Warmup';
   return wo.label || kind || 'Workout';
 }
 
@@ -2100,6 +2111,12 @@ function workoutFinishCard(){
     pbTxt = (rec.pqPctBest || 0) + '% · streak ' + (rec.pqStreakBest || 0);
   } else if(kind === 'shadow'){
     pbTxt = '2p ' + (rec.sh2Best || 0) + ' · 4p ' + (rec.sh4Best || 0) + ' · blind ' + (rec.shBlindBest || 0);
+  } else if(kind === 'curveball'){
+    const cpVal = Number.isFinite(rec.cbBestCp) ? rec.cbBestCp : 0;
+    const cpStr = (rec.cbRuns || 0) > 0 ? ((cpVal >= 0 ? '+' : '') + cpVal + 'cp') : '--';
+    pbTxt = (rec.cbHeldBest || 0) + ' held · ' + cpStr;
+  } else if(kind === 'warmup'){
+    pbTxt = ((rec.wuBestSec || 0) > 0 ? (rec.wuBestSec + 's') : '--') + ' · streak ' + (rec.wuStreak || 0) + 'd';
   }
   const clearedCls = (total > 0 && cleared >= total) ? ' ok' : '';
   const failsCls = fails > 0 ? ' bad' : '';
@@ -2112,6 +2129,38 @@ function workoutFinishCard(){
       '<button type="button" class="wo-btn" id="woFinSpotBtn">Spot Drill</button>' +
       '<button type="button" class="wo-btn" id="woFinLearnBtn">Learn</button>'
     : '';
+  const fmtCp = cp => { const v = Number.isFinite(cp) ? cp : 0; return (v >= 0 ? '+' : '') + (v / 100).toFixed(2); };
+  let extraHtml = '';
+  let licHtml = '';
+  if(kind === 'curveball' && wo.cb){
+    const cb = wo.cb;
+    const movesTxt = Array.isArray(cb.userMoves) && cb.userMoves.length ? cb.userMoves.join(' ') : 'No punishment moves played';
+    let evalTxt = '';
+    if(cb.deltaCp !== null && Number.isFinite(cb.deltaCp)){
+      const eb = (cb.evalBefore !== null && Number.isFinite(cb.evalBefore)) ? fmtCp(cb.evalBefore) : '--';
+      const ea = (cb.evalAfter !== null && Number.isFinite(cb.evalAfter)) ? fmtCp(cb.evalAfter) : '--';
+      evalTxt = 'Eval ' + eb + ' -> ' + ea + ' (delta ' + fmtCp(cb.deltaCp) + ')';
+    } else if(cb.waitingEval){
+      evalTxt = 'Checking final position with offline Stockfish...';
+    } else {
+      evalTxt = 'Engine unavailable offline · Material delta ' + fmtCp(cb.matDeltaCp || 0);
+    }
+    const rawLicUrl = (typeof cb.lichessUrl === 'string') ? cb.lichessUrl : '';
+    const licUrl = /^https:\/\/lichess\.org\/analysis\/standard\//.test(rawLicUrl) ? rawLicUrl : '';
+    extraHtml = '<div class="wo-cb-sum">' +
+      '<div><b>' + escHtml(cb.sourceLabel || 'Curveball') + '</b> · Deviation: <b>' + escHtml(cb.devSan || '-') + '</b></div>' +
+      '<div class="wo-cb-sub">Your line: ' + escHtml(movesTxt) + '</div>' +
+      '<div class="wo-cb-sub">' + escHtml(evalTxt) + '</div>' +
+      '<div class="wo-cb-disc">Tactical check only - verify opening theory on Lichess Explorer</div>' +
+    '</div>';
+    if(licUrl){
+      licHtml = '<a class="wo-btn wo-lic-link" href="' + escHtml(licUrl) + '" target="_blank" rel="noopener">Open in Lichess Analysis</a>';
+    }
+  } else if(kind === 'warmup' && Array.isArray(wo.wuStages) && wo.wuStages.length){
+    const sParts = wo.wuStages.map(st => st.label + ' ' + st.actual + (st.substituted > 0 ? ' (' + st.substituted + ' sub)' : ''));
+    const durTxt = wo.wuElapsedSec > 0 ? (' · ' + wo.wuElapsedSec + 's') : '';
+    extraHtml = '<div class="wo-wu-stages">' + escHtml(sParts.join(' · ') + durTxt) + '</div>';
+  }
   return '<div class="wo-fin-card">' +
     '<div class="wo-fin-hd">' +
       '<span class="wo-fin-t">' + escHtml(formatWorkoutBadge(wo) + ' Complete') + '</span>' +
@@ -2123,9 +2172,11 @@ function workoutFinishCard(){
       '<div class="wo-fin-stat"><div class="k">Best Streak</div><div class="v">' + escHtml(String(streak)) + '</div></div>' +
       '<div class="wo-fin-stat"><div class="k">Personal Best</div><div class="v">' + escHtml(pbTxt) + '</div></div>' +
     '</div>' +
+    extraHtml +
     (wo.pbNew ? '<div class="wo-fin-pb">New Personal Best!</div>' : '') +
     '<div class="wo-fin-btns">' +
       handoffHtml +
+      licHtml +
       '<button type="button" class="wo-btn pri" id="woFinAgainBtn">Again</button>' +
       '<button type="button" class="wo-btn" id="woFinDoneBtn">Done</button>' +
     '</div>' +
@@ -2203,7 +2254,7 @@ function wireWorkoutFinishHandlers(idea){
     if(!w) return;
     const kind = w.kind;
     const cfg = w.cfg ? Object.assign({}, w.cfg) : { sub: w.sub };
-    if(kind === 'pressure' && typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    if((kind === 'pressure' || kind === 'warmup') && typeof unlockAudioCtx === 'function') unlockAudioCtx();
     if(typeof exitWorkout === 'function') exitWorkout(true);
     if(typeof startWorkout === 'function'){
       const ok = startWorkout(kind, cfg);
@@ -2296,7 +2347,8 @@ $('board').addEventListener('pointerup', e=>{
   // Check Learn/review swipe on non-drag gestures
   const dx = e.clientX - d.startX, dy = e.clientY - d.startY;
   if(S.sandbox && Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.5){
-    if(dx<0) sbRedo(); else sbUndo();
+    if(dx<0){ if(!(S.workout && S.workout.kind === 'curveball')) sbRedo(); }
+    else sbUndo();
     return;
   }
   if(!S.sandbox && !S.workout && S.mode!=='blitz' && Math.abs(dx)>48 && Math.abs(dx)>Math.abs(dy)*1.5 && (S.mode==='learn'||S.done||S.graded)){
@@ -2326,6 +2378,7 @@ $('moves').addEventListener('click',e=>{
   const el=e.target.closest('.mv');
   if(!el) return;
   if(S.sandbox){
+    if(S.workout && S.workout.kind === 'curveball') return;
     if(el.dataset.sb!==undefined) sbJumpTo(+el.dataset.sb + 1);
     else if(el.dataset.k!==undefined) sbJumpToBook(+el.dataset.k + 1);
     return;
@@ -2384,15 +2437,27 @@ if($('hideNameBtn')) $('hideNameBtn').addEventListener('click',()=>{ S.hideName=
 if($('autoNextBtn')) $('autoNextBtn').addEventListener('click',()=>{ S.autoNext=!S.autoNext; if(!S.autoNext) cancelAutoNext(); savePrefs(); render(); });
 if($('idea')) $('idea').addEventListener('pointerdown', cancelAutoNext);
 if($('sbDiff')) $('sbDiff').addEventListener('change',e=>{ S.sparDiff=e.target.value; savePrefs(); SF_FEN=''; runSandboxEngine(); });
-$('sandboxBtn').addEventListener('click',()=>{ if(S.sandbox) exitSandbox(); else { if(typeof exitWorkout==='function') exitWorkout(true); enterSandbox(); } });
+$('sandboxBtn').addEventListener('click',()=>{
+  if(S.sandbox){
+    if(S.workout && S.workout.kind==='curveball') exitWorkout();
+    else exitSandbox();
+  } else {
+    const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
+    if(wasWorkout){
+      exitWorkout();
+      if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill) S.ungradedReplay = true;
+    }
+    enterSandbox();
+  }
+});
 $('sbUndoBtn2').addEventListener('click',sbUndo);
 $('sbRedoBtn2').addEventListener('click',sbRedo);
 $('sbResetBtn2').addEventListener('click',sbReset);
-$('sbExitBtn2').addEventListener('click',()=>exitSandbox());
+$('sbExitBtn2').addEventListener('click',()=>{ if(S.workout && S.workout.kind==='curveball') exitWorkout(); else exitSandbox(); });
 
 $('bhStartBtn').addEventListener('click',startBlitzRun);
 $('hintBtn').addEventListener('click',()=>{
-  if(!userTurn()||S.sandbox||(S.workout&&(S.workout.kind==='pressure'||S.workout.kind==='gauntlet'))) return;
+  if(!userTurn()||S.sandbox||(S.workout&&(S.workout.kind==='pressure'||S.workout.kind==='gauntlet'||S.workout.kind==='curveball'||(S.workout.kind==='warmup'&&S.workout.cur&&(S.workout.cur.clocked||S.workout.cur.stageKind==='gauntlet'))))) return;
   if(S.workout && S.workout.kind === 'planquiz'){
     if(!S.workout.cur || S.workout.cur.pqMode !== 'arrow' || !S.workout.cur.pqAcceptsArrows) return;
     S.workout.cur.missed = true;
@@ -3128,7 +3193,7 @@ function refreshPgnExpScope(){
 }
 
 if($('flipBtn')) $('flipBtn').addEventListener('click',()=>{ S.flipped=!S.flipped; render(); });
-if($('sbEngBtn')) $('sbEngBtn').addEventListener('click',()=>{ S.sbEngineOn=!S.sbEngineOn; SF_FEN=''; render(); });
+if($('sbEngBtn')) $('sbEngBtn').addEventListener('click',()=>{ if(S.workout && S.workout.kind === 'curveball') return; S.sbEngineOn=!S.sbEngineOn; SF_FEN=''; render(); });
 if($('auditTabBtn')) $('auditTabBtn').addEventListener('click',()=>runAuditUI(false));
 if($('auditAllBtn')) $('auditAllBtn').addEventListener('click',()=>runAuditUI(true));
 if($('quickBakBtn')) $('quickBakBtn').addEventListener('click',()=>{ $('exportJsonBtn').click(); });
@@ -3214,8 +3279,16 @@ updateBackupStatus();
 })();
 
 // ======================= SPAR & BREADCRUMB OPENING TREE =======================
-if($('sparBtn2')) $('sparBtn2').addEventListener('click', ()=>{ if(typeof exitWorkout==='function') exitWorkout(true); enterSandbox(true); });
+if($('sparBtn2')) $('sparBtn2').addEventListener('click', ()=>{
+  const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
+  if(wasWorkout){
+    exitWorkout();
+    if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill) S.ungradedReplay = true;
+  }
+  enterSandbox(true);
+});
 if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
+  if(S.workout && S.workout.kind === 'curveball') return;
   S.sbSpar = !S.sbSpar;
   if(S.sbSpar) S.sbEngineOn = true;
   SF_FEN = '';
@@ -3776,6 +3849,31 @@ function buildStructureRowsHtml(coreLines, now){
   }).join('');
 }
 
+function buildStatsWorkoutPbHtml(){
+  const rec = (typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC) ? WORKOUT_REC : {};
+  const n = v => (typeof v === 'number' && Number.isFinite(v)) ? v : 0;
+  const fmtFast = ms => { const v = n(ms); return v > 0 ? ((v / 1000).toFixed(2) + 's fast') : 'no clock PB'; };
+  const fmtCp = (runs, cp) => n(runs) > 0 ? ((n(cp) >= 0 ? '+' : '') + n(cp) + 'cp') : '--';
+  const tiles = [
+    ['Pressure', 'B:' + n(rec.prBulletBest) + ' Z:' + n(rec.prBlitzBest) + ' R:' + n(rec.prRapidBest), 'strk ' + n(rec.prStreakBest) + ' · ' + fmtFast(rec.prFastMs)],
+    ['Cram', String(n(rec.crClearedBest)), n(rec.crCleanPctBest) + '% clean · ' + n(rec.crRuns) + 'r'],
+    ['Gauntlet', String(n(rec.gaCleanBest)), n(rec.gaHubsCleared) + ' hubs · ' + n(rec.gaRuns) + 'r'],
+    ['Transpose', n(rec.trStreakBest) + ' strk', 'cold ' + n(rec.trColdBest) + ' · ' + n(rec.trRuns) + 'r'],
+    ['Plan Tap', n(rec.pqPctBest) + '%', 'strk ' + n(rec.pqStreakBest) + ' · ' + n(rec.pqRuns) + 'r'],
+    ['Shadow', '2p:' + n(rec.sh2Best) + ' 4p:' + n(rec.sh4Best), 'blind ' + n(rec.shBlindBest) + ' · ' + n(rec.shRuns) + 'r'],
+    ['Curveball', n(rec.cbRuns) > 0 ? (n(rec.cbHeldBest) + ' held') : '--', 'best ' + fmtCp(rec.cbRuns, rec.cbBestCp) + ' · ' + n(rec.cbRuns) + 'r'],
+    ['Warmup', n(rec.wuBestSec) > 0 ? (n(rec.wuBestSec) + 's') : '--', 'strk ' + n(rec.wuStreak) + 'd · ' + n(rec.wuRuns) + 'r']
+  ];
+  const metaParts = [n(rec.totalRuns) + ' runs', n(rec.totalCleared) + ' cleared'];
+  if(n(rec.wuStreak) > 0) metaParts.push('WU ' + n(rec.wuStreak) + 'd');
+  return '<div class="st-m2-card" id="stWorkoutPbCard">' +
+    '<div class="st-m2-hd"><span class="st-m2-ttl">Training Studio PBs</span><span class="st-m2-meta">' + escHtml(metaParts.join(' · ')) + '</span></div>' +
+    '<div class="st-wo-grid">' +
+      tiles.map(t => '<div class="st-wo-tile"><div class="st-wo-k">' + escHtml(t[0]) + '</div><div class="st-wo-v">' + escHtml(t[1]) + '</div><div class="st-wo-s">' + escHtml(t[2]) + '</div></div>').join('') +
+    '</div>' +
+  '</div>';
+}
+
 (function initStatsPanel(){
   const btn = $('statsTogBtn'), panel = $('statsPanel');
   if(!btn || !panel) return;
@@ -3949,6 +4047,7 @@ function buildStructureRowsHtml(coreLines, now){
       '</div>' +
       buildStatsM2CardHtml(coreLines, now) +
       '<div class="st-m3-grid">' + buildStatsM3CardsHtml(now) + '</div>' +
+      buildStatsWorkoutPbHtml() +
       '<div class="st-lists-grid">' +
         '<div class="st-list-col">' +
           '<div class="st-sec"><span>Top Weak Moves ('+mistakes.length+')</span><span class="st-sec-btns">' +
@@ -4285,6 +4384,19 @@ function refreshWorkoutSheet(){
       ? (elig + ' active lines eligible for Shadow ' + shPlies + '-Ply.')
       : ('No active lines long enough for Shadow ' + shPlies + '-Ply yet.');
   }
+  const wuInfo = $('woWarmupInfo');
+  if(wuInfo){
+    const rec = (typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC) ? WORKOUT_REC : {};
+    const parts = [];
+    if(rec.wuStreak > 0) parts.push('Streak: ' + rec.wuStreak + 'd');
+    if(rec.wuBestSec > 0) parts.push('Best: ' + rec.wuBestSec + 's');
+    wuInfo.textContent = parts.length ? parts.join(' · ') : 'Ready offline - zero SRS impact.';
+  }
+  const cbInfo = $('woCurveballInfo');
+  if(cbInfo){
+    const cc = (typeof getCurveballSourceCounts === 'function') ? (getCurveballSourceCounts('') || { gaps: 0, traps: 0 }) : { gaps: 0, traps: 0 };
+    cbInfo.textContent = cc.gaps + ' filtered game gap' + (cc.gaps === 1 ? '' : 's') + ' · ' + cc.traps + ' active trap line' + (cc.traps === 1 ? '' : 's') + ' (Engine MultiPV 4 uses offline Stockfish).';
+  }
 }
 
 function openWorkoutSheet(emptyMsg){
@@ -4316,6 +4428,7 @@ function closeWorkoutSheet(){
   if(!btn || !sheet) return;
   let selTempo = 'blitz', selCram = 'horizon';
   let selPq = 'mix', selShadow = 2;
+  let selCbSrc = 'auto', selCbPlies = 3;
   btn.onclick = () => {
     if(S.workout){
       if(typeof exitWorkout === 'function') exitWorkout();
@@ -4418,6 +4531,41 @@ function closeWorkoutSheet(){
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('shadow', { blindPlies: selShadow, fullBlind });
       if(!ok) openWorkoutSheet('No active lines long enough for Shadow ' + selShadow + '-Ply yet.');
+    }
+  };
+  sheet.querySelectorAll('[data-wo-cbsrc]').forEach(ch => {
+    ch.onclick = () => {
+      selCbSrc = ch.dataset.woCbsrc || 'auto';
+      sheet.querySelectorAll('[data-wo-cbsrc]').forEach(x => {
+        const on = x === ch;
+        x.classList.toggle('on', on);
+        x.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    };
+  });
+  sheet.querySelectorAll('[data-wo-cbplies]').forEach(ch => {
+    ch.onclick = () => {
+      selCbPlies = (+ch.dataset.woCbplies === 4) ? 4 : 3;
+      sheet.querySelectorAll('[data-wo-cbplies]').forEach(x => {
+        const on = x === ch;
+        x.classList.toggle('on', on);
+        x.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    };
+  });
+  if($('woStartWarmupBtn')) $('woStartWarmupBtn').onclick = () => {
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    closeWorkoutSheet();
+    if(typeof startWorkout === 'function'){
+      const ok = startWorkout('warmup', {});
+      if(!ok) openWorkoutSheet('No active positions available for 5-Min Warmup yet.');
+    }
+  };
+  if($('woStartCurveballBtn')) $('woStartCurveballBtn').onclick = () => {
+    closeWorkoutSheet();
+    if(typeof startWorkout === 'function'){
+      const ok = startWorkout('curveball', { source: selCbSrc, targetPlies: selCbPlies });
+      if(!ok) openWorkoutSheet('No active lines available for Curveball yet.');
     }
   };
 })();

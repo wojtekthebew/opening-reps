@@ -68,6 +68,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     bad_http = []
     console_errs = []
     req_failed = []
+    lichess_api_reqs = []
 
     context = browser.new_context(viewport={"width": vp_w, "height": vp_h}, accept_downloads=True)
     page = context.new_page()
@@ -75,6 +76,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
     page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("request", lambda r: lichess_api_reqs.append(r.url) if "lichess.org/api" in r.url else None)
     page.on("dialog", lambda d: d.accept())
 
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
@@ -3019,6 +3021,231 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"srsSame={m3_post['postSrs'] == m3_pre['srs']} noWoInBackup={m3_post['noWoInBackup']} woSize={m3_post['woSize']}",
     )
 
+    # 8h. Milestone 4 Training Studio Phase 3 (warmup, curveball, 0-CLS shot-clock, #statsPanel PB strip, zero lichess.org/api calls)
+    m4_pre = page.evaluate(
+        """async () => {
+            const btn = document.getElementById('workoutBtn');
+            const ws = document.getElementById('workoutSheet');
+            const app = document.getElementById('app');
+            const track = document.getElementById('shotClockTrack');
+            const r0 = track ? track.getBoundingClientRect() : null;
+            let clsVal = 0;
+            let po = null;
+            if (typeof PerformanceObserver === 'function') {
+                try {
+                    po = new PerformanceObserver(list => {
+                        for (const entry of list.getEntries()) {
+                            if (!entry.hadRecentInput) clsVal += (entry.value || 0);
+                        }
+                    });
+                    po.observe({ type: 'layout-shift', buffered: false });
+                } catch (e) {}
+            }
+            openWorkoutSheet();
+            await new Promise(r => setTimeout(r, 80));
+            const card = ws ? ws.querySelector('.wo-card') : null;
+            const sheetEls = {
+                wuSec: !!document.getElementById('woWarmupSec'),
+                wuInfo: !!document.getElementById('woWarmupInfo'),
+                wuBtn: !!document.getElementById('woStartWarmupBtn'),
+                cbSec: !!document.getElementById('woCurveballSec'),
+                cbSrcCnt: ws ? ws.querySelectorAll('[data-wo-cbsrc]').length : 0,
+                cbPliesCnt: ws ? ws.querySelectorAll('[data-wo-cbplies]').length : 0,
+                cbInfo: !!document.getElementById('woCurveballInfo'),
+                cbBtn: !!document.getElementById('woStartCurveballBtn'),
+                cardNoOvf: !!(card && card.scrollWidth <= card.clientWidth + 2),
+                docScrollW: document.documentElement.scrollWidth,
+                iw: window.innerWidth,
+            };
+            closeWorkoutSheet();
+            await new Promise(r => setTimeout(r, 80));
+            if (po) po.disconnect();
+            const r1 = track ? track.getBoundingClientRect() : null;
+            return {
+                hasBtn: !!btn,
+                outsideApp: !!(ws && app && !app.contains(ws) && ws.parentElement === document.body),
+                trackH: r0 ? Math.round(r0.height) : -1,
+                trackStable: !!(r0 && r1 && r0.top === r1.top && r0.left === r1.left && r0.width === r1.width && r0.height === r1.height),
+                clsVal,
+                sheetEls,
+                hideName: S.hideName,
+                srs: JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES }),
+            };
+        }"""
+    )
+    check(
+        "M4 #workoutSheet outside #app, permanent 4px #shotClockTrack (0 CLS) & M4 controls render with 0 overflow",
+        m4_pre["hasBtn"]
+        and m4_pre["outsideApp"]
+        and m4_pre["trackH"] == 4
+        and m4_pre["trackStable"]
+        and m4_pre["clsVal"] == 0
+        and m4_pre["sheetEls"]["wuSec"]
+        and m4_pre["sheetEls"]["wuInfo"]
+        and m4_pre["sheetEls"]["wuBtn"]
+        and m4_pre["sheetEls"]["cbSec"]
+        and m4_pre["sheetEls"]["cbSrcCnt"] == 4
+        and m4_pre["sheetEls"]["cbPliesCnt"] == 2
+        and m4_pre["sheetEls"]["cbInfo"]
+        and m4_pre["sheetEls"]["cbBtn"]
+        and m4_pre["sheetEls"]["cardNoOvf"]
+        and m4_pre["sheetEls"]["docScrollW"] <= m4_pre["sheetEls"]["iw"] + 1,
+        str({k: v for k, v in m4_pre.items() if k != "srs"}),
+    )
+
+    # Warmup: launch via #woStartWarmupBtn, confirm 8-card circuit, 0px overflow & Escape exit
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.click("#woStartWarmupBtn")
+    page.wait_for_timeout(140)
+    wu_res = page.evaluate(
+        """() => ({
+            kind: S.workout ? S.workout.kind : '',
+            qLen: S.workout && Array.isArray(S.workout.queue) ? S.workout.queue.length : 0,
+            stagesCnt: S.workout && Array.isArray(S.workout.wuStages) ? S.workout.wuStages.length : 0,
+            sw: document.documentElement.scrollWidth,
+            iw: window.innerWidth
+        })"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    wu_exited = page.evaluate("() => S.workout === null && S.sandbox === false")
+    check(
+        "M4 warmup launches 8-card circuit via #woStartWarmupBtn with 0 overflow & Escape exits cleanly",
+        wu_res["kind"] == "warmup"
+        and wu_res["qLen"] == 8
+        and wu_res["stagesCnt"] == 4
+        and wu_res["sw"] <= wu_res["iw"] + 1
+        and wu_exited,
+        f"{wu_res} exited={wu_exited}",
+    )
+
+    # Curveball: launch via #workoutBtn -> #woStartCurveballBtn, verify sandbox/spar/#sbSaveBtn disabled/#sbEngine hidden,
+    # finish round, verify exact disclaimer & passive rel="noopener" Lichess analysis link, S.sandbox === false & Escape exit
+    page.click("#workoutBtn")
+    page.wait_for_timeout(100)
+    page.click("#woStartCurveballBtn")
+    page.wait_for_timeout(180)
+    cb_active = page.evaluate(
+        """() => {
+            const active = !!(S.workout && S.workout.kind === 'curveball' && S.sandbox === true && S.sbSpar === true);
+            const sbSave = document.getElementById('sbSaveBtn');
+            const sbEng = document.getElementById('sbEngine');
+            const saveDisabled = !!(sbSave && sbSave.disabled === true);
+            const engHidden = !sbEng || getComputedStyle(sbEng).display === 'none';
+            const sw = document.documentElement.scrollWidth;
+            const iw = window.innerWidth;
+            if (active && S.workout.cb) {
+                if (S.workout.cb.waitingDeviation) applyCurveballFallbackDeviation(S.workout, 'e2e_fast');
+                finishCurveballRound();
+            }
+            const idea = document.getElementById('idea');
+            const html = idea ? idea.innerHTML : '';
+            const lic = idea ? idea.querySelector('a.wo-btn.wo-lic-link') : null;
+            return {
+                active,
+                saveDisabled,
+                engHidden,
+                sw,
+                iw,
+                hasDisc: html.includes('Tactical check only - verify opening theory on Lichess Explorer'),
+                hasLic: !!(lic && lic.tagName === 'A' && (lic.getAttribute('href') || '').startsWith('https://lichess.org/analysis/standard/') && (lic.getAttribute('rel') || '').includes('noopener')),
+                sbClosedOnFinish: S.sandbox === false
+            };
+        }"""
+    )
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    cb_exited = page.evaluate("() => S.workout === null && S.sandbox === false")
+    check(
+        "M4 curveball runs in S.sandbox/sbSpar (#sbSaveBtn disabled, #sbEngine hidden), shows disclaimer + Lichess rel=noopener link & exits cleanly",
+        cb_active["active"]
+        and cb_active["saveDisabled"]
+        and cb_active["engHidden"]
+        and cb_active["sw"] <= cb_active["iw"] + 1
+        and cb_active["hasDisc"]
+        and cb_active["hasLic"]
+        and cb_active["sbClosedOnFinish"]
+        and cb_exited,
+        f"{cb_active} exited={cb_exited}",
+    )
+
+    # #statsPanel WORKOUT_REC PB strip: seed all 32 keys, open #statsTogBtn, verify 8 .st-wo-tile tiles, 0 undefined/NaN, 0px overflow
+    seed_ok = page.evaluate(
+        """() => {
+            const dk = localDayKey();
+            WORKOUT_REC = sanitizeWorkoutRec({
+                v: 1, lastDay: dk, totalRuns: 12, totalCleared: 48,
+                prBulletBest: 5, prBlitzBest: 9, prRapidBest: 6, prStreakBest: 7, prFastMs: 920,
+                crRuns: 3, crClearedBest: 10, crCleanPctBest: 88,
+                gaRuns: 2, gaCleanBest: 4, gaHubsCleared: 2,
+                trRuns: 2, trStreakBest: 5, trColdBest: 3,
+                pqRuns: 2, pqPctBest: 90, pqStreakBest: 4,
+                shRuns: 2, sh2Best: 4, sh4Best: 2, shBlindBest: 1,
+                cbRuns: 2, cbHeldBest: 3, cbBestCp: 145,
+                wuRuns: 3, wuBestSec: 185, wuStreak: 4, wuLastDay: dk
+            });
+            return Object.keys(WORKOUT_REC).length === 32;
+        }"""
+    )
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(160)
+    pb_res = page.evaluate(
+        """() => {
+            const card = document.getElementById('stWorkoutPbCard');
+            const sp = document.getElementById('statsPanel');
+            const txt = card ? (card.textContent || '') : '';
+            const tiles = card ? [...card.querySelectorAll('.st-wo-tile')] : [];
+            const labels = tiles.map(t => (t.querySelector('.st-wo-k')?.textContent || '').trim());
+            const cardR = card ? card.getBoundingClientRect() : null;
+            const tilesFit = !!(cardR && tiles.every(t => {
+                const r = t.getBoundingClientRect();
+                return r.left >= cardR.left - 1 && r.right <= cardR.right + 1;
+            }));
+            const expectedLabels = ['Pressure', 'Cram', 'Gauntlet', 'Transpose', 'Plan Tap', 'Shadow', 'Curveball', 'Warmup'];
+            return {
+                exists: !!card,
+                tileCnt: tiles.length,
+                labelsOk: expectedLabels.every(lbl => labels.includes(lbl)),
+                tilesFit,
+                noBadTxt: !!card && !txt.includes('undefined') && !txt.includes('NaN') && !txt.includes('Infinity'),
+                spOvf: sp ? (sp.scrollWidth <= sp.clientWidth + 1) : false,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(100)
+    check(
+        "M4 #statsPanel WORKOUT_REC PB strip (32 keys) renders 8 .st-wo-tile tiles with 0px horizontal overflow",
+        seed_ok
+        and pb_res["exists"]
+        and pb_res["tileCnt"] == 8
+        and pb_res["labelsOk"]
+        and pb_res["tilesFit"]
+        and pb_res["noBadTxt"]
+        and pb_res["spOvf"]
+        and pb_res["sw"] <= pb_res["iw"] + 1,
+        f"seedOk={seed_ok} pb={pb_res}",
+    )
+
+    m4_post = page.evaluate(
+        """(prevHideName) => {
+            S.hideName = prevHideName;
+            return JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES });
+        }""",
+        m4_pre["hideName"],
+    )
+    check(
+        "M4 workouts leave all 6 SRS stores byte-identical",
+        m4_post == m4_pre["srs"],
+        f"srsSame={m4_post == m4_pre['srs']}",
+    )
+
+    lichess_api_hits = [u for u in bad_http if "lichess.org/api" in u] + lichess_api_reqs
+    check("M4 zero unauthenticated lichess.org/api requests during suite", len(lichess_api_hits) == 0, str(lichess_api_hits))
+
     # 9. Zero page errors, zero unexpected console errors, zero 404/5xx, zero local requestfailed
     check("Zero pageerror events", len(errors) == 0, str(errors))
     check("Zero HTTP >=400 responses", len(bad_http) == 0, str(bad_http))
@@ -3034,12 +3261,14 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
     bad_http = []
     console_errs = []
     req_failed = []
+    lichess_api_reqs = []
     context = browser.new_context(viewport={"width": 820, "height": 1180}, has_touch=True, is_mobile=True)
     page = context.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
     page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("request", lambda r: lichess_api_reqs.append(r.url) if "lichess.org/api" in r.url else None)
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(300)
@@ -3059,7 +3288,9 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
                     bad.push({ id: el.id || el.className, w: r.width, h: r.height });
                 }
             });
-            return { coarse, bad, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+            const woBtn = document.getElementById('workoutBtn');
+            const woBtnH = woBtn ? woBtn.getBoundingClientRect().height : 0;
+            return { coarse, bad, woBtnH, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
         }"""
     )
     # Also verify #workoutSheet max-height/scroll & coarse 44px .wo-btn/.wo-chip/.st-hz-cram targets
@@ -3095,6 +3326,10 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
                 ovfY: cs ? cs.overflowY : '',
                 fitsH: !!(r && r.height <= window.innerHeight + 1),
                 chkCnt,
+                hasWuBtn: !!document.getElementById('woStartWarmupBtn'),
+                hasCbBtn: !!document.getElementById('woStartCurveballBtn'),
+                cbSrcCnt: ws.querySelectorAll('[data-wo-cbsrc]').length,
+                cbPliesCnt: ws.querySelectorAll('[data-wo-cbplies]').length,
                 finBtnCoarse44,
                 badWo,
                 sw: document.documentElement.scrollWidth,
@@ -3151,17 +3386,34 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
                 const er = el.getBoundingClientRect();
                 if (er.height < 43.5) badHz.push({ gid: el.dataset.hzCram, h: er.height });
             });
-            return { cnt: document.querySelectorAll('#statsPanel .st-hz-cram').length, badHz, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+            const card = document.getElementById('stWorkoutPbCard');
+            const sp = document.getElementById('statsPanel');
+            const txt = card ? (card.textContent || '') : '';
+            return {
+                cnt: document.querySelectorAll('#statsPanel .st-hz-cram').length,
+                badHz,
+                pbExists: !!card,
+                pbTiles: card ? card.querySelectorAll('.st-wo-tile').length : 0,
+                pbNoBadTxt: !!card && !txt.includes('undefined') && !txt.includes('NaN') && !txt.includes('Infinity'),
+                spOvf: sp ? (sp.scrollWidth <= sp.clientWidth + 1) : false,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
         }"""
     )
     page.click("#statsTogBtn")
     ok_coarse = (
         res["coarse"]
         and not res["bad"]
+        and res["woBtnH"] >= 43.5
         and res["sw"] <= res["iw"] + 1
         and wo_coarse["ovfY"] == "auto"
         and wo_coarse["fitsH"]
         and wo_coarse["chkCnt"] >= 1
+        and wo_coarse["hasWuBtn"]
+        and wo_coarse["hasCbBtn"]
+        and wo_coarse["cbSrcCnt"] == 4
+        and wo_coarse["cbPliesCnt"] == 2
         and wo_coarse["finBtnCoarse44"]
         and not wo_coarse["badWo"]
         and wo_coarse["sw"] <= wo_coarse["iw"] + 1
@@ -3173,14 +3425,19 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and not fin_btns_coarse["badFin"]
         and hz_coarse["cnt"] >= 1
         and not hz_coarse["badHz"]
+        and hz_coarse["pbExists"]
+        and hz_coarse["pbTiles"] == 8
+        and hz_coarse["pbNoBadTxt"]
+        and hz_coarse["spOvf"]
         and hz_coarse["sw"] <= hz_coarse["iw"] + 1
+        and not lichess_api_reqs
         and not errors
         and not bad_http
         and not console_errs
         and not req_failed
     )
     if not ok_coarse:
-        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
+        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, lichess_api={lichess_api_reqs}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -3188,7 +3445,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn rendered, .wo-chip, .wo-chk, .wo-sh-tog, .st-hz-cram), #workoutSheet scroll, #shadowBar 0 overflow, 0 errors ({res})")
+        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn rendered, .wo-chip, .wo-chk, .wo-sh-tog, .st-hz-cram), #workoutSheet scroll, #shadowBar & #stWorkoutPbCard 0 overflow, 0 errors ({res})")
     context.close()
 
 
@@ -3226,22 +3483,29 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             S.anki.loadBalance = true;
             GAME_CACHE = { user: 'syn_u', games: [{ id: 'syn_g1', ts: now - 5000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 1, initSec: 300, incSec: 0, sans: ['e4', 'e5'], clk: null }], newestTs: now - 5000 };
             WORKOUT_REC = sanitizeWorkoutRec({
-                lastDay: '2026-12-29', totalRuns: 3, totalCleared: 11, prBlitzBest: 7, prStreakBest: 5, prFastMs: 850,
+                v: 1, lastDay: '2026-12-29', totalRuns: 3, totalCleared: 11,
+                prBulletBest: 4, prBlitzBest: 7, prRapidBest: 5, prStreakBest: 5, prFastMs: 850,
+                crRuns: 2, crClearedBest: 8, crCleanPctBest: 85,
+                gaRuns: 1, gaCleanBest: 3, gaHubsCleared: 1,
                 trRuns: 2, trStreakBest: 4, trColdBest: 3,
                 pqRuns: 1, pqPctBest: 90, pqStreakBest: 5,
-                shRuns: 2, sh2Best: 4, sh4Best: 2, shBlindBest: 3
+                shRuns: 2, sh2Best: 4, sh4Best: 2, shBlindBest: 3,
+                cbRuns: 2, cbHeldBest: 3, cbBestCp: -120,
+                wuRuns: 4, wuBestSec: 185, wuStreak: 3, wuLastDay: '2026-12-29'
             });
             saveWorkoutRec();
             if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
             const raw = encodeSave();
             const decoded = JSON.parse(decodeURIComponent(escape(atob(raw.slice('REPS_V4:'.length)))));
             const m3Keys = ['trRuns','trStreakBest','trColdBest','pqRuns','pqPctBest','pqStreakBest','shRuns','sh2Best','sh4Best','shBlindBest'];
+            const m4Keys = ['cbRuns','cbHeldBest','cbBestCp','wuRuns','wuBestSec','wuStreak','wuLastDay'];
             return {
                 raw,
                 l0Id: l0.id,
                 v: decoded.v,
+                woKeyCnt: Object.keys(WORKOUT_REC).length,
                 noGameCache: !('gameCache' in decoded),
-                noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded) && m3Keys.every(k => !(k in decoded)),
+                noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded) && m3Keys.every(k => !(k in decoded)) && m4Keys.every(k => !(k in decoded)),
                 hasGapSkip: Array.isArray(decoded.gapSkip) && decoded.gapSkip.includes('w|syn_gap_key'),
                 hasDaily: decoded.daily && decoded.daily.streak === 7,
                 hasPrefs: decoded.prefs && decoded.prefs.haptics === false && decoded.prefs.anki?.loadBalance === true
@@ -3258,7 +3522,9 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             runs: WORKOUT_REC.totalRuns, blitz: WORKOUT_REC.prBlitzBest, fastMs: WORKOUT_REC.prFastMs,
             trRuns: WORKOUT_REC.trRuns, trStreakBest: WORKOUT_REC.trStreakBest, trColdBest: WORKOUT_REC.trColdBest,
             pqRuns: WORKOUT_REC.pqRuns, pqPctBest: WORKOUT_REC.pqPctBest, pqStreakBest: WORKOUT_REC.pqStreakBest,
-            shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest
+            shRuns: WORKOUT_REC.shRuns, sh2Best: WORKOUT_REC.sh2Best, sh4Best: WORKOUT_REC.sh4Best, shBlindBest: WORKOUT_REC.shBlindBest,
+            cbRuns: WORKOUT_REC.cbRuns, cbHeldBest: WORKOUT_REC.cbHeldBest, cbBestCp: WORKOUT_REC.cbBestCp,
+            wuRuns: WORKOUT_REC.wuRuns, wuBestSec: WORKOUT_REC.wuBestSec, wuStreak: WORKOUT_REC.wuStreak, wuLastDay: WORKOUT_REC.wuLastDay
         })"""
     )
 
@@ -3286,12 +3552,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             loadBalance: ankiCfg().loadBalance,
             cacheLen: GAME_CACHE.games.length,
             woRunsAfterImp: WORKOUT_REC.totalRuns,
-            woM3ZeroAfterImp: WORKOUT_REC.trRuns === 0 && WORKOUT_REC.trColdBest === 0 && WORKOUT_REC.pqRuns === 0 && WORKOUT_REC.pqPctBest === 0 && WORKOUT_REC.shRuns === 0 && WORKOUT_REC.shBlindBest === 0
+            woM3ZeroAfterImp: WORKOUT_REC.trRuns === 0 && WORKOUT_REC.trColdBest === 0 && WORKOUT_REC.pqRuns === 0 && WORKOUT_REC.pqPctBest === 0 && WORKOUT_REC.shRuns === 0 && WORKOUT_REC.shBlindBest === 0,
+            woM4ZeroAfterImp: WORKOUT_REC.cbRuns === 0 && WORKOUT_REC.cbHeldBest === 0 && WORKOUT_REC.cbBestCp === 0 && WORKOUT_REC.wuRuns === 0 && WORKOUT_REC.wuBestSec === 0 && WORKOUT_REC.wuStreak === 0 && WORKOUT_REC.wuLastDay === ''
         })""",
         enc["l0Id"],
     )
     ok = (
         enc["v"] == 4
+        and enc["woKeyCnt"] == 32
         and enc["noGameCache"]
         and enc["noWorkoutRec"]
         and enc["hasGapSkip"]
@@ -3310,6 +3578,13 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and wo_reloaded["sh2Best"] == 4
         and wo_reloaded["sh4Best"] == 2
         and wo_reloaded["shBlindBest"] == 3
+        and wo_reloaded["cbRuns"] == 2
+        and wo_reloaded["cbHeldBest"] == 3
+        and wo_reloaded["cbBestCp"] == -120
+        and wo_reloaded["wuRuns"] == 4
+        and wo_reloaded["wuBestSec"] == 185
+        and wo_reloaded["wuStreak"] == 3
+        and wo_reloaded["wuLastDay"] == "2026-12-29"
         and imp_ok is True
         and after["hasRec"]
         and after["hasGap"]
@@ -3319,13 +3594,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and after["cacheLen"] == 0
         and after["woRunsAfterImp"] == 0
         and after["woM3ZeroAfterImp"] is True
+        and after["woM4ZeroAfterImp"] is True
         and not errors
         and not bad_http
         and not console_errs
         and not req_failed
     )
     if not ok:
-        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
+        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},woK:{enc['woKeyCnt']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -3333,7 +3609,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC (incl. M3 PBs) locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
+        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC (all 32 keys incl. M3+M4 PBs & negative cbBestCp) locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
     context.close()
 
 

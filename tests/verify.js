@@ -10776,6 +10776,1104 @@ test('M3 fix P1-1: cleanupDrag clears DRAG, .drag-ghost nodes, and prevents phan
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M3 P1-1 drag cleanup failed for ' + k));
 });
 
+console.log('\n=== 9. Milestone 4 Training Studio Phase 3 (curveball, warmup, PB strip & Section 4 proofs) ===');
+
+test('M4 non-SRS isolation: ST/POS_M/POS_ERR/DAILY_STAT/REVLOG/PATCHES byte-identical across all 7 workout kinds + warmup', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const scCore = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && l.moves.length >= 6);
+    if (!scCore) throw new Error('Missing sc core line for M4 isolation test');
+    ST[scCore.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 5 * DAY, lapses: 1, s: 2, seen: 1, leech: 1 };
+    const expAge = ((5 / FSRS_FACTOR) * (Math.pow(0.88, -2) - 1)) * DAY;
+    POS_M[scCore.keys[2]] = { ok: 4, S: 5, last: now - expAge, bad: 0, mv: moveKeyOf(scCore.moves[2]) };
+    POS_ERR[scCore.keys[4]] = { streak: 0, lastOk: 0, moves: { a3: { cnt: 2, last: now - 3600000, first: now - 7200000 } } };
+    DAILY_STAT.streak = 3;
+    DAILY_STAT.lastGoalDay = localDayKey(new Date(now));
+    REVLOG.push({ id: scCore.id, ts: now - DAY, st: 'review', q: 'good', maxSec: 11, gf: 2, zone: 'trap_punchline' });
+    PATCHES = { groups: [], added: [], updated: { [scCore.id]: { n: scCore.n } }, removed: [] };
+    $('profileModal').style.display = 'none';
+    SHOW_FIRST_LAUNCH = false;
+
+    const snap = () => ({
+      ST: JSON.stringify(ST),
+      POS_M: JSON.stringify(POS_M),
+      POS_ERR: JSON.stringify(POS_ERR),
+      DAILY_STAT: JSON.stringify(DAILY_STAT),
+      REVLOG: JSON.stringify(REVLOG),
+      PATCHES: JSON.stringify(PATCHES)
+    });
+    const before = snap();
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const origSI = window.setInterval, origCI = window.clearInterval;
+    const origSf = window.STOCKFISH;
+    const pendingTo = new Map();
+    let seq = 1;
+    window.setTimeout = (fn, ms) => { const id = seq++; pendingTo.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { pendingTo.delete(id); };
+    window.setInterval = () => 9999;
+    window.clearInterval = () => {};
+    SF_WORKER = null; SF_LOAD_FAILED = true; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+
+    const results = {};
+    const kinds = [
+      ['pressure', { sub: 'blitz', limit: 2 }],
+      ['cram', { sub: 'expiring', clock: true }],
+      ['gauntlet', {}],
+      ['transpose', {}],
+      ['planquiz', {}],
+      ['shadow', { blindPlies: 2 }],
+      ['curveball', { source: 'trap', targetPlies: 3 }],
+      ['warmup', {}]
+    ];
+    try {
+      const makeWrongMove = () => {
+        if (!S.workout || S.workout.over || !userTurn()) return;
+        const pos = (S.workout.kind === 'shadow' && S.workout.virtualPos) ? S.workout.virtualPos : S.pos;
+        const exp = S.line && S.line.moves ? S.line.moves[S.ply] : null;
+        if (!exp) return;
+        for (let f = 0; f < 64; f++) {
+          const pc = pos.b[f];
+          if (!pc || colorOf(pc) !== pos.turn) continue;
+          for (let t = 0; t < 64; t++) {
+            if (f === t) continue;
+            const m = userMove(pos, f, t);
+            if (m && (m.from !== exp.from || m.to !== exp.to || (m.promo || '') !== (exp.promo || ''))) {
+              attemptWorkoutMove(m.from, m.to, m.promo);
+              return;
+            }
+          }
+        }
+      };
+
+      for (const [k, cfg] of kinds) {
+        const ok = startWorkout(k, cfg);
+        results[k + '_started'] = ok === true;
+        if (!ok) continue;
+
+        if (k === 'pressure') {
+          makeWrongMove();
+          overrideLastGrade('easy');
+          penalizeIfDirty();
+          requestRestartLine(true);
+          recordMoveThinkTime(S.ply);
+          completeWorkoutRun();
+        } else if (k === 'cram') {
+          makeWrongMove();
+          penalizeIfDirty();
+          completeWorkoutRun();
+        } else if (k === 'gauntlet') {
+          overrideLastGrade('shaky');
+          makeWrongMove();
+          completeWorkoutRun();
+        } else if (k === 'transpose') {
+          playTransposePrefixStep();
+          overrideLastGrade('easy');
+          completeWorkoutRun();
+        } else if (k === 'planquiz') {
+          if (S.workout.cur && S.workout.cur.pqMode === 'struct') {
+            attemptPlanQuizStruct(0);
+          } else {
+            attemptPlanQuizInput(0, 1, true);
+          }
+          completeWorkoutRun();
+        } else if (k === 'shadow') {
+          makeWrongMove();
+          recordMoveThinkTime(S.ply);
+          completeWorkoutRun();
+        } else if (k === 'curveball') {
+          sbSaveLine(); // Must be blocked while S.workout active
+          let guard = 0;
+          while (S.workout && !S.workout.over && guard++ < 16) {
+            const cur = sbCurrentPos();
+            if (cur.turn === S.workout.cb.userSide) {
+              const mv = pickCurveballFallbackOppMove(cur);
+              if (!mv) break;
+              attemptMove(mv.from, mv.to, mv.promo);
+            } else {
+              const oppMv = pickCurveballFallbackOppMove(cur);
+              if (!oppMv) break;
+              sbPlayMove(oppMv);
+            }
+          }
+          results.curveball_over = !!(S.workout && S.workout.over && S.sandbox === false);
+        } else if (k === 'warmup') {
+          handlePressureTimeout();
+          results.warmup_no_requeue = S.workout.queue.length === 8;
+          completeWorkoutRun();
+        }
+        exitWorkout(true);
+      }
+
+      const after = snap();
+      const diffKeys = Object.keys(before).filter(key => before[key] !== after[key]);
+      results.allIdentical = diffKeys.length === 0;
+      if (diffKeys.length) results.diffKeys = diffKeys.join(',');
+      return results;
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      window.setInterval = origSI;
+      window.clearInterval = origCI;
+      if (origSf !== undefined) window.STOCKFISH = origSf; else delete window.STOCKFISH;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_CB_JOB = null;
+      exitWorkout(true);
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 isolation check failed: ' + k + '=' + v));
+});
+
+test('M4 curveball: sourcing priority (gap > trap > engine), nonCoreHits/GAP_SKIP filtering, MultiPV 4 60-220cp, score clamping & single-dispatch inline depth<=9', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const scCore = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && l.moves.length >= 6);
+    const p0 = startPos();
+    const after0 = makeMove(p0, scCore.moves[0]);
+    const oppM = scCore.moves[1];
+    const findAltOppList = (need) => {
+      const out = [];
+      for (let f = 0; f < 64 && out.length < need; f++) {
+        const pc = after0.b[f];
+        if (!pc || colorOf(pc) !== after0.turn) continue;
+        for (let t = 0; t < 64 && out.length < need; t++) {
+          if (f === t) continue;
+          const m = userMove(after0, f, t);
+          if (m && (m.from !== oppM.from || m.to !== oppM.to || (m.promo || '') !== (oppM.promo || ''))) out.push(m);
+        }
+      }
+      return out;
+    };
+    const [devA, devB, devC] = findAltOppList(3);
+    const sanA = moveToSAN(after0, devA);
+    const sanB = moveToSAN(after0, devB);
+    const sanC = moveToSAN(after0, devC);
+    const keyA = scCore.side + '|' + posKey(makeMove(after0, devA));
+    const keyB = scCore.side + '|' + posKey(makeMove(after0, devB));
+    const keyC = scCore.side + '|' + posKey(makeMove(after0, devC));
+
+    const origScan = GAME_SCAN, origSkip = new Set(GAP_SKIP);
+    let gapFilterOk = false, priorityGapOk = false, priorityTrapOk = false, priorityEngineOk = false;
+    try {
+      // 1a. Skipped + nonCoreHits gaps are filtered out completely
+      GAP_SKIP = new Set([keyA]);
+      GAME_SCAN = {
+        gaps: new Map([
+          [keyA, { key: keyA, side: scCore.side, dev: 1, gapPly: 2, gid: scCore.gid, prefix: [scCore.sans[0], sanA], oppMove: sanA, pain: 99, count: 9 }],
+          [keyB, { key: keyB, side: scCore.side, dev: 1, gapPly: 2, gid: scCore.gid, prefix: [scCore.sans[0], sanB], oppMove: sanB, pain: 1, count: 1 }]
+        ]),
+        nonCoreHits: new Map([[keyB, { gapKey: keyB }]])
+      };
+      gapFilterOk = getCurveballSourceCounts('').gaps === 0;
+      const trapCand = buildCurveballCandidate({ source: 'auto' });
+      priorityTrapOk = !!(trapCand && trapCand.source === 'trap' && trapCand.line && (trapCand.line.k === 'p' || tierOf(trapCand.line) === 'trap'));
+
+      // 1b. Clean legal gap beats active trap lines under auto priority
+      GAME_SCAN = {
+        gaps: new Map([
+          [keyA, { key: keyA, side: scCore.side, dev: 1, gapPly: 2, gid: scCore.gid, prefix: [scCore.sans[0], sanA], oppMove: sanA, pain: 99, count: 9 }],
+          [keyB, { key: keyB, side: scCore.side, dev: 1, gapPly: 2, gid: scCore.gid, prefix: [scCore.sans[0], sanB], oppMove: sanB, pain: 1, count: 1 }],
+          [keyC, { key: keyC, side: scCore.side, dev: 1, gapPly: 2, gid: scCore.gid, prefix: [scCore.sans[0], sanC], oppMove: sanC, pain: 5, count: 2 }]
+        ]),
+        nonCoreHits: new Map([[keyB, { gapKey: keyB }]])
+      };
+      const gapCand = buildCurveballCandidate({ source: 'auto' });
+      priorityGapOk = !!(gapCand && gapCand.source === 'gap' && gapCand.devSan === sanC && posKey(gapCand.afterPos) === keyC.replace(/^[wb]\\|/, ''));
+
+      // 1c. Engine hub selected when explicit or when no gaps/traps exist
+      GAME_SCAN = { gaps: new Map(), nonCoreHits: new Map() };
+      const origAll = ALL.slice();
+      try {
+        ALL.splice(0, ALL.length, ...origAll.filter(l => l.k !== 'p' && tierOf(l) !== 'trap'));
+        const engCand = buildCurveballCandidate({ source: 'auto' });
+        priorityEngineOk = !!(engCand && engCand.source === 'engine' && engCand.devMove === null && engCand.bookOppMove);
+      } finally {
+        ALL.splice(0, ALL.length, ...origAll);
+      }
+    } finally {
+      GAME_SCAN = origScan;
+      GAP_SKIP = origSkip;
+    }
+
+    // 2. pickCurveballMultiPvMove: strictly #2-#4 cp lines in [60, 220]cp, rejects mate / out-of-band / #1-only
+    const uciOf = m => sqNameOf(m.from) + sqNameOf(m.to) + (m.promo ? m.promo.toLowerCase() : '');
+    const pick120 = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      2: { mpv: 2, uci: uciOf(devA), kind: 'cp', val: 70 },  // 30cp drop -> reject
+      3: { mpv: 3, uci: uciOf(devB), kind: 'cp', val: -20 }, // 120cp drop -> accept
+      4: { mpv: 4, uci: uciOf(devA), kind: 'mate', val: 2 }  // mate -> reject
+    });
+    const pickLowEdge = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      2: { mpv: 2, uci: uciOf(devA), kind: 'cp', val: 40 }   // exact 60cp -> accept
+    });
+    const pickHighEdge = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      4: { mpv: 4, uci: uciOf(devC), kind: 'cp', val: -120 } // exact 220cp -> accept
+    });
+    const pick59 = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      2: { mpv: 2, uci: uciOf(devA), kind: 'cp', val: 41 }   // 59cp -> reject
+    });
+    const pick221 = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      2: { mpv: 2, uci: uciOf(devA), kind: 'cp', val: -121 } // 221cp -> reject
+    });
+    const pickOnly1 = pickCurveballMultiPvMove(after0, {
+      1: { mpv: 1, uci: uciOf(oppM), kind: 'cp', val: 100 },
+      5: { mpv: 5, uci: uciOf(devA), kind: 'cp', val: -20 }  // mpv 5 ignored
+    });
+    const mpvOk = !!(pick120 && pick120.mpv === 3 && pick120.dropCp === 120 &&
+      pickLowEdge && pickLowEdge.dropCp === 60 &&
+      pickHighEdge && pickHighEdge.mpv === 4 && pickHighEdge.dropCp === 220 &&
+      pick59 === null && pick221 === null && pickOnly1 === null);
+
+    // 3. curveballScoreToUserCp sign flip, mate conversion & [-9999, 9999] clamp
+    const scoreClampOk =
+      curveballScoreToUserCp({ kind: 'cp', val: 250 }, 'w', 'w') === 250 &&
+      curveballScoreToUserCp({ kind: 'cp', val: 250 }, 'b', 'w') === -250 &&
+      curveballScoreToUserCp({ kind: 'cp', val: 50000 }, 'w', 'w') === 9999 &&
+      curveballScoreToUserCp({ kind: 'cp', val: -50000 }, 'w', 'w') === -9999 &&
+      curveballScoreToUserCp({ kind: 'mate', val: 0 }, 'w', 'w') === 0 &&
+      curveballScoreToUserCp({ kind: 'mate', val: 2 }, 'w', 'w') > 8000 &&
+      curveballScoreToUserCp({ kind: 'mate', val: 2 }, 'b', 'w') < -8000;
+
+    // 4. Single go dispatch guard & inline depth <= 9 cap on file: and reused _inline worker
+    const origST = window.setTimeout, origCT = window.clearTimeout, origSf = window.STOCKFISH;
+    const origProto = location.protocol;
+    const sent = [];
+    window.setTimeout = () => 1;
+    window.clearTimeout = () => {};
+    SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+    let singleDispatchFileOk = false, singleDispatchReuseOk = false, startEngineSingleGoOk = false;
+    try {
+      window.STOCKFISH = () => {
+        const api = { onmessage: null };
+        let lastMpv = 1;
+        api.postMessage = (cmd) => {
+          sent.push(cmd);
+          if (cmd.startsWith('setoption name MultiPV value ')) lastMpv = +cmd.split(' ').pop();
+          if (cmd === 'isready' && api.onmessage) api.onmessage('readyok');
+          if (cmd.startsWith('go ') && api.onmessage) {
+            if (lastMpv === 4) {
+              api.onmessage('info depth 8 multipv 1 score cp 100 pv ' + uciOf(oppM));
+              api.onmessage('info depth 8 multipv 2 score cp -20 pv ' + uciOf(devA));
+              api.onmessage('bestmove ' + uciOf(oppM));
+            } else {
+              api.onmessage('info depth 8 multipv 1 score cp -140 pv ' + uciOf(oppM));
+              api.onmessage('bestmove ' + uciOf(oppM));
+            }
+          }
+        };
+        return api;
+      };
+
+      // First call on file: with depthInline: 12 must dispatch exactly 1 go depth 9
+      let cb1 = null;
+      requestCurveballSfJob({ fen: toFEN(after0, 1), pos: after0, multipv: 4, depthInline: 12, timeoutMs: 500 }, (r, e) => { cb1 = { r, e }; });
+      const go1 = sent.filter(c => c.startsWith('go '));
+      singleDispatchFileOk = go1.length === 1 && go1[0] === 'go depth 9' && !!cb1 && cb1.e === '' && !!cb1.r.pvMap[2];
+
+      // Reuse existing _inline worker under https: with depthInline: 14 -> still single go depth 9
+      sent.length = 0;
+      location.protocol = 'https:';
+      let cb2 = null;
+      requestCurveballSfJob({ fen: toFEN(after0, 1), pos: after0, multipv: 4, depthInline: 14, timeoutMs: 500 }, (r, e) => { cb2 = { r, e }; });
+      const go2 = sent.filter(c => c.startsWith('go '));
+      singleDispatchReuseOk = go2.length === 1 && go2[0] === 'go depth 9' && !!cb2 && cb2.e === '';
+
+      // Full startWorkout('curveball', { source: 'engine' }) dispatches exactly 1 go depth 8
+      sent.length = 0;
+      location.protocol = 'file:';
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      const started = startWorkout('curveball', { source: 'engine', targetPlies: 3, sfTimeoutMs: 500 });
+      const go3 = sent.filter(c => c.startsWith('go '));
+      startEngineSingleGoOk = started === true && go3.length === 1 && /^go depth ([1-9])$/.test(go3[0]);
+      exitWorkout(true);
+    } finally {
+      location.protocol = origProto;
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      if (origSf !== undefined) window.STOCKFISH = origSf; else delete window.STOCKFISH;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      exitWorkout(true);
+    }
+
+    return { gapFilterOk, priorityTrapOk, priorityGapOk, priorityEngineOk, mpvOk, scoreClampOk, singleDispatchFileOk, singleDispatchReuseOk, startEngineSingleGoOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 curveball sourcing/SF check failed: ' + k));
+});
+
+test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz exit, offline/timeout fallback, 60s reap, disclaimer/URL & WORKOUT_REC', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout, origCT = window.clearTimeout, origSf = window.STOCKFISH;
+    const timers = [];
+    const reapCbs = [];
+    let tSeq = 1;
+    window.setTimeout = (fn, ms) => {
+      const id = tSeq++;
+      timers.push({ id, fn, ms });
+      if (ms === 60000) reapCbs.push(fn);
+      return id;
+    };
+    window.clearTimeout = (id) => {
+      const idx = timers.findIndex(t => t.id === id);
+      if (idx >= 0) timers.splice(idx, 1);
+    };
+    SF_WORKER = null; SF_LOAD_FAILED = true; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+
+    let enterSbGuardOk = false, blitzExitOk = false, saveBlockedOk = false;
+    let undoResetFloorOk = false, spoilerSuppressedOk = false, stopProtectOk = false;
+    let unavailFallbackOk = false, timeoutFallbackOk = false, reapOk = false;
+    let recNegCpOk = false, cbPbDeferOk = false, finishCardUrlOk = false;
+    try {
+      // 1. enterSandbox during S.workout must NOT set S.usedHint = true
+      startWorkout('pressure', { sub: 'blitz', limit: 2 });
+      S.usedHint = false; S.mode = 'drill'; S.done = false; S.graded = false;
+      enterSandbox(true, { engineOn: false });
+      enterSbGuardOk = S.usedHint === false;
+      exitWorkout(true);
+
+      // 2. Blitz -> Curveball exit guard resets S.mode to 'drill' and hides #blitzHud
+      S.mode = 'blitz';
+      S.blitz = Object.assign({}, S.blitz, { active: true });
+      $('blitzHud').style.display = 'flex';
+      const cbStarted = startWorkout('curveball', { source: 'trap', targetPlies: 3 });
+      blitzExitOk = cbStarted === true && S.mode === 'drill' && !S.blitz.active &&
+        $('blitzHud').style.display === 'none' && S.sandbox === true && S.sbSpar === true && S.sbEngineOn === false;
+
+      // 3. sbSaveLine blocked while S.workout active (zero PATCHES mutation)
+      PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+      const pBefore = JSON.stringify(PATCHES);
+      sbSaveLine();
+      saveBlockedOk = JSON.stringify(PATCHES) === pBefore && (S.msg || '').includes('Exit workout');
+
+      // 4. sbUndo & sbReset respect deviation floor (cb.baseHistLen) and ignore roundDone
+      const floor = S.workout.cb.baseHistLen;
+      sbUndo();
+      const floorHeld = S.sbPly === floor && S.workout.cb.userMoves.length === 0;
+      const u1 = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u1.from, u1.to, u1.promo);
+      const afterU1 = S.sbPly === floor + 1 && S.workout.cb.userMoves.length === 1;
+      sbUndo();
+      const undoOppTurnOk = S.sbPly === floor && S.workout.cb.userMoves.length === 0;
+      const u1b = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u1b.from, u1b.to, u1b.promo);
+      const o1 = pickCurveballFallbackOppMove(sbCurrentPos());
+      sbPlayMove(o1);
+      const afterPair = S.sbPly === floor + 2 && S.workout.cb.userMoves.length === 1;
+      sbUndo();
+      const undoUserTurnOk = S.sbPly === floor && S.workout.cb.userMoves.length === 0;
+      const u1c = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u1c.from, u1c.to, u1c.promo);
+      const o1c = pickCurveballFallbackOppMove(sbCurrentPos());
+      sbPlayMove(o1c);
+      sbReset();
+      const resetOk = S.sbPly === floor && S.sbHist.length === floor && S.workout.cb.userMoves.length === 0;
+      undoResetFloorOk = floorHeld && afterU1 && undoOppTurnOk && afterPair && undoUserTurnOk && resetOk;
+      exitWorkout(true);
+
+      // 5. onSfLine suppresses #engScore / #engPv spoilers during curveball & SF_CB_JOB
+      const testPos = startPos();
+      const testFen = toFEN(testPos, 0);
+      const testUci = 'e2e4';
+      // Positive control: outside workout, onSfLine updates #engScore & #engPv
+      S.workout = null; S.sandbox = true; S.sbEngineOn = true; S.sbBasePos = testPos; S.sbBasePly = 0; S.sbHist = []; S.sbPly = 0;
+      SF_WORKER = { _inline: true, postMessage() {} };
+      SF_FEN = testFen; SF_SEARCH_ID = 7; SF_ACTIVE_ID = 7; SF_PV_MAP = {}; SF_PV_DEPTH = 0;
+      $('engScore').textContent = 'CTRL'; $('engPv').textContent = 'CTRL';
+      onSfLine('info depth 8 multipv 1 score cp 150 pv ' + testUci);
+      const ctrlUpdated = $('engScore').textContent !== 'CTRL' && $('engPv').innerHTML.includes('e4');
+      // Active curveball round (even with S.sbEngineOn=true) suppresses spoilers
+      $('engScore').textContent = 'HIDDEN'; $('engPv').textContent = 'HIDDEN';
+      S.workout = { kind: 'curveball', over: false, cb: { waitingDeviation: false, waitingEval: false } };
+      onSfLine('info depth 9 multipv 1 score cp 220 pv ' + testUci);
+      const cbSuppressed = $('engScore').textContent === 'HIDDEN' && $('engPv').textContent === 'HIDDEN';
+      // Active SF_CB_JOB suppresses spoilers while recording SF_PV_MAP
+      SF_PV_MAP = {}; SF_PV_DEPTH = 0;
+      SF_CB_JOB = { id: 7, fen: testFen, pos: testPos, onDone() {} };
+      S.workout.cb.waitingDeviation = true;
+      onSfLine('info depth 10 multipv 1 score cp 180 pv ' + testUci);
+      const jobSuppressedAndCaptured = $('engScore').textContent === 'HIDDEN' && $('engPv').textContent === 'HIDDEN' && SF_PV_MAP[1] && SF_PV_MAP[1].val === 180;
+      spoilerSuppressedOk = ctrlUpdated && cbSuppressed && jobSuppressedAndCaptured;
+
+      // 6. stopSandboxEngine() without force preserves active SF_CB_JOB; force=true clears it
+      stopSandboxEngine();
+      const keptWithoutForce = SF_CB_JOB !== null;
+      stopSandboxEngine(true);
+      const clearedWithForce = SF_CB_JOB === null;
+      stopProtectOk = keptWithoutForce && clearedWithForce;
+      S.workout = null; S.sandbox = false; SF_WORKER = null;
+
+      // 7. Unavailable worker resolves cleanly & engine curveball falls back without hanging
+      SF_LOAD_FAILED = true; SF_WORKER = null; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      let unavailErr = '';
+      const unavailRet = requestCurveballSfJob({ fen: testFen, pos: testPos, multipv: 4, timeoutMs: 100 }, (r, e) => { unavailErr = e; });
+      const engFbStart = startWorkout('curveball', { source: 'engine', targetPlies: 3 });
+      unavailFallbackOk = unavailRet === false && unavailErr === 'unavailable' &&
+        engFbStart === true && S.workout && S.workout.cb && S.workout.cb.waitingDeviation === false;
+      // Also verify roundDone blocks sbUndo/sbReset
+      finishCurveballRound();
+      const plyAtDone = S.sbPly;
+      sbUndo(); sbReset();
+      undoResetFloorOk = undoResetFloorOk && S.sbPly === plyAtDone;
+      exitWorkout(true);
+
+      // 8. Hung worker timeout timer fires cleanly without hanging UI
+      window.STOCKFISH = () => ({ onmessage: null, postMessage() {} });
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      let toErr = '';
+      timers.length = 0;
+      const toStarted = requestCurveballSfJob({ fen: testFen, pos: testPos, multipv: 4, depthInline: 8, timeoutMs: 25 }, (r, e) => { toErr = e; });
+      const toEntry = timers.find(t => t.ms === 25);
+      if (toEntry) toEntry.fn();
+      timeoutFallbackOk = toStarted === true && !!toEntry && toErr === 'timeout' && SF_CB_JOB === null;
+
+      // 9. 60s SF_REAP_TIMER terminates non-inline Worker only when !S.sandbox && !SF_CB_JOB
+      let terminated = false;
+      S.sandbox = false; SF_CB_JOB = null;
+      SF_WORKER = { _inline: false, postMessage() {}, terminate() { terminated = true; } };
+      reapCbs.length = 0;
+      scheduleSfReap();
+      const has60s = timers.some(t => t.ms === 60000);
+      // While in sandbox, must NOT terminate
+      S.sandbox = true;
+      reapCbs[reapCbs.length - 1]();
+      const keptInSb = !terminated && SF_WORKER !== null;
+      // When !S.sandbox && !SF_CB_JOB, MUST terminate
+      S.sandbox = false;
+      scheduleSfReap();
+      reapCbs[reapCbs.length - 1]();
+      reapOk = has60s && keptInSb && terminated === true && SF_WORKER === null;
+
+      // 10. WORKOUT_REC cbRuns/cbHeldBest/cbBestCp (negative preserved & totalCleared synced on async flip)
+      WORKOUT_REC = defaultWorkoutRec();
+      const scCore = ALL.find(l => l.gid === 'sc' && tierOf(l) === 'core' && l.moves.length >= 6);
+      const uciOf = m => sqNameOf(m.from) + sqNameOf(m.to) + (m.promo ? m.promo.toLowerCase() : '');
+      const bmUci = uciOf(scCore.moves[0]);
+      // Mock SF that defers post-round evaluation with configurable user-perspective score
+      let postEvalCb = null;
+      let mockUserCp = -120;
+      window.STOCKFISH = () => {
+        const api = { onmessage: null };
+        api.postMessage = (cmd) => {
+          if (cmd === 'isready' && api.onmessage) api.onmessage('readyok');
+          if (cmd.startsWith('go ') && api.onmessage) {
+            const targetCp = mockUserCp;
+            // Delay post-round job by storing trigger
+            postEvalCb = () => {
+              const curPos = S.pos;
+              const legal = pickCurveballFallbackOppMove(curPos);
+              const u = legal ? uciOf(legal) : bmUci;
+              // Report score from side-to-move so curveballScoreToUserCp gives targetCp for user
+              const rawVal = curPos.turn === S.workout.cb.userSide ? targetCp : -targetCp;
+              api.onmessage('info depth 8 multipv 1 score cp ' + rawVal + ' pv ' + u);
+              api.onmessage('bestmove ' + u);
+            };
+          }
+        };
+        return api;
+      };
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      mockUserCp = -120;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3 });
+      S.workout.cb.evalBefore = 0; // baseline 0cp so afterCp -120cp -> deltaCp = -120cp
+      S.workout.cb.userMoves = ['a3', 'b3', 'c3'];
+      S.workout.cb.matDeltaCp = 0; // initially held (cleared=3) before SF flips it to slipped (cleared=0)
+      finishCurveballRound();
+      const clearedBeforeFlip = WORKOUT_REC.totalCleared;
+      if (postEvalCb) postEvalCb();
+      const recNegClamped = sanitizeWorkoutRec({ cbRuns: 1, cbHeldBest: 3, cbBestCp: -99999 }).cbBestCp === -9999;
+      recNegCpOk = WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbBestCp === -120 &&
+        clearedBeforeFlip === 3 && WORKOUT_REC.totalCleared === 0 && S.workout.cb.held === false && recNegClamped;
+      exitWorkout(true);
+
+      // 10b. P1-1 regression: provisional waitingEval must NOT poison cbHeldBest or pbNew
+      // Case A: fresh profile (cbRuns=0, cbHeldBest=0), matDeltaCp=0, late SF returns -900 (deltaCp=-950)
+      WORKOUT_REC = defaultWorkoutRec();
+      postEvalCb = null; mockUserCp = -900;
+      SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      S.workout.cb.evalBefore = 50;
+      S.workout.cb.userMoves = ['a3', 'b3', 'c3'];
+      S.workout.cb.matDeltaCp = 0;
+      finishCurveballRound();
+      const caseAPendingOk = S.workout.cb.waitingEval === true &&
+        WORKOUT_REC.cbHeldBest === 0 && S.workout.pbNew === false && WORKOUT_REC.totalCleared === 3;
+      if (postEvalCb) postEvalCb();
+      const caseAFlippedOk = S.workout.cb.waitingEval === false && S.workout.cb.held === false &&
+        S.workout.cleared === 0 && S.workout.fails === 1 &&
+        WORKOUT_REC.cbHeldBest === 0 && WORKOUT_REC.totalCleared === 0 &&
+        WORKOUT_REC.cbBestCp === -950 && S.workout.pbNew === true;
+      exitWorkout(true);
+
+      // Case B: pre-existing PB (cbRuns=1, cbBestCp=-100, cbHeldBest=1, totalCleared=1), late SF returns -900 (deltaCp=-950)
+      WORKOUT_REC = Object.assign(defaultWorkoutRec(), { cbRuns: 1, cbBestCp: -100, cbHeldBest: 1, totalRuns: 1, totalCleared: 1 });
+      postEvalCb = null; mockUserCp = -900;
+      SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      S.workout.cb.evalBefore = 50;
+      S.workout.cb.userMoves = ['a3', 'b3', 'c3'];
+      S.workout.cb.matDeltaCp = 0;
+      finishCurveballRound();
+      const caseBPendingOk = S.workout.cb.waitingEval === true &&
+        WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
+        S.workout.pbNew === false && WORKOUT_REC.totalCleared === 4;
+      if (postEvalCb) postEvalCb();
+      const caseBFlippedOk = S.workout.cb.waitingEval === false && S.workout.cb.held === false &&
+        S.workout.cleared === 0 && S.workout.fails === 1 &&
+        WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
+        WORKOUT_REC.totalCleared === 1 && S.workout.pbNew === false;
+      exitWorkout(true);
+
+      // Case C: SF times out (!pv1) with matDeltaCp>=0 -> material-held cbHeldBest=3 and pbNew=true committed & saved
+      WORKOUT_REC = defaultWorkoutRec();
+      postEvalCb = null; mockUserCp = 0;
+      SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      S.workout.cb.evalBefore = 0;
+      S.workout.cb.userMoves = ['a3', 'b3', 'c3'];
+      S.workout.cb.matDeltaCp = 0;
+      const prevTimerIds = new Set(timers.map(t => t.id));
+      finishCurveballRound();
+      if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
+      const caseCPendingOk = S.workout.cb.waitingEval === true &&
+        WORKOUT_REC.cbHeldBest === 0 && S.workout.pbNew === false && WORKOUT_REC.totalCleared === 3;
+      const cbToTimer = timers.find(t => !prevTimerIds.has(t.id) && t.ms === 500);
+      if (cbToTimer) cbToTimer.fn();
+      if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
+      const savedCbRec = JSON.parse(localStorage.getItem(pKey('workoutRec')) || '{}');
+      const caseCTimeoutOk = !!cbToTimer && S.workout.cb.waitingEval === false && S.workout.cb.held === true &&
+        S.workout.cb.evalSource === 'timeout' && WORKOUT_REC.cbHeldBest === 3 &&
+        WORKOUT_REC.totalCleared === 3 && S.workout.pbNew === true && savedCbRec.cbHeldBest === 3;
+      cbPbDeferOk = caseAPendingOk && caseAFlippedOk && caseBPendingOk && caseBFlippedOk && caseCPendingOk && caseCTimeoutOk;
+
+      // 11. Finish card renders exact disclaimer, passive rel="noopener" Lichess link, and blocks forged non-Lichess URL
+      const html = $('idea').innerHTML;
+      const urlW = buildLichessAnalysisUrl('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1', 'w');
+      const urlB = buildLichessAnalysisUrl('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1', 'b');
+      const origLic = S.workout.cb.lichessUrl;
+      S.workout.cb.lichessUrl = 'javascript:alert(1)';
+      const badUrlHtml = workoutFinishCard();
+      S.workout.cb.lichessUrl = origLic;
+      finishCardUrlOk =
+        html.includes('Tactical check only - verify opening theory on Lichess Explorer') &&
+        html.includes('https://lichess.org/analysis/standard/') &&
+        html.includes('rel="noopener"') &&
+        urlW.includes('?color=white') && urlW.includes('_b_KQkq') &&
+        urlB.includes('?color=black') &&
+        !badUrlHtml.includes('javascript:');
+      exitWorkout(true);
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      if (origSf !== undefined) window.STOCKFISH = origSf; else delete window.STOCKFISH;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      exitWorkout(true);
+    }
+
+    return {
+      enterSbGuardOk, blitzExitOk, saveBlockedOk, undoResetFloorOk,
+      spoilerSuppressedOk, stopProtectOk, unavailFallbackOk, timeoutFallbackOk,
+      reapOk, recNegCpOk, cbPbDeferOk, finishCardUrlOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 curveball runtime check failed: ' + k));
+});
+
+test('M4 5-Min Warmup: 3->2->2->1 circuit, M3 transpose replay, no-requeue, empty-deck substitution & WORKOUT_REC streak/best', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    window.setTimeout = () => 9999;
+    window.clearTimeout = () => {};
+    try {
+      // 1. Full circuit chains 3 pressure -> 2 transpose -> 2 horizon cram -> 1 gauntlet (8 unique cards)
+      const wu = buildWarmupQueue(Date.now());
+      const keys = wu.queue.map(c => c.line.id + ':' + c.targetPly);
+      const stagesOk = wu.stages.length === 4 && wu.queue.length === 8 &&
+        new Set(keys).size === 8 &&
+        wu.stages[0].kind === 'pressure' && wu.stages[0].target === 3 && wu.stages[0].actual === 3 &&
+        wu.stages[1].kind === 'transpose' && wu.stages[1].target === 2 && wu.stages[1].actual === 2 &&
+        wu.stages[2].kind === 'cram' && wu.stages[2].target === 2 && wu.stages[2].actual === 2 &&
+        wu.stages[3].kind === 'gauntlet' && wu.stages[3].target === 1 && wu.stages[3].actual === 1;
+      const m3TransposeUsed = wu.stages[1].substituted === 0 &&
+        wu.queue[3].stageKind === 'transpose' && Array.isArray(wu.queue[3].altMoves) && wu.queue[3].altMoves.length > 0;
+
+      // 2. M3 playTransposePrefixStep works on a warmup transpose card and keeps kind === 'warmup'
+      WORKOUT_REC = defaultWorkoutRec();
+      startWorkout('warmup', {});
+      let trReplayOk = false;
+      const trIdx = S.workout.queue.findIndex(c => c.stageKind === 'transpose' && Array.isArray(c.altMoves) && c.altMoves.length > 0);
+      if (trIdx >= 0) {
+        S.workout.idx = trIdx;
+        loadWorkoutCard();
+        const altBefore = S.workout.altIdx;
+        playTransposePrefixStep();
+        trReplayOk = S.workout.kind === 'warmup' && S.workout.altIdx >= altBefore + 1;
+      }
+
+      // 3. No requeue in warmup on timeout or miss
+      S.workout.idx = 0;
+      loadWorkoutCard();
+      handlePressureTimeout();
+      const lenAfterTimeout = S.workout.queue.length;
+      S.mistakes = 1;
+      finishWorkoutCard();
+      const noRequeueOk = lenAfterTimeout === 8 && S.workout.queue.length === 8;
+      exitWorkout(true);
+
+      // 4. Empty-deck graceful substitution still yields 8 playable offline cards
+      const origTr = collectTranspositionHubs, origCram = mineCramDeck, origGa = collectGauntletHubs;
+      let subOk = false;
+      try {
+        collectTranspositionHubs = () => [];
+        mineCramDeck = () => [];
+        collectGauntletHubs = () => [];
+        const wuSub = buildWarmupQueue(Date.now());
+        subOk = wuSub.queue.length === 8 &&
+          wuSub.stages[1].substituted === 2 &&
+          wuSub.stages[2].substituted === 2 &&
+          wuSub.stages[3].substituted === 1 &&
+          wuSub.queue.every(c => c && c.line && c.line.id);
+      } finally {
+        collectTranspositionHubs = origTr;
+        mineCramDeck = origCram;
+        collectGauntletHubs = origGa;
+      }
+
+      // 5. WORKOUT_REC wuRuns / wuBestSec / wuStreak / wuLastDay (full clear, same-day partial, consecutive day, gap reset)
+      WORKOUT_REC = defaultWorkoutRec();
+      const today = localDayKey(new Date(Date.now()));
+      const yest = prevStudyDayKey(Date.now());
+      startWorkout('warmup', {});
+      S.workout.wuStartMs = Date.now() - 42000;
+      S.workout.cleared = S.workout.total;
+      completeWorkoutRun();
+      const run1Ok = WORKOUT_REC.wuRuns === 1 && WORKOUT_REC.wuBestSec >= 40 && WORKOUT_REC.wuStreak === 1 && WORKOUT_REC.wuLastDay === today;
+      exitWorkout(true);
+
+      startWorkout('warmup', {});
+      S.workout.wuStartMs = Date.now() - 20000;
+      S.workout.cleared = 1; // partial clear must NOT overwrite wuBestSec
+      completeWorkoutRun();
+      const partialOk = WORKOUT_REC.wuRuns === 2 && WORKOUT_REC.wuBestSec >= 40 && WORKOUT_REC.wuStreak === 1 && WORKOUT_REC.wuLastDay === today;
+      exitWorkout(true);
+
+      // Consecutive study day increments streak and updates faster wuBestSec
+      WORKOUT_REC.wuLastDay = yest;
+      WORKOUT_REC.wuStreak = 1;
+      startWorkout('warmup', {});
+      S.workout.wuStartMs = Date.now() - 25000;
+      S.workout.cleared = S.workout.total;
+      completeWorkoutRun();
+      const consecOk = WORKOUT_REC.wuRuns === 3 && WORKOUT_REC.wuBestSec <= 26 && WORKOUT_REC.wuStreak === 2 && WORKOUT_REC.wuLastDay === today;
+      exitWorkout(true);
+
+      // Skipped days reset streak to 1
+      WORKOUT_REC.wuLastDay = '2020-01-01';
+      WORKOUT_REC.wuStreak = 9;
+      startWorkout('warmup', {});
+      S.workout.wuStartMs = Date.now() - 50000;
+      S.workout.cleared = S.workout.total;
+      completeWorkoutRun();
+      const gapResetOk = WORKOUT_REC.wuRuns === 4 && WORKOUT_REC.wuStreak === 1 && WORKOUT_REC.wuLastDay === today;
+      exitWorkout(true);
+
+      return { stagesOk, m3TransposeUsed, trReplayOk, noRequeueOk, subOk, run1Ok, partialOk, consecOk, gapResetOk };
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      exitWorkout(true);
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 warmup check failed: ' + k));
+});
+
+test('M4 #statsPanel PB strip, 32-key <=2048B REPS_V4 exclusion & static Section 4 hygiene', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    // 1. Max-clamped 32-key WORKOUT_REC <= 2048 bytes and excluded from encodeSave() / REPS_V4
+    const maxIn = {};
+    Object.keys(WORKOUT_REC_DEFAULTS).forEach(k => { maxIn[k] = 999999999; });
+    maxIn.lastDay = '2099-12-31';
+    maxIn.wuLastDay = '2099-12-31';
+    maxIn.cbBestCp = -99999;
+    WORKOUT_REC = sanitizeWorkoutRec(maxIn);
+    const bytes = unescape(encodeURIComponent(JSON.stringify(WORKOUT_REC))).length;
+    const clampedOk = Object.keys(WORKOUT_REC).length === 32 &&
+      WORKOUT_REC.cbBestCp === -9999 &&
+      WORKOUT_REC.crCleanPctBest === 100 &&
+      WORKOUT_REC.pqPctBest === 100 &&
+      bytes <= 2048;
+    const encoded = encodeSave();
+    const decoded = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
+    const exclOk = !('workoutRec' in decoded) && !('workout' in decoded);
+
+    // 2. #statsPanel read-only PB strip renders all 8 tiles, preserves negative cbBestCp, guards NaN/undefined & escapes HTML
+    WORKOUT_REC = sanitizeWorkoutRec({
+      totalRuns: 5, totalCleared: 19,
+      prBulletBest: 3, prBlitzBest: 7, prRapidBest: 4, prStreakBest: 5, prFastMs: 910,
+      cbRuns: 2, cbHeldBest: 3, cbBestCp: -125,
+      wuRuns: 2, wuBestSec: 65, wuStreak: 3
+    });
+    const pbHtml = buildStatsWorkoutPbHtml();
+    const tileMatches = pbHtml.match(/class="st-wo-tile"/g) || [];
+    const stripOk = pbHtml.includes('id="stWorkoutPbCard"') &&
+      tileMatches.length === 8 &&
+      ['Pressure','Cram','Gauntlet','Transpose','Plan Tap','Shadow','Curveball','Warmup'].every(lbl => pbHtml.includes(lbl)) &&
+      pbHtml.includes('-125cp') &&
+      !pbHtml.includes('undefined') && !pbHtml.includes('NaN');
+
+    WORKOUT_REC = { totalRuns: NaN, cbRuns: 1, cbBestCp: Infinity, wuLastDay: '<img src=x onerror=alert(1)>', prFastMs: undefined };
+    const badHtml = buildStatsWorkoutPbHtml();
+    const xssSafeOk = !badHtml.includes('undefined') && !badHtml.includes('NaN') && !badHtml.includes('Infinity') && !badHtml.includes('<img');
+
+    return { clampedOk, exclOk, stripOk, xssSafeOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 PB strip / REPS_V4 check failed: ' + k));
+
+  // Section 4 static hygiene across all 7 code JS files, style.css, index.html & AndroidManifest.xml
+  for (const f of CODE_SCRIPTS) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert.strictEqual(/[\u2018\u2019\u201C\u201D]/.test(src), false, 'Curly quote found in ' + f);
+    assert.strictEqual(src.includes('var(--text)'), false, 'var(--text) found in ' + f);
+    assert.strictEqual(/reps\.p\.[^'"\s]*(pat|token)/i.test(src), false, 'PAT key found under reps.p.* in ' + f);
+  }
+  const cssSrc = fs.readFileSync(path.join(WWW, 'style.css'), 'utf8');
+  assert.strictEqual(cssSrc.includes('var(--text)'), false, 'var(--text) found in style.css');
+
+  // Zero fetch() in engine.js / drill.js; zero unauthenticated lichess fetch added in workout code
+  const engSrc = fs.readFileSync(path.join(WWW, 'engine.js'), 'utf8');
+  const drillSrc = fs.readFileSync(path.join(WWW, 'drill.js'), 'utf8');
+  assert.strictEqual(/\bfetch\s*\(/.test(engSrc), false, 'fetch() found in engine.js');
+  assert.strictEqual(/\bfetch\s*\(/.test(drillSrc), false, 'fetch() found in drill.js');
+  const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  const uiFetches = uiSrc.match(/\bfetch\s*\(/g) || [];
+  assert.strictEqual(uiFetches.length, 1, 'Unexpected extra fetch() added to ui.js (only #gmFetchBtn allowed)');
+
+  const storageSrc = fs.readFileSync(path.join(WWW, 'storage.js'), 'utf8');
+  assert.strictEqual(storageSrc.includes('v34:1'), true, 'v34:1 missing in storage.js');
+  const manifestSrc = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert.strictEqual(manifestSrc.includes('android:versionCode="50"'), true, 'versionCode="50" missing');
+  assert.strictEqual(manifestSrc.includes('android:versionName="1.34.0"'), true, 'versionName="1.34.0" missing');
+
+  const htmlSrc = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
+  const loadedScripts = [...htmlSrc.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => m[1]);
+  assert.deepStrictEqual(loadedScripts, SCRIPTS, '8-file script load order changed in index.html');
+  const modeSegMatch = htmlSrc.match(/id="modeSeg"[\s\S]*?<\/div>/);
+  assert(modeSegMatch, '#modeSeg missing in index.html');
+  assert.strictEqual((modeSegMatch[0].match(/<button\b/g) || []).length, 3, '#modeSeg must keep exactly 3 buttons');
+});
+
+test('M4 curveball fix2: #sandboxBtn exitWorkout+timer cleanup, sbUndo truncation/disabled/promo/ep, nav no-op guards & Sandbox positive control', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const timers = new Map();
+    let tSeq = 100;
+    window.setTimeout = (fn, ms) => { const id = tSeq++; timers.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { timers.delete(id); };
+    SF_WORKER = null; SF_LOAD_FAILED = true; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+
+    let sandboxBtnExitOk = false, undoTruncAndBtnsOk = false, pairUndoOk = false;
+    let promoEpUndoOk = false, navNoOpOk = false, normalSandboxOk = false;
+    try {
+      // 1. Clicking #sandboxBtn during active curveball (with cbOppTimerId armed) calls exitWorkout() cleanly
+      const s1 = startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      const wRef = S.workout;
+      const uMove1 = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(uMove1.from, uMove1.to, uMove1.promo);
+      const timerIdBefore = wRef.cbOppTimerId;
+      const timerArmed = timerIdBefore > 0 && timers.has(timerIdBefore);
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      sandboxBtnExitOk = s1 === true && timerArmed &&
+        S.workout === null && S.sandbox === false && S.sbSpar === false &&
+        wRef.cbOppTimerId === 0 && !timers.has(timerIdBefore);
+
+      // 2. sbUndo() truncates S.sbHist (no redo tail), clears cbOppTimerId & updates #sbUndoBtn2/#sbRedoBtn2
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      const floor = S.workout.cb.baseHistLen;
+      const btnsAtFloor = $('sbUndoBtn2').disabled === true && $('sbRedoBtn2').disabled === true;
+      const u1 = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u1.from, u1.to, u1.promo);
+      const w2 = S.workout;
+      const t2 = w2.cbOppTimerId;
+      const btnsAfterU1 = S.sbPly === floor + 1 && S.sbHist.length === floor + 1 &&
+        t2 > 0 && timers.has(t2) && $('sbUndoBtn2').disabled === false && $('sbRedoBtn2').disabled === true;
+      sbUndo();
+      undoTruncAndBtnsOk = btnsAtFloor && btnsAfterU1 &&
+        S.sbPly === floor && S.sbHist.length === floor &&
+        w2.cb.userMoves.length === 0 && w2.cbOppTimerId === 0 && !timers.has(t2) &&
+        $('sbUndoBtn2').disabled === true && $('sbRedoBtn2').disabled === true;
+
+      // 2b. Pair undo (user move + opponent reply) truncates both entries & keeps redo disabled
+      const u1b = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u1b.from, u1b.to, u1b.promo);
+      const o1b = pickCurveballFallbackOppMove(sbCurrentPos());
+      sbPlayMove(o1b);
+      const btnsAfterPair = S.sbPly === floor + 2 && S.sbHist.length === floor + 2 &&
+        $('sbUndoBtn2').disabled === false && $('sbRedoBtn2').disabled === true;
+      sbUndo();
+      pairUndoOk = btnsAfterPair && S.sbPly === floor && S.sbHist.length === floor &&
+        S.workout.cb.userMoves.length === 0 &&
+        $('sbUndoBtn2').disabled === true && $('sbRedoBtn2').disabled === true;
+
+      // 2c. Promo & en passant undo restore exact pre-move FEN and truncate S.sbHist
+      const promoBase = parseFEN('7k/P7/8/8/8/8/8/7K w - - 0 1');
+      S.sbSide = 'w';
+      S.sbBasePos = promoBase;
+      S.sbHist = [];
+      S.sbPly = 0;
+      S.workout.cb.baseHistLen = 0;
+      S.workout.cb.userSide = 'w';
+      S.workout.cb.userMoves = [];
+      S.workout.cb.waitingDeviation = false;
+      S.workout.cb.roundDone = false;
+      const promoStartFen = toFEN(sbCurrentPos(), 0);
+      const promoMv = userMove(sbCurrentPos(), 48, 56, 'Q'); // a7-a8=Q
+      sbPlayMove(promoMv);
+      const promoApplied = !!promoMv && sbCurrentPos().b[56] === 'Q' && !sbCurrentPos().b[48] && S.sbHist.length === 1;
+      sbUndo();
+      const promoUndone = S.sbPly === 0 && S.sbHist.length === 0 && S.workout.cb.userMoves.length === 0 &&
+        toFEN(sbCurrentPos(), 0) === promoStartFen && $('sbUndoBtn2').disabled === true && $('sbRedoBtn2').disabled === true;
+
+      const epBase = parseFEN('7k/8/8/3pP3/8/8/8/7K w - d6 0 1');
+      S.sbBasePos = epBase;
+      S.sbHist = [];
+      S.sbPly = 0;
+      S.workout.cb.userMoves = [];
+      const epStartFen = toFEN(sbCurrentPos(), 0);
+      const epMv = userMove(sbCurrentPos(), 36, 43); // e5xd6 e.p.
+      sbPlayMove(epMv);
+      const epApplied = !!epMv && sbCurrentPos().b[43] === 'P' && !sbCurrentPos().b[35] && S.sbHist.length === 1;
+      sbUndo();
+      const epUndone = S.sbPly === 0 && S.sbHist.length === 0 && S.workout.cb.userMoves.length === 0 &&
+        toFEN(sbCurrentPos(), 0) === epStartFen && $('sbUndoBtn2').disabled === true && $('sbRedoBtn2').disabled === true;
+      promoEpUndoOk = promoApplied && promoUndone && epApplied && epUndone;
+      exitWorkout(true);
+
+      // 3. Direct sbRedo(), sbJumpTo(0), sbJumpToBook(1), board swipe-left & #moves chips are ALL no-ops during curveball
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      const floor3 = S.workout.cb.baseHistLen;
+      const u3 = pickCurveballFallbackOppMove(sbCurrentPos());
+      attemptMove(u3.from, u3.to, u3.promo);
+      const o3 = pickCurveballFallbackOppMove(sbCurrentPos());
+      sbPlayMove(o3);
+      // Append an extra redo tail entry synthetically so sbRedo/swipe-left would genuinely mutate S.sbPly if unguarded
+      const extraMv = pickCurveballFallbackOppMove(sbCurrentPos());
+      S.sbHist.push({ m: extraMv, san: moveToSAN(sbCurrentPos(), extraMv), posAfter: makeMove(sbCurrentPos(), extraMv) });
+      const snapBefore = JSON.stringify({
+        sbBasePly: S.sbBasePly,
+        sbPly: S.sbPly,
+        histSans: S.sbHist.map(h => h.san),
+        histLen: S.sbHist.length,
+        userMoves: S.workout.cb.userMoves,
+        sbTurn: sbCurrentPos().turn,
+        posTurn: S.pos.turn,
+        sTurn: S.turn
+      });
+      sbRedo();
+      sbJumpTo(0);
+      sbJumpToBook(1);
+      const sqEl = { dataset: { i: '0' }, querySelector: () => null };
+      const pTarget = { closest: (sel) => sel === '.sq' ? sqEl : null };
+      $('board').dispatchEvent({ type: 'pointerdown', target: pTarget, button: 0, pointerId: 11, clientX: 220, clientY: 120 });
+      $('board').dispatchEvent({ type: 'pointerup', target: pTarget, button: 0, pointerId: 11, clientX: 80, clientY: 120 });
+      const mvBookEl = { dataset: { k: '0' }, closest: (sel) => sel === '.mv' ? mvBookEl : null };
+      $('moves').dispatchEvent({ type: 'click', target: mvBookEl });
+      const mvSbEl = { dataset: { sb: '0' }, closest: (sel) => sel === '.mv' ? mvSbEl : null };
+      $('moves').dispatchEvent({ type: 'click', target: mvSbEl });
+      const snapAfter = JSON.stringify({
+        sbBasePly: S.sbBasePly,
+        sbPly: S.sbPly,
+        histSans: S.sbHist.map(h => h.san),
+        histLen: S.sbHist.length,
+        userMoves: S.workout.cb.userMoves,
+        sbTurn: sbCurrentPos().turn,
+        posTurn: S.pos.turn,
+        sTurn: S.turn
+      });
+      navNoOpOk = S.sbPly === floor3 + 2 && S.sbHist.length === floor3 + 3 && snapAfter === snapBefore;
+      exitWorkout(true);
+
+      // 4. Positive control: normal non-workout Sandbox sbUndo/sbRedo/sbJumpTo/sbJumpToBook/swipe/#moves all still work
+      const multiLine = ALL.find(l => l && Array.isArray(l.moves) && l.moves.length >= 2);
+      S.line = multiLine;
+      S.pos = startPos();
+      S.ply = 0;
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      const enteredNormal = S.sandbox === true && S.workout === null;
+      sbPlayMove(multiLine.moves[0]);
+      sbPlayMove(multiLine.moves[1]);
+      const played2 = S.sbPly === 2 && S.sbHist.length === 2 && $('sbUndoBtn2').disabled === false && $('sbRedoBtn2').disabled === true;
+      sbUndo();
+      const undone1 = S.sbPly === 1 && S.sbHist.length === 2 && $('sbUndoBtn2').disabled === false && $('sbRedoBtn2').disabled === false;
+      sbRedo();
+      const redone2 = S.sbPly === 2 && $('sbRedoBtn2').disabled === true;
+      sbJumpTo(0);
+      const jumped0 = S.sbPly === 0 && S.sbHist.length === 2 && $('sbRedoBtn2').disabled === false;
+      $('board').dispatchEvent({ type: 'pointerdown', target: pTarget, button: 0, pointerId: 12, clientX: 220, clientY: 120 });
+      $('board').dispatchEvent({ type: 'pointerup', target: pTarget, button: 0, pointerId: 12, clientX: 80, clientY: 120 });
+      const swipedRedo = S.sbPly === 1;
+      sbJumpToBook(1);
+      const jumpedBook1 = S.sbBasePly === 1 && S.sbPly === 0 && S.sbHist.length === 0;
+      $('moves').dispatchEvent({ type: 'click', target: { dataset: { k: '1' }, closest: (sel) => sel === '.mv' ? { dataset: { k: '1' } } : null } });
+      const chipBook2 = S.sbBasePly === 2 && S.sbPly === 0 && S.sbHist.length === 0;
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      const exitedNormal = S.sandbox === false && S.workout === null;
+      normalSandboxOk = enteredNormal && played2 && undone1 && redone2 && jumped0 && swipedRedo && jumpedBook1 && chipBook2 && exitedNormal;
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      exitWorkout(true);
+      if (S.sandbox) exitSandbox(true);
+    }
+
+    return { sandboxBtnExitOk, undoTruncAndBtnsOk, pairUndoOk, promoEpUndoOk, navNoOpOk, normalSandboxOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 curveball fix2 check failed: ' + k));
+});
+
+test('M4 fix3: #sandboxBtn & #sparBtn2 exit all workouts + finished curveball without card leak or SRS mutation (positive control intact)', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const timers = new Map();
+    let tSeq = 500;
+    window.setTimeout = (fn, ms) => { const id = tSeq++; timers.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { timers.delete(id); };
+    SF_WORKER = null; SF_LOAD_FAILED = true; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+
+    const now = Date.now();
+    const prevLine = ALL.find(l => l && l.side === 'w' && tierOf(l) === 'core' && Array.isArray(l.moves) && l.moves.length >= 6);
+    if (!prevLine) throw new Error('No suitable White Core prevLine found');
+
+    // Seed all 6 SRS stores with non-empty data so byte-identical checks detect any write/overwrite/delete
+    ST = {};
+    ST[prevLine.id] = { reps: 3, ivl: 7, S: 8, D: 5.0, ease: 2.5, due: now - DAY, lastRev: now - 8*DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    POS_M = { __fix3_pm: { ok: 4, last: now - 2*DAY, bad: 0, S: 12, mv: '12-28' } };
+    POS_ERR = { _migrated: 1, __fix3_pe: { streak: 0, lastOk: 0, moves: { Nc3: { cnt: 1, last: now - DAY, first: now - 2*DAY } } } };
+    DAILY_STAT = { day: localDayKey(new Date(now)), count: 2, bonus: 0, snap: null, bypassDay: '' };
+    REVLOG = [{ ts: now - DAY, id: prevLine.id, gid: prevLine.gid, q: 'good', zone: 'clean', st: 'review', ivl: 7, S: 8, D: 5, sec: 6, maxSec: 3, mp: 0 }];
+    PATCHES = { added: [], updated: {}, removed: [], groups: [] };
+
+    const snap = () => JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES });
+    const startFen = toFEN(startPos(), 0);
+    const resetToPrevDrill = () => {
+      exitWorkout(true);
+      if (S.sandbox) exitSandbox(true);
+      exitSpotDrill();
+      cancelBlitzRun();
+      S.mode = 'drill';
+      S.startMode = 'full';
+      S.sel = prevLine.id;
+      S.line = prevLine;
+      S.isFromRetry = false;
+      S.ungradedReplay = false;
+      startLine(false);
+    };
+    const switchToBlitz = () => {
+      penalizeIfDirty();
+      exitSpotDrill();
+      cancelBlitzRun();
+      if (typeof exitWorkout === 'function') exitWorkout(true);
+      S.isFromRetry = false;
+      S.mode = 'blitz';
+      startLine(true);
+    };
+
+    const scenarios = [
+      { name: 'warmup', kind: 'warmup', cfg: {} },
+      { name: 'pressure', kind: 'pressure', cfg: { sub: 'blitz', limit: 3 } },
+      { name: 'cram', kind: 'cram', cfg: { sub: 'horizon' } },
+      { name: 'gauntlet', kind: 'gauntlet', cfg: {} },
+      { name: 'transpose', kind: 'transpose', cfg: { limit: 2 } },
+      { name: 'planquiz', kind: 'planquiz', cfg: { pqKind: 'mix', limit: 2 } },
+      { name: 'shadow', kind: 'shadow', cfg: { blindPlies: 2, limit: 2 } },
+      { name: 'curveball_over', kind: 'curveball', cfg: { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 }, finishCb: true }
+    ];
+
+    const results = {};
+    try {
+      for (const sc of scenarios) {
+        resetToPrevDrill();
+        const prepOk = S.line === prevLine && S.mode === 'drill' && !S.intro && !S.extIntro && !S.ungradedReplay && !S.done && !S.graded && S.autoTo === 0 && userTurn() === true;
+        const started = startWorkout(sc.kind, sc.cfg);
+        let preCondOk = prepOk && started === true && !!S.workout;
+        if (sc.name === 'planquiz') {
+          preCondOk = preCondOk && !!S.line && S.ply === S.line.moves.length;
+        } else if (sc.name === 'shadow') {
+          preCondOk = preCondOk && !!(S.workout && S.workout.virtualPos) && toFEN(S.pos, S.ply) !== toFEN(S.workout.virtualPos, S.ply);
+        } else if (sc.finishCb) {
+          finishCurveballRound();
+          preCondOk = preCondOk && S.workout.over === true && S.sandbox === false && S.done === true;
+        }
+        const before = snap();
+        $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+        const enteredOk = S.workout === null &&
+          S.sandbox === true &&
+          S.line === prevLine &&
+          S.ply === 0 &&
+          S.done === false &&
+          S.graded === false &&
+          S.usedHint === false &&
+          Object.keys(S.plyHintLevel || {}).length === 0 &&
+          toFEN(S.pos, 0) === startFen &&
+          toFEN(sbCurrentPos(), 0) === startFen;
+        $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+        step();
+        penalizeIfDirty();
+        const exitedOk = S.sandbox === false && S.workout === null && S.usedHint === false && Object.keys(S.plyHintLevel || {}).length === 0;
+        const afterExitSnapOk = snap() === before;
+        switchToBlitz();
+        const blitzResetOk = S.mode === 'blitz' && S.ungradedReplay === false;
+        const afterBlitzSnapOk = snap() === before;
+        results[sc.name] = preCondOk && enteredOk && exitedOk && afterExitSnapOk && blitzResetOk && afterBlitzSnapOk;
+      }
+
+      // #sparBtn2 from warmup -> exit Sandbox -> step + penalizeIfDirty + Blitz -> byte-identical SRS stores
+      resetToPrevDrill();
+      const sparPrepOk = S.line === prevLine && !S.intro && !S.ungradedReplay && userTurn() === true;
+      const sparStarted = startWorkout('warmup', {});
+      const sparBefore = snap();
+      $('sparBtn2').dispatchEvent({ type: 'click', target: $('sparBtn2') });
+      const sparEnteredOk = S.workout === null &&
+        S.sandbox === true &&
+        S.sbSpar === true &&
+        S.line === prevLine &&
+        S.ply === 0 &&
+        S.usedHint === false &&
+        Object.keys(S.plyHintLevel || {}).length === 0 &&
+        toFEN(S.pos, 0) === startFen;
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      step();
+      penalizeIfDirty();
+      switchToBlitz();
+      results.sparBtn2_warmup = sparPrepOk && sparStarted === true && sparEnteredOk &&
+        S.sandbox === false && S.sbSpar === false && S.ungradedReplay === false && snap() === sparBefore;
+
+      // Positive control: outside any workout, entering Sandbox on a normal graded Drill line still stamps S.usedHint = true
+      resetToPrevDrill();
+      const posPrepOk = S.workout === null && S.mode === 'drill' && S.line === prevLine && !S.intro && !S.extIntro && !S.ungradedReplay && !S.done && !S.graded && S.autoTo === 0 && userTurn() === true;
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      const posStampedOk = S.sandbox === true && S.usedHint === true && S.plyHintLevel[0] === 2;
+      $('sandboxBtn').dispatchEvent({ type: 'click', target: $('sandboxBtn') });
+      results.positiveControl = posPrepOk && posStampedOk && S.sandbox === false && S.usedHint === true;
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      exitWorkout(true);
+      if (S.sandbox) exitSandbox(true);
+    }
+
+    return results;
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 fix3 check failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 });

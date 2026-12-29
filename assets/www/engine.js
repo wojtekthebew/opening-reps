@@ -11,7 +11,7 @@ function enterSandbox(sparMode, opts){
   if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
   if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
   if(S.mode==='blitz' && S.blitz.active) cancelBlitzRun();
-  if(!S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
+  if(!S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
     const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);
     if(peekPly >= 0 && peekPly < S.line.moves.length && ((peekPly % 2 === 0 ? 'w' : 'b') === S.line.side)){
       S.usedHint = true;
@@ -28,7 +28,8 @@ function enterSandbox(sparMode, opts){
   S.sandbox=true; S.sbFromExplore=false;
   S.sbPrefix=null; S.sbPrefixMoves=null; S.sbSide=null; S.sbGid=null;
   S.sbSpar=!!sparMode;
-  if(S.sbSpar || (opts && opts.playMove)) S.sbEngineOn=true;
+  if(opts && opts.engineOn !== undefined) S.sbEngineOn = !!opts.engineOn;
+  else if(S.sbSpar || (opts && opts.playMove)) S.sbEngineOn = true;
   const basePos = (opts && opts.pos) ? clonePos(opts.pos) : clonePos(S.pos);
   const basePly = (opts && typeof opts.ply === 'number') ? opts.ply : S.ply;
   S.sbBasePos=basePos;
@@ -86,16 +87,22 @@ function sbPlayMove(m){
   S.sbPly = S.sbHist.length;
   S.sbSelSq=-1;
   beep('move');
+  if(S.workout && S.workout.kind === 'curveball' && typeof onCurveballMovePlayed === 'function'){
+    onCurveballMovePlayed(cur, m, san, posAfter);
+    if(S.workout && S.workout.kind === 'curveball' && S.workout.cb && S.workout.cb.roundDone) return;
+  }
   render();
 }
-function sbJumpTo(targetSbPly){
+function sbJumpTo(targetSbPly, allowCurveball){
   if(!S.sandbox) return;
+  if(S.workout && S.workout.kind === 'curveball' && S.workout.cb && !allowCurveball) return;
   S.sbPly = Math.max(0, Math.min(S.sbHist.length, targetSbPly));
   S.sbSelSq = -1;
   render();
 }
 function sbJumpToBook(targetPly){
   if(!S.sandbox || !S.line) return;
+  if(S.workout && S.workout.kind === 'curveball' && S.workout.cb) return;
   const srcMoves = S.sbPrefixMoves || S.line.moves;
   targetPly = Math.max(0, Math.min(srcMoves.length, targetPly));
   let pos = startPos();
@@ -109,6 +116,30 @@ function sbJumpToBook(targetPly){
 }
 function sbUndo(){
   if(!S.sandbox) return;
+  if(S.workout && S.workout.kind === 'curveball' && S.workout.cb){
+    const cb = S.workout.cb;
+    const floor = cb.baseHistLen || 0;
+    if(cb.waitingDeviation || cb.roundDone || S.sbPly <= floor) return;
+    const userSide = S.sbSide || (S.line ? S.line.side : 'w');
+    if(S.sbSpar && sbCurrentPos().turn === userSide){
+      if(S.sbPly >= floor + 2){
+        const target = S.sbPly - 2;
+        if(typeof clearCurveballTimers === 'function') clearCurveballTimers();
+        stopSandboxEngine();
+        cb.userMoves = cb.userMoves.slice(0, Math.max(0, cb.userMoves.length - 1));
+        S.sbHist = S.sbHist.slice(0, target);
+        sbJumpTo(target, true);
+      }
+      return;
+    }
+    const target = Math.max(floor, S.sbPly - 1);
+    if(typeof clearCurveballTimers === 'function') clearCurveballTimers();
+    stopSandboxEngine();
+    cb.userMoves = cb.userMoves.slice(0, Math.max(0, cb.userMoves.length - 1));
+    S.sbHist = S.sbHist.slice(0, target);
+    sbJumpTo(target, true);
+    return;
+  }
   const userSide = S.sbSide || (S.line ? S.line.side : 'w');
   if(S.sbSpar && sbCurrentPos().turn===userSide){
     if(S.sbPly>=2){ sbJumpTo(S.sbPly-2); return; }
@@ -126,10 +157,26 @@ function sbUndo(){
 }
 function sbRedo(){
   if(!S.sandbox) return;
+  if(S.workout && S.workout.kind === 'curveball' && S.workout.cb) return;
   if(S.sbPly < S.sbHist.length) sbJumpTo(S.sbPly + 1);
 }
 function sbReset(){
   if(!S.sandbox) return;
+  if(S.workout && S.workout.kind === 'curveball' && S.workout.cb){
+    const cb = S.workout.cb;
+    if(cb.waitingDeviation || cb.roundDone) return;
+    const floor = cb.baseHistLen || 0;
+    if(typeof clearCurveballTimers === 'function') clearCurveballTimers();
+    stopSandboxEngine(true);
+    S.sbHist = S.sbHist.slice(0, floor);
+    S.sbPly = S.sbHist.length;
+    S.sbSelSq = -1;
+    cb.userMoves = [];
+    SF_FEN = '';
+    setMsg('Reset to deviation ' + (cb.devSan || '') + ' - find your punishment moves.', 'info');
+    render();
+    return;
+  }
   S.sbBasePos = clonePos(S.sbOrigBasePos || S.sbBasePos);
   S.sbBasePly = (S.sbOrigBasePly != null) ? S.sbOrigBasePly : S.sbBasePly;
   S.sbHist = [];
@@ -143,13 +190,134 @@ function sbReset(){
 // ======================= OFFLINE STOCKFISH (SANDBOX) =======================
 var SF_WORKER = null, SF_FEN = '', SF_TIMER = null;
 var SF_INLINE_LOADING = false, SF_LOAD_FAILED = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null;
+var SF_CB_JOB = null, SF_CB_TIMER = null;
+function scheduleSfReap(){
+  if(SF_REAP_TIMER) clearTimeout(SF_REAP_TIMER);
+  SF_REAP_TIMER = setTimeout(()=>{
+    SF_REAP_TIMER = null;
+    if(!S.sandbox && !SF_CB_JOB && SF_WORKER && !SF_WORKER._inline && typeof SF_WORKER.terminate === 'function'){
+      try{ SF_WORKER.terminate(); }catch(e){}
+      SF_WORKER = null;
+    }
+  }, 60000);
+}
+function finishCurveballSfJob(res, err){
+  if(SF_CB_TIMER){ clearTimeout(SF_CB_TIMER); SF_CB_TIMER = null; }
+  const job = SF_CB_JOB;
+  if(!job) return;
+  SF_CB_JOB = null;
+  if(err && job.id === SF_SEARCH_ID){
+    SF_SEARCH_ID = (SF_SEARCH_ID || 0) + 1;
+    SF_ACTIVE_ID = 0;
+    SF_PENDING_GO = null;
+    if(SF_WORKER){ try{ SF_WORKER.postMessage('stop'); }catch(e){} }
+  }
+  if(!S.sandbox) scheduleSfReap();
+  if(typeof job.onDone === 'function'){
+    try{ job.onDone(res, err || ''); }catch(e){ console.warn('curveball sf cb err', e); }
+  }
+  if(err !== 'superseded' && S.sandbox && isSandboxEngineNeeded() && !SF_CB_JOB && !(S.workout && S.workout.over)){
+    runSandboxEngine();
+  }
+}
+function dispatchPendingCurveballSfJob(w){
+  if(!SF_CB_JOB || !w) return false;
+  const job = SF_CB_JOB;
+  if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
+  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
+  SF_FEN = job.fen;
+  SF_PV_MAP = {};
+  SF_PV_DEPTH = 0;
+  SF_ACTIVE_ID = 0;
+  SF_PENDING_GO = null;
+  const myId = ++SF_SEARCH_ID;
+  job.id = myId;
+  try{ w.postMessage('stop'); }catch(e){}
+  try{
+    w.postMessage('setoption name Skill Level value ' + (job.skill || 20));
+    w.postMessage('setoption name MultiPV value ' + (job.multipv || 1));
+    SF_PENDING_GO = { id: myId, fen: job.fen, goCmd: job.goCmd };
+    sendIsReady(w);
+  }catch(e){
+    finishCurveballSfJob(null, 'error');
+    return false;
+  }
+  return true;
+}
+function requestCurveballSfJob(spec, onDone){
+  const s = spec || {};
+  const cb = (typeof onDone === 'function') ? onDone : (() => {});
+  if(SF_CB_JOB) finishCurveballSfJob(null, 'superseded');
+  if(SF_LOAD_FAILED){ cb(null, 'unavailable'); return false; }
+  if(!s.fen || !s.pos){ cb(null, 'invalid'); return false; }
+  const depthCap = Math.min(9, Math.max(1, Math.floor(s.depthInline || 8)));
+  const isInlineLike = !!(typeof location !== 'undefined' && location.protocol === 'file:');
+  const movetime = Math.max(150, Math.min(1200, Math.floor(s.movetime || 420)));
+  const timeoutMs = (typeof s.timeoutMs === 'number' && s.timeoutMs >= 0) ? s.timeoutMs : 2800;
+  const job = {
+    id: 0,
+    fen: s.fen,
+    pos: clonePos(s.pos),
+    multipv: Math.max(1, Math.min(4, Math.floor(s.multipv || 1))),
+    skill: (typeof s.skill === 'number') ? s.skill : 20,
+    depthInline: depthCap,
+    movetime,
+    goCmd: isInlineLike ? ('go depth ' + depthCap) : ('go movetime ' + movetime),
+    wo: s.wo || null,
+    token: s.token,
+    onDone: cb
+  };
+  SF_CB_JOB = job;
+  const w = initStockfish();
+  if(!w){
+    if(!SF_INLINE_LOADING){
+      finishCurveballSfJob(null, 'unavailable');
+      return false;
+    }
+  } else if(SF_CB_JOB === job && !job.id){
+    if(w._inline) job.goCmd = 'go depth ' + depthCap;
+    if(!dispatchPendingCurveballSfJob(w)) return false;
+  }
+  if(SF_CB_JOB === job){
+    SF_CB_TIMER = setTimeout(() => {
+      if(SF_CB_JOB === job) finishCurveballSfJob(null, 'timeout');
+    }, timeoutMs);
+  }
+  return true;
+}
+function pickCurveballMultiPvMove(pos, pvMap){
+  if(!pos || !pvMap || typeof pvMap !== 'object') return null;
+  const best = pvMap[1] || pvMap['1'];
+  if(!best || best.kind !== 'cp' || !Number.isFinite(best.val)) return null;
+  const cands = [];
+  for(let k = 2; k <= 4; k++){
+    const c = pvMap[k] || pvMap[String(k)];
+    if(!c || c.kind !== 'cp' || !Number.isFinite(c.val) || !c.uci) continue;
+    const dropCp = best.val - c.val;
+    if(dropCp < 60 || dropCp > 220) continue;
+    const mv = uciToMove(pos, c.uci);
+    if(!mv || !hasLegalMove(makeMove(pos, mv))) continue;
+    cands.push({ mpv: k, move: mv, uci: c.uci, dropCp, bestCp: best.val, candCp: c.val, bestUci: best.uci || '' });
+  }
+  if(!cands.length) return null;
+  return cands[Math.floor(Math.random() * cands.length)];
+}
+function curveballScoreToUserCp(pvEntry, sideToMove, userSide){
+  if(!pvEntry || !Number.isFinite(pvEntry.val)) return null;
+  const raw = pvEntry.kind === 'mate'
+    ? (pvEntry.val === 0 ? 0 : (pvEntry.val > 0 ? 9000 - Math.min(500, pvEntry.val * 10) : -9000 + Math.min(500, Math.abs(pvEntry.val) * 10)))
+    : pvEntry.val;
+  const cp = sideToMove === userSide ? raw : -raw;
+  return Math.max(-9999, Math.min(9999, Math.round(cp)));
+}
 function sendIsReady(w){
   try{ SF_READY_PENDING++; w.postMessage('isready'); }
   catch(e){ SF_READY_PENDING = Math.max(0, SF_READY_PENDING - 1); }
 }
 function loadStockfishInline(){
   if(SF_WORKER) return SF_WORKER;
-  if(SF_LOAD_FAILED) return null;
+  if(SF_LOAD_FAILED){ finishCurveballSfJob(null, 'unavailable'); return null; }
   if(typeof window.STOCKFISH === 'function'){
     try{
       const sf = window.STOCKFISH();
@@ -160,12 +328,18 @@ function loadStockfishInline(){
       SF_WORKER.postMessage('uci');
       sendIsReady(SF_WORKER);
       SF_FEN = '';
-      if(S.sandbox && isSandboxEngineNeeded()) setTimeout(runSandboxEngine, 60);
+      if(SF_CB_JOB){
+        SF_CB_JOB.goCmd = 'go depth ' + Math.min(9, SF_CB_JOB.depthInline || 8);
+        dispatchPendingCurveballSfJob(SF_WORKER);
+      } else if(S.sandbox && isSandboxEngineNeeded()){
+        setTimeout(runSandboxEngine, 60);
+      }
       return SF_WORKER;
     }catch(e){
       SF_WORKER = null;
       SF_LOAD_FAILED = true;
       if($('engPv')) $('engPv').textContent = 'Engine unavailable: ' + e.message;
+      finishCurveballSfJob(null, 'unavailable');
       return null;
     }
   }
@@ -179,6 +353,7 @@ function loadStockfishInline(){
     if(typeof window.STOCKFISH !== 'function'){
       SF_LOAD_FAILED = true;
       if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+      finishCurveballSfJob(null, 'unavailable');
       return;
     }
     loadStockfishInline();
@@ -187,6 +362,7 @@ function loadStockfishInline(){
     SF_INLINE_LOADING = false;
     SF_LOAD_FAILED = true;
     if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+    finishCurveballSfJob(null, 'unavailable');
   };
   try{
     document.head.appendChild(sc);
@@ -194,6 +370,7 @@ function loadStockfishInline(){
     SF_INLINE_LOADING = false;
     SF_LOAD_FAILED = true;
     if($('engPv')) $('engPv').textContent = 'Engine unavailable on this device';
+    finishCurveballSfJob(null, 'unavailable');
   }
   return null;
 }
@@ -236,19 +413,16 @@ function initStockfish(){
   }
 }
 var SF_REAP_TIMER = null;
-function stopSandboxEngine(){
+function stopSandboxEngine(force){
   if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
   if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  const keepCb = !force && SF_CB_JOB && S.workout && S.workout.kind === 'curveball' && S.workout.cb && (S.workout.cb.waitingDeviation || S.workout.cb.waitingEval);
+  if(keepCb) return;
+  if(SF_CB_TIMER){ clearTimeout(SF_CB_TIMER); SF_CB_TIMER = null; }
+  SF_CB_JOB = null;
   SF_SEARCH_ID = (SF_SEARCH_ID || 0) + 1; SF_ACTIVE_ID = 0; SF_PENDING_GO = null; SF_FEN = ''; SF_PV_MAP = {}; SF_PV_DEPTH = 0;
   if(SF_WORKER) try{ SF_WORKER.postMessage('stop'); }catch(e){}
-  if(SF_REAP_TIMER) clearTimeout(SF_REAP_TIMER);
-  SF_REAP_TIMER = setTimeout(()=>{
-    SF_REAP_TIMER = null;
-    if(!S.sandbox && SF_WORKER && !SF_WORKER._inline && typeof SF_WORKER.terminate === 'function'){
-      try{ SF_WORKER.terminate(); }catch(e){}
-      SF_WORKER = null;
-    }
-  }, 60000);
+  scheduleSfReap();
 }
 const SPAR_LEVELS = {
   beginner: { label:'Beginner (~800)', skill:1,  depth:5,  movetime:250, multipv:4 },
@@ -259,11 +433,12 @@ const SPAR_LEVELS = {
 };
 var SF_PV_MAP = {}, SF_PV_DEPTH = 0;
 function isSandboxEngineNeeded(){
-  return !!(S.sandbox && (S.sbEngineOn || isSparEngineTurn()));
+  return !!((S.sandbox && (S.sbEngineOn || isSparEngineTurn())) || SF_CB_JOB);
 }
 function runSandboxEngine(){
   if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
   if(!isSandboxEngineNeeded()) return;
+  if(SF_CB_JOB) return;
   const pos = sbCurrentPos();
   if(!hasLegalMove(pos)) return;
   const w = initStockfish();
@@ -281,7 +456,7 @@ function runSandboxEngine(){
   }
   SF_TIMER = setTimeout(()=>{
     SF_TIMER = null;
-    if(!isSandboxEngineNeeded() || myId !== SF_SEARCH_ID) return;
+    if(!isSandboxEngineNeeded() || SF_CB_JOB || myId !== SF_SEARCH_ID) return;
     try{
       const uSide = S.sbSide || (S.line ? S.line.side : 'w');
       const sparSide = uSide==='w'?'b':'w';
@@ -294,9 +469,10 @@ function runSandboxEngine(){
         w.postMessage('setoption name Skill Level value 20');
         w.postMessage('setoption name MultiPV value 1');
       }
+      const isCb = !!(S.workout && S.workout.kind === 'curveball');
       const goCmd = isSparTurn
         ? (w._inline ? ('go depth ' + Math.min(lvl.depth, 9)) : ('go movetime ' + lvl.movetime))
-        : (w._inline ? 'go depth 10' : 'go depth 12');
+        : (w._inline ? (isCb ? 'go depth 8' : 'go depth 10') : 'go depth 12');
       SF_PENDING_GO = { id: myId, fen, goCmd };
       sendIsReady(w);
     }catch(e){}
@@ -349,6 +525,13 @@ function onSfLine(line){
   const uSide = S.sbSide || (S.line ? S.line.side : 'w');
   const sparSide = uSide==='w'?'b':'w';
   if(line.startsWith('bestmove ')){
+    if(SF_CB_JOB && SF_CB_JOB.id === SF_ACTIVE_ID && SF_ACTIVE_ID === SF_SEARCH_ID){
+      const bmRaw = line.split(/\s+/)[1] || '';
+      const pvSnap = {};
+      Object.keys(SF_PV_MAP).forEach(k => { pvSnap[k] = Object.assign({}, SF_PV_MAP[k]); });
+      finishCurveballSfJob({ bestUci: bmRaw === '(none)' ? '' : bmRaw, pvMap: pvSnap, depth: SF_PV_DEPTH, fen: SF_CB_JOB.fen }, '');
+      return;
+    }
     const bm = line.split(/\s+/)[1];
     const pos = sbCurrentPos();
     const expectedFen = SF_FEN, expectedId = SF_SEARCH_ID;
@@ -377,14 +560,16 @@ function onSfLine(line){
   const depth = dm ? +dm[1] : 0;
   const mpv = mm ? +mm[1] : 1;
   const ucis = pm[1].trim().split(/\s+/).slice(0, 6);
-  const pos = sbCurrentPos();
-  if(toFEN(pos, S.sbBasePly + S.sbPly) !== SF_FEN) return;
+  const isCbJob = !!(SF_CB_JOB && SF_CB_JOB.id === SF_ACTIVE_ID && SF_ACTIVE_ID === SF_SEARCH_ID);
+  const pos = isCbJob ? SF_CB_JOB.pos : sbCurrentPos();
+  if(!isCbJob && toFEN(pos, S.sbBasePly + S.sbPly) !== SF_FEN) return;
+  if(isCbJob && SF_CB_JOB.fen !== SF_FEN) return;
   if(!uciToMove(pos, ucis[0])) return;
   if(depth >= SF_PV_DEPTH){
     if(depth > SF_PV_DEPTH){ SF_PV_MAP = {}; SF_PV_DEPTH = depth; }
     SF_PV_MAP[mpv] = { mpv, uci: ucis[0], kind: cm[1], val: +cm[2] };
   }
-  if(mpv > 1 || !S.sbEngineOn) return;
+  if(isCbJob || mpv > 1 || !S.sbEngineOn || (S.workout && S.workout.kind === 'curveball' && !S.workout.over)) return;
   const sign = pos.turn === 'w' ? 1 : -1;
   let scoreText = '0.0', pct = 50;
   if(cm[1] === 'mate'){
@@ -455,6 +640,7 @@ function exploreGap(prefix, side, gid){
 
 function sbSaveLine(){
   if(!S.sandbox || !S.line) return;
+  if(S.workout){ setMsg('Exit workout before saving lines to repertoire.', 'info'); render(); return; }
   const side=S.sbSide || S.line.side, gid=S.sbGid || S.line.gid;
   const base=(S.sbPrefix || S.line.sans).slice(0, S.sbBasePly);
   let sans=base.concat(S.sbHist.slice(0, S.sbPly).map(h=>h.san));
