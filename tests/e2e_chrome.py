@@ -5,6 +5,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import socketserver
 import sys
 import threading
@@ -15,7 +16,55 @@ WWW_DIR = os.environ.get("OPENING_REPS_WWW", str(Path(__file__).resolve().parent
 BACKUP_PATH = os.environ.get("OPENING_REPS_BACKUP", "")
 
 
+def load_app_csp():
+    java_path = Path(__file__).resolve().parent.parent / "src" / "com" / "nara" / "openingreps" / "MainActivity.java"
+    src = java_path.read_text(encoding="utf-8")
+    m = re.search(r'static\s+final\s+String\s+APP_CSP\s*=\s*((?:"[^"]*"\s*\+?\s*)+);', src, re.S)
+    if not m:
+        raise RuntimeError("Could not extract MainActivity.APP_CSP")
+    csp = "".join(re.findall(r'"([^"]*)"', m.group(1)))
+    for req in ("default-src 'self'", "worker-src 'self' blob:", "form-action 'none'", "frame-ancestors 'none'"):
+        if req not in csp:
+            raise RuntimeError(f"APP_CSP missing required directive {req!r}: {csp!r}")
+    return csp
+
+
+APP_CSP = load_app_csp()
+
+MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".txt": "text/plain; charset=utf-8",
+    ".pgn": "text/plain; charset=utf-8",
+}
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def guess_type(self, path):
+        ext = Path(path).suffix.lower()
+        if ext in MIME_TYPES:
+            return MIME_TYPES[ext]
+        return super().guess_type(path)
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", APP_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
     def do_GET(self):
         if self.path == "/favicon.ico":
             self.send_response(204)
@@ -33,6 +82,21 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass
+
+
+def attach_lichess_blocker(page, lichess_api_reqs):
+    def _block(route):
+        if route.request.url not in lichess_api_reqs:
+            lichess_api_reqs.append(route.request.url)
+        route.abort()
+
+    page.route("**/lichess.org/api/**", _block)
+    page.on(
+        "request",
+        lambda r: lichess_api_reqs.append(r.url)
+        if "lichess.org/api" in r.url and r.url not in lichess_api_reqs
+        else None,
+    )
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -69,14 +133,27 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     console_errs = []
     req_failed = []
     lichess_api_reqs = []
+    doc_headers = {}
+    asset_mimes = {}
 
     context = browser.new_context(viewport={"width": vp_w, "height": vp_h}, accept_downloads=True)
     page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
-    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+
+    def _on_response(r):
+        if r.status >= 400:
+            bad_http.append(f"{r.status} {r.url}")
+        if r.url == base_url + "/index.html":
+            doc_headers.update({k.lower(): v for k, v in r.headers.items()})
+        elif r.url.startswith(base_url + "/") and r.url.endswith(".js"):
+            asset_mimes["js"] = r.headers.get("content-type", "")
+        elif r.url.startswith(base_url + "/") and r.url.endswith(".css"):
+            asset_mimes["css"] = r.headers.get("content-type", "")
+
+    page.on("response", _on_response)
     page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
-    page.on("request", lambda r: lichess_api_reqs.append(r.url) if "lichess.org/api" in r.url else None)
     page.on("dialog", lambda d: d.accept())
 
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
@@ -162,6 +239,16 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         }"""
     )
     check('<link rel="icon" href="data:,"> present', has_data_favicon, str(has_data_favicon))
+    check(
+        "H8-05 HTTP headers enforce MainActivity.APP_CSP + nosniff + accurate .js/.css MIME types",
+        doc_headers.get("content-security-policy") == APP_CSP
+        and "form-action 'none'" in doc_headers.get("content-security-policy", "")
+        and "frame-ancestors 'none'" in doc_headers.get("content-security-policy", "")
+        and doc_headers.get("x-content-type-options") == "nosniff"
+        and asset_mimes.get("js", "").startswith("application/javascript")
+        and asset_mimes.get("css", "").startswith("text/css"),
+        f"csp={doc_headers.get('content-security-policy')!r} nosniff={doc_headers.get('x-content-type-options')!r} mimes={asset_mimes}",
+    )
 
     is_short_landscape = vp_w >= 600 and vp_h <= 500 and vp_w > vp_h
     is_split = vp_w >= 720 or is_short_landscape
@@ -308,6 +395,55 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"#drillBtns height >= {int(round(min_drill_h))}px",
         len(tap_check["drillHeights"]) >= 3 and all(x["h"] >= min_drill_h for x in tap_check["drillHeights"]),
         str(tap_check["drillHeights"]),
+    )
+    drill_4btn = page.evaluate(
+        """() => {
+            const savedLastWrong = S.lastWrong;
+            const savedMode = S.mode;
+            const savedDone = S.done;
+            const savedSb = S.sandbox;
+            const savedWo = S.workout;
+            try {
+                S.mode = 'drill'; S.done = false; S.sandbox = false; S.workout = null;
+                S.lastWrong = { ply: S.ply, pos: S.pos, san: 'a3' };
+                render();
+                const db = document.getElementById('drillBtns');
+                const dbR = db.getBoundingClientRect();
+                const ids = ['hintBtn', 'checkWrongBtn', 'restartBtn', 'nextBtn'];
+                const info = ids.map(id => {
+                    const el = document.getElementById(id);
+                    if (!el) return { id, missing: true };
+                    const cs = getComputedStyle(el);
+                    const r = el.getBoundingClientRect();
+                    return {
+                        id,
+                        visible: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0,
+                        scrollW: el.scrollWidth,
+                        clientW: el.clientWidth,
+                        clipped: el.scrollWidth > el.clientWidth + 1,
+                        right: r.right,
+                        dbRight: dbR.right,
+                        overflowsParent: r.right > dbR.right + 1
+                    };
+                });
+                const chkVisible = !!(info.find(x => x.id === 'checkWrongBtn') || {}).visible;
+                const rst = info.find(x => x.id === 'restartBtn') || {};
+                const anyClipped = info.filter(x => !x.visible || x.clipped || x.overflowsParent);
+                return { chkVisible, rstOk: !!(rst.visible && !rst.clipped && !rst.overflowsParent), anyClipped, info };
+            } finally {
+                S.lastWrong = savedLastWrong;
+                S.mode = savedMode;
+                S.done = savedDone;
+                S.sandbox = savedSb;
+                S.workout = savedWo;
+                render();
+            }
+        }"""
+    )
+    check(
+        "Wave 2a #restartBtn & all 4 #drillBtns buttons 0-clip with #checkWrongBtn visible",
+        drill_4btn["chkVisible"] and drill_4btn["rstOk"] and len(drill_4btn["anyClipped"]) == 0,
+        str(drill_4btn),
     )
 
     # 2. Panels below their toggle buttons + Hard filter unclipped + UI-11 (no #q auto-focus)
@@ -1883,7 +2019,10 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             let pm = startPos();
             ['f3','e5','g4'].forEach(s => { pm = makeMove(pm, parseSAN(pm, s)); });
             const mateOk = moveToSAN(pm, parseSAN(pm, 'Qh4')) === 'Qh4#';
-            const rookOk = castleMove(parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1'), 'K') === null;
+            const fenNoRook = parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1') === null;
+            const noRookPos = parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w Qkq - 0 1');
+            noRookPos.cr.K = 1;
+            const rookOk = fenNoRook && castleMove(noRookPos, 'K') === null;
             const promoOk = parseSAN(parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1'), 'e8=q').promo === 'Q';
 
             return { subCleared, filtKept, pinned, fcRestored, statsPaused, statsResumed, drPaused, drResumed, rawBefore, rawAfterChip, enterAdvanced, mateOk, rookOk, promoOk };
@@ -1936,8 +2075,8 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             out.innerHTML = '';
             GAME_SCAN = savedScan;
 
-            // B) #mvNoteBox S.tacDiff outside cMap via textContent (XSS safe + pressure suppression)
-            const savedLine = S.line, savedPly = S.ply, savedMode = S.mode, savedDone = S.done, savedIntro = S.intro, savedExt = S.extIntro, savedSb = S.sandbox, savedTac = S.tacDiff, savedWo = S.workout;
+            // B) #mvNoteBox S.tacDiff outside cMap via textContent (XSS safe + pressure suppression) & Wave 2a no cMap spoiler in active workout
+            const savedLine = S.line, savedPly = S.ply, savedMode = S.mode, savedDone = S.done, savedIntro = S.intro, savedExt = S.extIntro, savedSb = S.sandbox, savedTac = S.tacDiff, savedWo = S.workout, savedMissed = S.plyMissed;
             const noCommentLine = ALL.find(l => isQueueLine(l) && (!l.c || !l.c[getUserTurnPlies(l)[0]])) || ALL.find(isQueueLine);
             const ncPly = getUserTurnPlies(noCommentLine)[0] || 0;
             const xssTac = '<img src=x onerror=window.__tacXss=1> Leaves a piece hanging';
@@ -1950,7 +2089,18 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             S.workout = { kind: 'pressure' };
             render();
             const tacSuppressedPressure = !!(mn && mn.style.display === 'none');
-            S.line = savedLine; S.ply = savedPly; S.mode = savedMode; S.done = savedDone; S.intro = savedIntro; S.extIntro = savedExt; S.sandbox = savedSb; S.tacDiff = savedTac; S.workout = savedWo;
+            const cmapSpoiler = 'SECRET_CMAP_SPOILER';
+            S.line = Object.assign({}, noCommentLine, { c: { [ncPly]: cmapSpoiler } });
+            S.tacDiff = ''; S.intro = true; S.workout = null; S.plyMissed = new Set();
+            render();
+            const cmapShownOutsideWo = !!(mn && mn.style.display === 'block' && mn.textContent.includes(cmapSpoiler));
+            S.workout = { kind: 'cram', over: false };
+            render();
+            const cmapNoSpoilerIntro = !!(mn && mn.style.display === 'none' && !mn.textContent.includes(cmapSpoiler));
+            S.intro = false; S.plyMissed = new Set([ncPly]);
+            render();
+            const cmapNoSpoilerMissed = !!(mn && mn.style.display === 'none' && !mn.textContent.includes(cmapSpoiler));
+            S.line = savedLine; S.ply = savedPly; S.mode = savedMode; S.done = savedDone; S.intro = savedIntro; S.extIntro = savedExt; S.sandbox = savedSb; S.tacDiff = savedTac; S.workout = savedWo; S.plyMissed = savedMissed;
             render();
 
             // C) S.treePreviewArrows leaf-only preview + clear on close
@@ -2000,7 +2150,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             const escClosedPromo = !document.getElementById('promoModal');
 
-            return { ncOk, tacShown, tacSuppressedPressure, nonLeafNull, leafPopOk, closedCleared, flippedByF, blockedInInput, flippedBack, escClosedPromo };
+            return { ncOk, tacShown, tacSuppressedPressure, cmapShownOutsideWo, cmapNoSpoilerIntro, cmapNoSpoilerMissed, nonLeafNull, leafPopOk, closedCleared, flippedByF, blockedInInput, flippedBack, escClosedPromo };
         }"""
     )
     check(
@@ -2338,6 +2488,10 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
                 paused: isDrillUiPaused(),
                 ovfY: cs ? cs.overflowY : '',
                 fitsH: !!(r && r.height <= window.innerHeight + 1),
+                cardMaxOk: !!(r && r.height <= window.innerHeight - 22),
+                bgNoScroll: !!(ws && ws.scrollHeight <= ws.clientHeight + 2),
+                bgScrollH: ws ? ws.scrollHeight : 0,
+                bgClientH: ws ? ws.clientHeight : 0,
                 scrolledOk,
                 sw: document.documentElement.scrollWidth,
                 iw: window.innerWidth
@@ -2360,11 +2514,13 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     page.wait_for_timeout(100)
     ws_esc = page.evaluate("() => document.getElementById('workoutSheet').style.display === 'none' && !isDrillUiPaused()")
     check(
-        "M2 #workoutSheet opens/scrolls with 0 overflow and closes via #woCloseBtn, backdrop & Escape",
+        "M2 #workoutSheet opens/scrolls (single-scroll, no backdrop double-scroll) with 0 overflow and closes via #woCloseBtn, backdrop & Escape",
         ws_open["visible"]
         and ws_open["paused"]
         and ws_open["ovfY"] == "auto"
         and ws_open["fitsH"]
+        and ws_open["cardMaxOk"]
+        and ws_open["bgNoScroll"]
         and ws_open["scrolledOk"]
         and ws_open["sw"] <= ws_open["iw"] + 1
         and ws_close_btn
@@ -2431,6 +2587,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     check(
         "M2 Pressure shot-clock active .sc-track.on, ticks, stops with 0 CLS, 0 #boardWrap/#drillBtns shift & Escape exits",
         cls_res["activeOn"]
+        and cls_res["fillChanged"]
         and after_esc_wo["trackOff"]
         and cls_res["clsVal"] == 0
         and cls_res["bwStartTick"] == 0
@@ -2480,26 +2637,57 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         str(cram_res),
     )
 
-    # Gauntlet start (hideName hides title & submeta without mutating S.hideName) & Escape exit
-    prev_hide_name = page.evaluate("() => { const p = S.hideName; S.hideName = false; return p; }")
+    # Gauntlet start (hideName hides title & submeta without mutating S.hideName), #dailyBar hidden during workout & Escape exit
+    daily_setup = page.evaluate(
+        """() => {
+            const prevHide = S.hideName;
+            const prevTab = S.tab;
+            const dueIdx = TABS.findIndex(t => t.isDueTab);
+            if (dueIdx >= 0) { S.tab = dueIdx; render(); }
+            const db = document.getElementById('dailyBar');
+            const visibleBefore = !!(db && getComputedStyle(db).display !== 'none');
+            S.hideName = false;
+            return { prevHide, prevTab, visibleBefore };
+        }"""
+    )
     page.click("#workoutBtn")
     page.wait_for_timeout(100)
     page.click("#woStartGauntletBtn")
     page.wait_for_timeout(160)
     ga_res = page.evaluate(
-        """() => ({
-            kind: S.workout ? S.workout.kind : '',
-            woHide: !!(S.workout && S.workout.hideName === true),
-            userHideKeptFalse: S.hideName === false,
-            titleHidden: (document.getElementById('title').textContent || '').includes('[Name Hidden]'),
-            subHidden: (document.getElementById('submeta').textContent || '').includes('Blind Recall'),
-            sw: document.documentElement.scrollWidth,
-            iw: window.innerWidth
-        })"""
+        """() => {
+            const db = document.getElementById('dailyBar');
+            return {
+                kind: S.workout ? S.workout.kind : '',
+                woHide: !!(S.workout && S.workout.hideName === true),
+                userHideKeptFalse: S.hideName === false,
+                dailyHiddenInWo: !!(db && getComputedStyle(db).display === 'none'),
+                titleHidden: (document.getElementById('title').textContent || '').includes('[Name Hidden]'),
+                subHidden: (document.getElementById('submeta').textContent || '').includes('Blind Recall'),
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
     )
     page.keyboard.press("Escape")
     page.wait_for_timeout(120)
-    ga_exited = page.evaluate("(p) => { const ok = S.workout === null; S.hideName = p; return ok; }", prev_hide_name)
+    ga_exited = page.evaluate(
+        """(s) => {
+            const ok = S.workout === null;
+            const db = document.getElementById('dailyBar');
+            const dailyRestored = !!(db && getComputedStyle(db).display !== 'none');
+            S.hideName = s.prevHide;
+            S.tab = s.prevTab;
+            render();
+            return { ok, dailyRestored };
+        }""",
+        daily_setup,
+    )
+    check(
+        "Wave 2a #dailyBar hidden during active workout (visible on Due tab before/after)",
+        daily_setup["visibleBefore"] and ga_res["dailyHiddenInWo"] and ga_exited["dailyRestored"],
+        f"before={daily_setup['visibleBefore']} inWo={ga_res['dailyHiddenInWo']} after={ga_exited['dailyRestored']}",
+    )
     check(
         "M2 Gauntlet enables hideName (hides title/submeta, keeps S.hideName false) & Escape exits",
         ga_res["kind"] == "gauntlet"
@@ -2508,7 +2696,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         and ga_res["titleHidden"]
         and ga_res["subHidden"]
         and ga_res["sw"] <= ga_res["iw"] + 1
-        and ga_exited,
+        and ga_exited["ok"],
         f"{ga_res} exited={ga_exited}",
     )
 
@@ -2517,32 +2705,38 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     page.wait_for_timeout(150)
     hz_tab_before = page.evaluate("() => S.tab")
     hz_btn = page.locator("#statsPanel .st-hz-cram").first
-    hz_gid = hz_btn.get_attribute("data-hz-cram") if hz_btn.count() else ""
-    hz_btn.click()
-    page.wait_for_timeout(150)
-    hz_cram_res = page.evaluate(
-        """(expectedGid) => ({
-            kind: S.workout ? S.workout.kind : '',
-            sub: S.workout ? S.workout.sub : '',
-            gid: S.workout && S.workout.cfg ? S.workout.cfg.gid : '',
-            panelClosed: document.getElementById('statsPanel').style.display === 'none',
-            tabAfter: S.tab,
-            sw: document.documentElement.scrollWidth,
-            iw: window.innerWidth
-        })""",
-        hz_gid,
-    )
-    page.keyboard.press("Escape")
-    page.wait_for_timeout(100)
+    hz_cnt = hz_btn.count()
+    check("M2 #statsPanel .st-hz-cram button rendered", hz_cnt >= 1, f"count={hz_cnt}")
+    hz_gid = ""
+    hz_cram_res = {"kind": "", "sub": "", "gid": "", "panelClosed": False, "tabAfter": -1, "sw": 0, "iw": inner_w}
+    if hz_cnt >= 1:
+        hz_gid = hz_btn.get_attribute("data-hz-cram") or ""
+        hz_btn.click()
+        page.wait_for_timeout(150)
+        hz_cram_res = page.evaluate(
+            """(expectedGid) => ({
+                kind: S.workout ? S.workout.kind : '',
+                sub: S.workout ? S.workout.sub : '',
+                gid: S.workout && S.workout.cfg ? S.workout.cfg.gid : '',
+                panelClosed: document.getElementById('statsPanel').style.display === 'none',
+                tabAfter: S.tab,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            })""",
+            hz_gid,
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
     check(
         "M2 #statsPanel .st-hz-cram stops propagation (starts Horizon Cram without firing [data-st-gid])",
-        hz_cram_res["kind"] == "cram"
+        hz_cnt >= 1
+        and hz_cram_res["kind"] == "cram"
         and hz_cram_res["sub"] == "horizon"
         and hz_cram_res["gid"] == hz_gid
         and hz_cram_res["panelClosed"]
         and hz_cram_res["tabAfter"] == hz_tab_before
         and hz_cram_res["sw"] <= hz_cram_res["iw"] + 1,
-        f"expectedGid={hz_gid} tabBefore={hz_tab_before} res={hz_cram_res}",
+        f"cnt={hz_cnt} expectedGid={hz_gid} tabBefore={hz_tab_before} res={hz_cram_res}",
     )
 
     # #treePanel #trGauntletBtn on a branching hub launches matching hub
@@ -3170,7 +3364,46 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"{cb_active} exited={cb_exited}",
     )
 
-    # #statsPanel WORKOUT_REC PB strip: seed all 32 keys, open #statsTogBtn, verify 8 .st-wo-tile tiles, 0 undefined/NaN, 0px overflow
+    # #statsPanel WORKOUT_REC PB strip: verify '--' (0 runs / pending first), '-1.25' pawn units, '+1.45', 8 .st-wo-tile tiles, 0 undefined/NaN, 0px overflow
+    cb_fmt_res = page.evaluate(
+        """() => {
+            const savedRec = JSON.parse(JSON.stringify(WORKOUT_REC));
+            const savedWo = S.workout;
+            const dk = localDayKey();
+            try {
+                // 0 runs -> '--' in both PB card and finish card
+                WORKOUT_REC = sanitizeWorkoutRec({ v: 1, lastDay: dk, totalRuns: 1, cbRuns: 0, cbHeldBest: 0, cbBestCp: 0 });
+                S.workout = { kind: 'curveball', over: true, cleared: 0, total: 1, fails: 1, cb: { waitingEval: false, held: false, deltaCp: -950, evalSource: 'stockfish' } };
+                const pb0Html = buildStatsWorkoutPbHtml();
+                const fin0Html = workoutFinishCard();
+                const pb0OneRun = pb0Html.includes('1 run') && !pb0Html.includes('1 runs');
+                const zeroDash = pb0Html.includes('-- · 0r') && !pb0Html.includes('+0cp') && !pb0Html.includes('0.00') && fin0Html.includes('<div class="k">Personal Best</div><div class="v">--</div>');
+
+                // Pending first run -> '--'
+                S.workout = { kind: 'curveball', over: true, cleared: 0, total: 1, fails: 0, cb: { waitingEval: true, held: false, deltaCp: null, evalSource: 'pending' } };
+                const pbPendHtml = buildStatsWorkoutPbHtml();
+                const finPendHtml = workoutFinishCard();
+                const pendDash = pbPendHtml.includes('-- · 0r') && finPendHtml.includes('<div class="k">Personal Best</div><div class="v">--</div>');
+
+                // Negative held PB (-125 cp -> '-1.25', never '-125cp')
+                WORKOUT_REC = sanitizeWorkoutRec({ v: 1, lastDay: dk, totalRuns: 2, cbRuns: 2, cbHeldBest: 1, cbBestCp: -125 });
+                S.workout = { kind: 'curveball', over: true, cleared: 1, total: 1, fails: 0, cb: { waitingEval: false, held: true, deltaCp: -125, evalSource: 'stockfish' } };
+                const pbNegHtml = buildStatsWorkoutPbHtml();
+                const finNegHtml = workoutFinishCard();
+                const negPawnsOk = pbNegHtml.includes('best -1.25') && !pbNegHtml.includes('-125cp') && finNegHtml.includes('1 held · -1.25') && !finNegHtml.includes('-125cp');
+                return { pb0OneRun, zeroDash, pendDash, negPawnsOk, pbNegHtml: pbNegHtml.slice(0, 300), finNegHtml: finNegHtml.slice(0, 300) };
+            } finally {
+                WORKOUT_REC = savedRec;
+                S.workout = savedWo;
+            }
+        }"""
+    )
+    check(
+        "M4 / Wave 2a cbBestCp pawn-unit formatting ('-1.25' / '--', pending '--', '1 run' pluralization)",
+        cb_fmt_res["pb0OneRun"] and cb_fmt_res["zeroDash"] and cb_fmt_res["pendDash"] and cb_fmt_res["negPawnsOk"],
+        str(cb_fmt_res),
+    )
+
     seed_ok = page.evaluate(
         """() => {
             const dk = localDayKey();
@@ -3197,6 +3430,8 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             const txt = card ? (card.textContent || '') : '';
             const tiles = card ? [...card.querySelectorAll('.st-wo-tile')] : [];
             const labels = tiles.map(t => (t.querySelector('.st-wo-k')?.textContent || '').trim());
+            const cbTile = tiles.find(t => (t.querySelector('.st-wo-k')?.textContent || '').trim() === 'Curveball');
+            const cbTileTxt = cbTile ? (cbTile.textContent || '') : '';
             const cardR = card ? card.getBoundingClientRect() : null;
             const tilesFit = !!(cardR && tiles.every(t => {
                 const r = t.getBoundingClientRect();
@@ -3207,6 +3442,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
                 exists: !!card,
                 tileCnt: tiles.length,
                 labelsOk: expectedLabels.every(lbl => labels.includes(lbl)),
+                cbPawnPos: cbTileTxt.includes('best +1.45') && !cbTileTxt.includes('145cp'),
                 tilesFit,
                 noBadTxt: !!card && !txt.includes('undefined') && !txt.includes('NaN') && !txt.includes('Infinity'),
                 spOvf: sp ? (sp.scrollWidth <= sp.clientWidth + 1) : false,
@@ -3218,11 +3454,12 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     page.click("#statsTogBtn")
     page.wait_for_timeout(100)
     check(
-        "M4 #statsPanel WORKOUT_REC PB strip (32 keys) renders 8 .st-wo-tile tiles with 0px horizontal overflow",
+        "M4 #statsPanel WORKOUT_REC PB strip (32 keys) renders 8 .st-wo-tile tiles (+1.45 pawns) with 0px horizontal overflow",
         seed_ok
         and pb_res["exists"]
         and pb_res["tileCnt"] == 8
         and pb_res["labelsOk"]
+        and pb_res["cbPawnPos"]
         and pb_res["tilesFit"]
         and pb_res["noBadTxt"]
         and pb_res["spOvf"]
@@ -3255,20 +3492,22 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     context.close()
 
 
-def run_coarse_tablet_check(browser, base_url, failures=None):
-    print("\n=== Chrome E2E Coarse-Pointer Tablet 820x1180 ===")
+def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=None):
+    print(f"\n=== Chrome E2E Coarse-Pointer {vp_w}x{vp_h} ===")
     errors = []
     bad_http = []
     console_errs = []
     req_failed = []
     lichess_api_reqs = []
-    context = browser.new_context(viewport={"width": 820, "height": 1180}, has_touch=True, is_mobile=True)
+    is_wide_coarse = vp_w >= 720
+    context = browser.new_context(viewport={"width": vp_w, "height": vp_h}, has_touch=True, is_mobile=True)
     page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
     page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
-    page.on("request", lambda r: lichess_api_reqs.append(r.url) if "lichess.org/api" in r.url else None)
+    page.on("dialog", lambda d: d.accept())
     page.goto(base_url + "/index.html", wait_until="domcontentloaded")
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(300)
@@ -3276,24 +3515,30 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         page.click('#profList [data-pid="nara"]')
         page.wait_for_timeout(120)
     res = page.evaluate(
-        """() => {
+        """(isWide) => {
             const coarse = window.matchMedia('(pointer: coarse)').matches;
             const bad = [];
-            document.querySelectorAll('.iconBtn,.pillTog,#modeSeg button,#lineSel,#drillBtns button').forEach(el => {
+            const sel = isWide
+                ? '.iconBtn,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,#drillBtns button,#workoutBtn,.prof-pill,.tab,.tb-tabs button'
+                : '#drillBtns button';
+            const minWSel = '.iconBtn,.ctl-row .pillTog';
+            document.querySelectorAll(sel).forEach(el => {
                 const cs = getComputedStyle(el);
                 if (cs.display === 'none' || cs.visibility === 'hidden') return;
                 const r = el.getBoundingClientRect();
                 if (r.width === 0 && r.height === 0) return;
-                if (r.height < 43.5 || (el.classList.contains('iconBtn') && r.width < 43.5)) {
+                const needW = isWide && el.matches(minWSel);
+                if (r.height < 43.5 || (needW && r.width < 43.5)) {
                     bad.push({ id: el.id || el.className, w: r.width, h: r.height });
                 }
             });
             const woBtn = document.getElementById('workoutBtn');
             const woBtnH = woBtn ? woBtn.getBoundingClientRect().height : 0;
             return { coarse, bad, woBtnH, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
-        }"""
+        }""",
+        is_wide_coarse,
     )
-    # Also verify #workoutSheet max-height/scroll & coarse 44px .wo-btn/.wo-chip/.st-hz-cram targets
+    # Also verify #workoutSheet max-height/single-scroll & coarse 44px .wo-btn/.wo-chip/.wo-chk/.iconBtn targets
     page.click("#workoutBtn")
     page.wait_for_timeout(120)
     wo_coarse = page.evaluate(
@@ -3303,9 +3548,13 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             const cs = card ? getComputedStyle(card) : null;
             const r = card ? card.getBoundingClientRect() : null;
             const badWo = [];
-            ws.querySelectorAll('.wo-btn, .wo-chip, .wo-chk').forEach(el => {
+            ws.querySelectorAll('.iconBtn, .wo-btn, .wo-chip, .wo-chk').forEach(el => {
                 const er = el.getBoundingClientRect();
-                if (er.height < 43.5) badWo.push({ id: el.id || el.className, h: er.height });
+                if (er.width === 0 && er.height === 0) return;
+                const needW = el.classList.contains('iconBtn') || el.classList.contains('wo-chip');
+                if (er.height < 43.5 || (needW && er.width < 43.5)) {
+                    badWo.push({ id: el.id || el.className, w: er.width, h: er.height });
+                }
             });
             const chkCnt = ws.querySelectorAll('.wo-chk').length;
             let finBtnCoarse44 = false;
@@ -3325,6 +3574,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             return {
                 ovfY: cs ? cs.overflowY : '',
                 fitsH: !!(r && r.height <= window.innerHeight + 1),
+                bgNoScroll: !!(ws && ws.scrollHeight <= ws.clientHeight + 2),
                 chkCnt,
                 hasWuBtn: !!document.getElementById('woStartWarmupBtn'),
                 hasCbBtn: !!document.getElementById('woStartCurveballBtn'),
@@ -3339,7 +3589,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
     )
     page.click("#woCloseBtn")
     page.wait_for_timeout(100)
-    # Also verify active #shadowBar .wo-sh-tog & rendered .wo-fin-btns .wo-btn reach >=44px on coarse 820x1180
+    # Also verify active #shadowBar .wo-sh-tog & rendered .wo-fin-btns .wo-btn reach >=44px on coarse viewports
     page.evaluate("() => { startWorkout('shadow', { blindPlies: 2, fullBlind: true, limit: 1 }); }")
     page.wait_for_timeout(120)
     sh_coarse = page.evaluate(
@@ -3382,12 +3632,30 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
     hz_coarse = page.evaluate(
         """() => {
             const badHz = [];
-            document.querySelectorAll('#statsPanel .st-hz-cram').forEach(el => {
-                const er = el.getBoundingClientRect();
-                if (er.height < 43.5) badHz.push({ gid: el.dataset.hzCram, h: er.height });
-            });
-            const card = document.getElementById('stWorkoutPbCard');
+            const checkGrp = (root, sel, minWSel) => {
+                root.querySelectorAll(sel).forEach(el => {
+                    const cs = getComputedStyle(el);
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                    const er = el.getBoundingClientRect();
+                    if (er.width === 0 && er.height === 0) return;
+                    const needW = minWSel && el.matches(minWSel);
+                    if (er.height < 43.5 || (needW && er.width < 43.5)) {
+                        badHz.push({ id: el.id || el.className, w: er.width, h: er.height });
+                    }
+                });
+            };
             const sp = document.getElementById('statsPanel');
+            if (sp) {
+                checkGrp(sp, '#stCloseBtn,.st-tab,.st-seg-btn,.st-sel,.st-hz-cram,.st-btns button', '#stCloseBtn,.st-hz-cram,.st-btns button');
+                const setTab = sp.querySelector('[data-stab="settings"]');
+                if (setTab) {
+                    setTab.click();
+                    checkGrp(sp, '.set-row select,.set-row button', '');
+                    const progTab = sp.querySelector('[data-stab="progress"]');
+                    if (progTab) progTab.click();
+                }
+            }
+            const card = document.getElementById('stWorkoutPbCard');
             const txt = card ? (card.textContent || '') : '';
             return {
                 cnt: document.querySelectorAll('#statsPanel .st-hz-cram').length,
@@ -3402,13 +3670,127 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         }"""
     )
     page.click("#statsTogBtn")
+    page.wait_for_timeout(80)
+
+    # Check #treePanel, #repModal, #dr-games (plus #profileModal/#helpModal on narrow <720px) coarse 44px & 0 overflow
+    page.click("#treeTogBtn")
+    page.wait_for_timeout(120)
+    tr_coarse = page.evaluate(
+        """() => {
+            const p = document.getElementById('treePanel');
+            const bad = [];
+            if (p) {
+                p.querySelectorAll('#treeCloseBtn,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go').forEach(el => {
+                    const cs = getComputedStyle(el);
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 && r.height === 0) return;
+                    const needW = el.matches('#treeCloseBtn,.tr-crumb,.tr-sides button');
+                    if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                });
+            }
+            return { bad, ovf: p ? (p.scrollWidth <= p.clientWidth + 2) : false, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+        }"""
+    )
+    page.click("#treeTogBtn")
+    page.wait_for_timeout(80)
+
+    page.click("#profileBtn")
+    page.wait_for_timeout(80)
+    page.click("#profCustomizeBtn")
+    page.wait_for_timeout(120)
+    rep_coarse = page.evaluate(
+        """() => {
+            const m = document.getElementById('repModal');
+            const bad = [];
+            if (m) {
+                m.querySelectorAll('.iconBtn,.rm-star,.rm-seg button,.rm-exp,.rep-presets button').forEach(el => {
+                    const cs = getComputedStyle(el);
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 && r.height === 0) return;
+                    const needW = el.matches('.iconBtn,.rm-star,.rm-seg button');
+                    if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                });
+            }
+            return { bad, ovf: m ? (m.scrollWidth <= m.clientWidth + 2) : false, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+        }"""
+    )
+    page.click("#repCloseBtn")
+    page.wait_for_timeout(80)
+
+    gm_tab = page.locator('.tb-tabs button[data-dr="games"]')
+    gm_coarse = {"bad": [], "ovf": False, "sw": 0, "iw": vp_w}
+    if gm_tab.count() > 0:
+        gm_tab.click()
+        page.wait_for_timeout(120)
+        gm_coarse = page.evaluate(
+            """() => {
+                const dr = document.getElementById('dr-games');
+                const bad = [];
+                if (dr) {
+                    dr.querySelectorAll('#gmUser,.gm-top-row button,.gm-chip,.gm-chk-row label').forEach(el => {
+                        const cs = getComputedStyle(el);
+                        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                        const r = el.getBoundingClientRect();
+                        if (r.width === 0 && r.height === 0) return;
+                        if (r.height < 43.5) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                    });
+                }
+                return { bad, ovf: dr ? (dr.scrollWidth <= dr.clientWidth + 2) : false, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+            }"""
+        )
+        gm_tab.click()
+        page.wait_for_timeout(80)
+
+    modal_extra_bad = []
+    if not is_wide_coarse:
+        page.click("#profileBtn")
+        page.wait_for_timeout(100)
+        modal_extra_bad += page.evaluate(
+            """() => {
+                const m = document.getElementById('profileModal');
+                const bad = [];
+                if (m) m.querySelectorAll('.iconBtn,#profCustomizeBtn,.prof-add input,.prof-add button').forEach(el => {
+                    const cs = getComputedStyle(el);
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 && r.height === 0) return;
+                    const needW = el.classList.contains('iconBtn');
+                    if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                });
+                return bad;
+            }"""
+        )
+        page.click("#profCloseBtn")
+        page.wait_for_timeout(80)
+        page.click("#helpBtn")
+        page.wait_for_timeout(100)
+        modal_extra_bad += page.evaluate(
+            """() => {
+                const m = document.getElementById('helpModal');
+                const bad = [];
+                if (m) m.querySelectorAll('.iconBtn').forEach(el => {
+                    const cs = getComputedStyle(el);
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 && r.height === 0) return;
+                    if (r.height < 43.5 || r.width < 43.5) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                });
+                return bad;
+            }"""
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(80)
+
     ok_coarse = (
         res["coarse"]
         and not res["bad"]
-        and res["woBtnH"] >= 43.5
+        and (not is_wide_coarse or res["woBtnH"] >= 43.5)
         and res["sw"] <= res["iw"] + 1
         and wo_coarse["ovfY"] == "auto"
         and wo_coarse["fitsH"]
+        and wo_coarse["bgNoScroll"]
         and wo_coarse["chkCnt"] >= 1
         and wo_coarse["hasWuBtn"]
         and wo_coarse["hasCbBtn"]
@@ -3422,7 +3804,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and sh_coarse["togH"] >= 43.5
         and sh_coarse["sw"] <= sh_coarse["iw"] + 1
         and fin_btns_coarse["cnt"] >= 1
-        and not fin_btns_coarse["badFin"]
+        and (not is_wide_coarse or not fin_btns_coarse["badFin"])
         and hz_coarse["cnt"] >= 1
         and not hz_coarse["badHz"]
         and hz_coarse["pbExists"]
@@ -3430,6 +3812,17 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and hz_coarse["pbNoBadTxt"]
         and hz_coarse["spOvf"]
         and hz_coarse["sw"] <= hz_coarse["iw"] + 1
+        and not tr_coarse["bad"]
+        and tr_coarse["ovf"]
+        and tr_coarse["sw"] <= tr_coarse["iw"] + 1
+        and not rep_coarse["bad"]
+        and rep_coarse["ovf"]
+        and rep_coarse["sw"] <= rep_coarse["iw"] + 1
+        and gm_tab.count() > 0
+        and not gm_coarse["bad"]
+        and gm_coarse["ovf"]
+        and gm_coarse["sw"] <= gm_coarse["iw"] + 1
+        and not modal_extra_bad
         and not lichess_api_reqs
         and not errors
         and not bad_http
@@ -3437,7 +3830,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
         and not req_failed
     )
     if not ok_coarse:
-        msg = f"FAIL [coarse 820x1180]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, lichess_api={lichess_api_reqs}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
+        msg = f"FAIL [coarse {vp_w}x{vp_h}]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, tr={tr_coarse}, rep={rep_coarse}, gm={gm_coarse}, extra={modal_extra_bad}, lichess_api={lichess_api_reqs}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -3445,7 +3838,7 @@ def run_coarse_tablet_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Coarse tablet 820x1180 full 44px targets (incl. #workoutBtn, .wo-btn, .wo-fin-btns .wo-btn rendered, .wo-chip, .wo-chk, .wo-sh-tog, .st-hz-cram), #workoutSheet scroll, #shadowBar & #stWorkoutPbCard 0 overflow, 0 errors ({res})")
+        print(f"  PASS: Coarse {vp_w}x{vp_h} >=44px targets (boot/modals/panels/drawers/#workoutSheet/#shadowBar/#stWorkoutPbCard), 0 overflow, 0 errors ({res})")
     context.close()
 
 
@@ -3455,8 +3848,10 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
     bad_http = []
     console_errs = []
     req_failed = []
+    lichess_api_reqs = []
     context = browser.new_context(viewport={"width": 390, "height": 844})
     page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
@@ -3595,13 +3990,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and after["woRunsAfterImp"] == 0
         and after["woM3ZeroAfterImp"] is True
         and after["woM4ZeroAfterImp"] is True
+        and not lichess_api_reqs
         and not errors
         and not bad_http
         and not console_errs
         and not req_failed
     )
     if not ok:
-        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},woK:{enc['woKeyCnt']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
+        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},woK:{enc['woKeyCnt']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} lichess_api={lichess_api_reqs} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -3627,6 +4023,11 @@ def main():
         (800, 360),
         (844, 390),
     ]
+    coarse_viewports = [
+        (820, 1180),
+        (800, 360),
+        (360, 800),
+    ]
     failures = []
     try:
         with sync_playwright() as p:
@@ -3637,7 +4038,8 @@ def main():
             try:
                 for vp_w, vp_h in viewports:
                     run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures)
-                run_coarse_tablet_check(browser, base_url, failures)
+                for cw, ch in coarse_viewports:
+                    run_coarse_tablet_check(browser, base_url, cw, ch, failures)
                 run_reps_v4_roundtrip_check(browser, base_url, failures)
             finally:
                 browser.close()

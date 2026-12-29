@@ -138,7 +138,10 @@ function applyMisclickUndo(){
   S.misclickUsed = true;
   S.mistakes = sn.prevMistakes;
   if(!sn.hadPlyMissed && S.plyMissed) S.plyMissed.delete(sn.ply);
-  if(S.plyFailCnt) S.plyFailCnt[sn.ply] = sn.prevFailCnt || 0;
+  if(S.plyFailCnt){
+    if(sn.prevFailCnt > 0) S.plyFailCnt[sn.ply] = sn.prevFailCnt;
+    else delete S.plyFailCnt[sn.ply];
+  }
   S.firstWrong = sn.prevFirstWrong;
   S.lastWrong = sn.prevLastWrong;
   S.tacDiff = '';
@@ -395,6 +398,7 @@ function pickBlitzLine(){
   return chosen;
 }
 function startBlitzRun(){
+  const prevLine = S.workout ? S.workout.prevLine : S.line;
   if(S.workout) exitWorkout(true);
   exitSandbox(true);
   stopBlitzTimer();
@@ -410,6 +414,7 @@ function startBlitzRun(){
   const nextL=pickBlitzLine();
   if(!nextL){
     cancelBlitzRun();
+    S.line = prevLine || null;
     setMsg('No lines available for Blitz in this tab/pool.','info');
     render(); return;
   }
@@ -564,11 +569,14 @@ function toggleSpotDrill(forceOn, scopeOpt){
   }
   const res = buildSpotQueue(scopeOpt);
   if(!res.items.length){
-    if(scopeOpt === 'live' || scopeOpt === 'live+hes'){
-      setMsg('🎉 No live-game mistakes to spot drill!','ok');
-    } else {
-      setMsg('🎉 No unresolved wrong moves'+(res.scopeLabel==='All'?'':(' in '+res.scopeLabel))+'!','ok');
+    const emptyMsg = (scopeOpt === 'live' || scopeOpt === 'live+hes')
+      ? '🎉 No live-game mistakes to spot drill!'
+      : ('🎉 No unresolved wrong moves' + (res.scopeLabel === 'All' ? '' : (' in ' + res.scopeLabel)) + '!');
+    if(S.workout){
+      if(typeof showToast === 'function') showToast(emptyMsg, 2600);
+      return;
     }
+    setMsg(emptyMsg, 'ok');
     render(); return;
   }
   if(S.workout) exitWorkout(true);
@@ -947,7 +955,10 @@ function syncDrillPauseState(forcePause){
   } else {
     if(S.moveHiddenAt){ S.movePausedMs = (S.movePausedMs || 0) + Math.max(0, now - S.moveHiddenAt); S.moveHiddenAt = 0; }
     if(S.lineHiddenAt){ S.linePausedMs = (S.linePausedMs || 0) + Math.max(0, now - S.lineHiddenAt); S.lineHiddenAt = 0; }
-    if(S.workout) resumeWorkoutClock();
+    if(S.workout){
+      resumeWorkoutClock();
+      if(S.workout.kind === 'transpose' && !S.workout.coldFlashActive && !S.workout.over && typeof render === 'function') render();
+    }
   }
   return paused;
 }
@@ -1196,8 +1207,10 @@ function step(){
           setMsg('Plan Tap · Tap/drag a pawn break (from -> to)', 'info');
         } else if(card.pqKind === 'b'){
           setMsg('Plan Tap · Tap/drag a piece route (from -> to)', 'info');
-        } else if(card.pqKind === 'r' && card.pqAcceptsArrows){
+        } else if(card.pqKind === 'r' && card.pqAcceptsArrows && card.pqAcceptsSq){
           setMsg('Plan Tap · Double-tap a target square or drag a red arrow', 'info');
+        } else if(card.pqKind === 'r' && card.pqAcceptsArrows){
+          setMsg('Plan Tap · Tap/drag a target arrow (from -> to)', 'info');
         } else {
           setMsg('Plan Tap · Tap a key target square', 'info');
         }
@@ -1912,12 +1925,11 @@ function attemptMove(fromSq, toSq, chosenPromo){
     S.mistakes++; S.altBranch=null;
     if(S.plyMissed) S.plyMissed.add(S.ply);
     if(S.mode==='drill' && !S.intro && !S.extIntro){
-      const activePos = (S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos) ? S.workout.virtualPos : S.pos;
-      const wrongObj = { ply:S.ply, pos:clonePos(activePos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
+      const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
       S.lastWrong = wrongObj;
       if(!S.firstWrong) S.firstWrong = wrongObj;
-      S.tacDiff = (!(S.workout && S.workout.kind === 'pressure') && typeof diagnoseTacticalSlip === 'function')
-        ? diagnoseTacticalSlip(activePos, m, exp)
+      S.tacDiff = (typeof diagnoseTacticalSlip === 'function')
+        ? diagnoseTacticalSlip(S.pos, m, exp)
         : '';
     }
     if((S.mode==='drill'||S.mode==='blitz') && S.line && !S.ungradedReplay){
@@ -2051,6 +2063,7 @@ function clearWorkoutTimer(){
     if(w.msgTimerId){ clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
     if(w.coldTimerId){ clearTimeout(w.coldTimerId); w.coldTimerId = 0; }
     if(w.cbOppTimerId){ clearTimeout(w.cbOppTimerId); w.cbOppTimerId = 0; }
+    if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
     w.coldFlashActive = false;
     w.transposePlaying = false;
     w.deadlineAt = 0;
@@ -2086,8 +2099,9 @@ function updateShotClockUi(remMsOpt){
 }
 function handlePressureTimeout(){
   const w = S.workout;
-  if(!w || !isWorkoutClocked(w) || !w.cur) return;
+  if(!w || !isWorkoutClocked(w) || !w.cur || w.msgTimerId || S.done) return;
   stopWorkoutIntervalOnly(w);
+  if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
   w.deadlineAt = 0;
   w.pausedRemMs = 0;
   updateShotClockUi(0);
@@ -2113,6 +2127,7 @@ function handlePressureTimeout(){
     ms: Math.round(w.tempoSec * 1000)
   });
   const nextRequeue = (card.requeueCnt || 0) + 1;
+  card.requeueCnt = nextRequeue;
   const doRequeue = (w.kind !== 'warmup' && nextRequeue <= 2);
   if(doRequeue){
     w.queue.splice(Math.min(w.idx + 4, w.queue.length), 0, Object.assign({}, card, { hits: 0, missed: false, requeueCnt: nextRequeue, requeued: true }));
@@ -2158,9 +2173,10 @@ function pauseWorkoutClock(){
   const w = S.workout;
   if(!w || !isWorkoutClocked(w)) return;
   if(!w.timerId && !(w.deadlineAt > 0)) return;
-  const rem = w.deadlineAt > 0 ? Math.max(0, w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
+  const rawRem = w.deadlineAt > 0 ? (w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
+  const rem = Math.max(0, rawRem);
   stopWorkoutIntervalOnly(w);
-  w.pausedRemMs = rem;
+  w.pausedRemMs = (w.deadlineAt > 0 && rawRem <= 0) ? 1 : rem;
   w.deadlineAt = 0;
   updateShotClockUi(rem);
 }
@@ -2456,7 +2472,7 @@ function collectGauntletHubs(opts){
       const depthScore = (depth >= 2 && depth <= 10) ? 2 : 0;
       const sizeScore = (replies.length >= 3 && replies.length <= 5) ? 2 : 1;
       const score = coreCnt * 3 + weakCnt * 2 + depthScore + sizeScore;
-      const gid = replies.every(r => r.line.gid === r0.line.gid) ? r0.line.gid : (gidFilter || r0.line.gid || '');
+      const gid = replies.every(r => r.line.gid === r0.line.gid) ? r0.line.gid : (gidFilter || '');
       const prefixSans = Array.isArray(r0.line.sans) ? r0.line.sans.slice(0, depth) : [];
       hubs.push({ hubPk, side, gid, prefixSans, replies, score });
     });
@@ -2480,9 +2496,12 @@ function buildPressureQueue(opts){
     cards.push(makeWorkoutCard(l, ply, ply, ply + 1, { needHits: 1, tag: 'pressure' }));
     return true;
   };
-  if(o.focusLine && Array.isArray(o.focusLine.moves)){
+  if(o.focusLine && isActiveLine(o.focusLine) && tierOf(o.focusLine) !== 'off' && Array.isArray(o.focusLine.moves)){
     let fp = -1;
-    if(o.focusPk && Array.isArray(o.focusLine.keys)) fp = o.focusLine.keys.indexOf(o.focusPk);
+    if(o.focusPk && Array.isArray(o.focusLine.keys)){
+      const idx = o.focusLine.keys.indexOf(o.focusPk);
+      if(idx >= 0 && ((idx % 2 === 0 ? 'w' : 'b') === o.focusLine.side)) fp = idx;
+    }
     if(fp < 0) fp = pickKeyUserPly(o.focusLine, now);
     if(fp >= 0) pushCard(o.focusLine, fp);
   }
@@ -2492,7 +2511,7 @@ function buildPressureQueue(opts){
       const l = active[i];
       if(!Array.isArray(l.keys)) continue;
       const idx = l.keys.indexOf(o.focusPk);
-      if(idx >= 0){ pushCard(l, idx); break; }
+      if(idx >= 0 && ((idx % 2 === 0 ? 'w' : 'b') === l.side)){ pushCard(l, idx); break; }
     }
   }
   const corePool = active.filter(l => tierOf(l) === 'core');
@@ -2534,6 +2553,11 @@ function parsePlanQuizTokens(line){
   for(let i = 0; i < p.a.length; i++){
     const tok = p.a[i];
     if(typeof tok !== 'string' || !PQ_OVERLAY_RE.test(tok) || seen.has(tok)) continue;
+    const spec = tok.slice(2);
+    if(spec.includes('-')){
+      const parts = spec.split('-');
+      if(parts[0] === parts[1]) continue;
+    }
     seen.add(tok);
     out.push(tok);
   }
@@ -2706,7 +2730,8 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
     else { w.streak = 0; }
     w.results.push({ lineId: S.line ? S.line.id : '', pk: card.pk || '', ply: card.targetPly, san: matched, ok: clean, reason: clean ? 'clean' : 'retry', ms });
     beep('ok'); haptic(16);
-    setMsg('OK ' + matched + (card.pqAccepted.length > 1 ? (' (all: ' + card.pqAccepted.join(', ') + ')') : ''), 'ok');
+    const suffix = card.pqAccepted.length > 1 ? (' (all: ' + card.pqAccepted.join(', ') + ')') : '';
+    setMsg((clean ? 'OK ' : 'Hinted/retried - ') + matched + suffix, clean ? 'ok' : 'info');
     S.done = true;
     if(typeof render === 'function') render();
     const tk = S.token;
@@ -2721,6 +2746,7 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
   card.missed = true;
   w.fails++;
   w.streak = 0;
+  if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
   S.flash = toSq;
   beep('bad'); haptic(18);
   if(card.pqAttempts >= 2){
@@ -2741,7 +2767,7 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
     setMsg('Not one of the marked ' + planQuizKindLabel(card.pqKind) + 's. Try again!', 'bad');
     if(typeof render === 'function') render();
     const tk = S.token;
-    setTimeout(()=>{ if(tk !== S.token) return; S.flash = -1; if(typeof render === 'function') render(); }, 420);
+    w.flashTimerId = setTimeout(()=>{ if(S.workout !== w || tk !== S.token) return; w.flashTimerId = 0; S.flash = -1; if(typeof render === 'function') render(); }, 420);
   }
 }
 function attemptPlanQuizStruct(choiceIdx){
@@ -2819,7 +2845,7 @@ function playTransposePrefixStep(){
   S.last = lm;
   w.playedAltSans.push(mvSan);
   w.altIdx++;
-  if(w.altIdx < card.altMoves.length) beep('move');
+  beep('move');
   setMsg('Transposing... (' + w.altIdx + '/' + card.altMoves.length + ')', 'info');
   if(typeof render === 'function') render();
   const tk = S.token;
@@ -3002,7 +3028,7 @@ function getCurveballSourceCounts(gidFilter){
   const nonCore = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.nonCoreHits instanceof Map) ? GAME_SCAN.nonCoreHits : null;
   const gaps = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.gaps instanceof Map) ? [...GAME_SCAN.gaps.values()] : [];
   const gapCnt = gaps.filter(gp => {
-    if(!gp || !gp.key || !gp.oppMove || !Array.isArray(gp.prefix)) return false;
+    if(!gp || !gp.key || !gp.oppMove || !Array.isArray(gp.prefix) || !gp.prefix.length) return false;
     if(gidFilter && gp.gid !== gidFilter) return false;
     if(typeof GAP_SKIP !== 'undefined' && GAP_SKIP && GAP_SKIP.has(gp.key)) return false;
     if(nonCore && nonCore.has(gp.key)) return false;
@@ -3019,7 +3045,7 @@ function buildCurveballCandidate(opts){
   const tryGap = () => {
     if(typeof GAME_SCAN === 'undefined' || !GAME_SCAN || !(GAME_SCAN.gaps instanceof Map)) return null;
     const raw = [...GAME_SCAN.gaps.values()].filter(gp => {
-      if(!gp || !gp.key || !gp.oppMove || !Array.isArray(gp.prefix)) return false;
+      if(!gp || !gp.key || !gp.oppMove || !Array.isArray(gp.prefix) || !gp.prefix.length) return false;
       if(gidFilter && gp.gid !== gidFilter) return false;
       if(typeof GAP_SKIP !== 'undefined' && GAP_SKIP && GAP_SKIP.has(gp.key)) return false;
       if(nonCore && nonCore.has(gp.key)) return false;
@@ -3082,6 +3108,10 @@ function applyCurveballFallbackDeviation(w, reason){
       S.sbPly = 0;
       cb.source = 'trap';
       cb.sourceLabel = 'Trap Line (fallback)';
+      cb.userSide = tr.side;
+      cb.hubPk = tr.hubPk || '';
+      cb.oppPly = tr.oppPly;
+      cb.devLineId = tr.devLineId || '';
       hubPos = tr.hubPos;
       devMv = tr.devMove;
     }
@@ -3136,6 +3166,31 @@ function onCurveballMovePlayed(prevPos, m, san, posAfter){
     setMsg('Curveball · your move ' + (cb.userMoves.length + 1) + '/' + cb.targetPlies + ' - keep punishing!', 'info');
   }
 }
+function commitCurveballRec(w){
+  if(!w || !w.cb || w.total <= 0 || typeof WORKOUT_REC === 'undefined' || !WORKOUT_REC) return;
+  const cb = w.cb;
+  const prevCbRuns = WORKOUT_REC.cbRuns || 0;
+  const prevCbHeldBest = WORKOUT_REC.cbHeldBest || 0;
+  WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
+  WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
+  if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
+  WORKOUT_REC.cbRuns = prevCbRuns + 1;
+  let pbNew = false;
+  if(cb.held && w.cleared > prevCbHeldBest){
+    WORKOUT_REC.cbHeldBest = w.cleared;
+    pbNew = true;
+  }
+  const hasEvalScore = (cb.evalSource === 'stockfish' || cb.evalSource === 'terminal');
+  if(cb.held && hasEvalScore && cb.deltaCp !== null){
+    const roundedDelta = Math.max(-9999, Math.min(9999, Math.round(cb.deltaCp)));
+    if(prevCbRuns === 0 || (prevCbHeldBest === 0 && (WORKOUT_REC.cbBestCp || 0) === 0) || roundedDelta > (WORKOUT_REC.cbBestCp || 0)){
+      WORKOUT_REC.cbBestCp = roundedDelta;
+      pbNew = true;
+    }
+  }
+  w.pbNew = pbNew;
+  if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
+}
 function finishCurveballRound(){
   const w = S.workout;
   if(!w || w.over || w.kind !== 'curveball' || !w.cb) return;
@@ -3144,6 +3199,7 @@ function finishCurveballRound(){
   clearCurveballTimers();
   cb.roundDone = true;
   cb.waitingDeviation = false;
+  cb.waitingEvalBefore = false;
   const endPos = S.sandbox ? clonePos(sbCurrentPos()) : clonePos(S.pos);
   const endPly = S.sandbox ? (S.sbBasePly + S.sbPly) : S.ply;
   const endLast = (S.sandbox && S.sbPly > 0) ? S.sbHist[S.sbPly - 1].m : S.last;
@@ -3169,7 +3225,7 @@ function finishCurveballRound(){
     cb.held = cb.matDeltaCp >= 0;
     cb.evalSource = 'unavailable';
   }
-  w.cleared = cb.held ? cb.userMoves.length : 0;
+  w.cleared = cb.held ? (cb.evalSource === 'terminal' && cb.evalAfter === 9999 ? cb.targetPlies : cb.userMoves.length) : 0;
   w.total = cb.targetPlies;
   w.fails = cb.held ? 0 : 1;
   w.results = [{ lineId: cb.devLineId || '', pk: cb.hubPk || '', ply: cb.oppPly || 0, san: cb.devSan || '', ok: !!cb.held, reason: cb.held ? 'held' : 'slipped', ms: Math.max(1, Date.now() - (w.cardStartMs || Date.now())) }];
@@ -3178,11 +3234,9 @@ function finishCurveballRound(){
   S.pos = clonePos(endPos);
   S.ply = endPly;
   S.last = endLast;
-  const prevCbRuns = (typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC) ? (WORKOUT_REC.cbRuns || 0) : 0;
   completeWorkoutRun();
   if(cb.waitingEval && typeof requestCurveballSfJob === 'function'){
     const tk = S.token;
-    const prevCleared = w.cleared;
     requestCurveballSfJob({
       fen: cb.endFen,
       pos: endPos,
@@ -3205,36 +3259,14 @@ function finishCurveballRound(){
         cb.evalSource = 'stockfish';
         w.cleared = cb.held ? cb.userMoves.length : 0;
         w.fails = cb.held ? 0 : 1;
-        if(w.total > 0 && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
-          if(w.cleared !== prevCleared){
-            WORKOUT_REC.totalCleared = Math.max(0, (WORKOUT_REC.totalCleared || 0) + (w.cleared - prevCleared));
-          }
-          let pbNew = false;
-          if(cb.held && w.cleared > (WORKOUT_REC.cbHeldBest || 0)){
-            WORKOUT_REC.cbHeldBest = w.cleared;
-            pbNew = true;
-          }
-          if(cb.deltaCp !== null){
-            const roundedDelta = Math.max(-9999, Math.min(9999, Math.round(cb.deltaCp)));
-            if(prevCbRuns === 0 || roundedDelta > (WORKOUT_REC.cbBestCp || 0)){
-              WORKOUT_REC.cbBestCp = roundedDelta;
-              pbNew = true;
-            }
-          }
-          w.pbNew = pbNew;
-          if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
+        if(Array.isArray(w.results) && w.results[0]){
+          w.results[0].ok = !!cb.held;
+          w.results[0].reason = cb.held ? 'held' : 'slipped';
         }
+        commitCurveballRec(w);
       } else {
         cb.evalSource = err || 'unavailable';
-        if(w.total > 0 && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
-          let pbNew = false;
-          if(cb.held && w.cleared > (WORKOUT_REC.cbHeldBest || 0)){
-            WORKOUT_REC.cbHeldBest = w.cleared;
-            pbNew = true;
-          }
-          w.pbNew = pbNew;
-          if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
-        }
+        commitCurveballRec(w);
       }
       if(typeof render === 'function') render();
     });
@@ -3306,13 +3338,18 @@ function buildWarmupQueue(nowOpt){
   let s4Real = 0;
   const hubs = collectGauntletHubs({});
   if(hubs.length){
-    const pickHub = hubs[Math.min(hubs.length - 1, Math.floor(Math.random() * Math.min(5, hubs.length)))];
-    const r = shuffleWorkoutArr(pickHub.replies)[0];
-    if(r && r.line){
-      const gc = makeWorkoutCard(r.line, Math.max(0, r.nextPly - 1), r.nextPly, Math.min(r.line.moves.length, r.nextPly + 1), { needHits: 1, tag: 'gauntlet' });
-      s4Real = takeUnique([gc], 1, c => Object.assign(c, { stageKind: 'gauntlet', stageLabel: 'Gauntlet', clocked: false, hideName: true, tempoSec: 0 }));
-      if(s4Real){
-        handoff = { hubPk: pickHub.hubPk, side: pickHub.side, prefixSans: (pickHub.prefixSans || []).slice(), gid: pickHub.gid || '', line: r.line };
+    const pickOrder = shuffleWorkoutArr(hubs.slice(0, Math.min(5, hubs.length))).concat(shuffleWorkoutArr(hubs.slice(5)));
+    for(let hi = 0; hi < pickOrder.length && !s4Real; hi++){
+      const pickHub = pickOrder[hi];
+      const reps = shuffleWorkoutArr(pickHub.replies);
+      for(let ri = 0; ri < reps.length && !s4Real; ri++){
+        const r = reps[ri];
+        if(!r || !r.line) continue;
+        const gc = makeWorkoutCard(r.line, Math.max(0, r.nextPly - 1), r.nextPly, Math.min(r.line.moves.length, r.nextPly + 1), { needHits: 1, tag: 'gauntlet' });
+        s4Real = takeUnique([gc], 1, c => Object.assign(c, { stageKind: 'gauntlet', stageLabel: 'Gauntlet', clocked: false, hideName: true, tempoSec: 0 }));
+        if(s4Real){
+          handoff = { hubPk: pickHub.hubPk, side: pickHub.side, prefixSans: (pickHub.prefixSans || []).slice(), gid: pickHub.gid || '', line: r.line };
+        }
       }
     }
   }
@@ -3328,6 +3365,9 @@ function loadWorkoutCard(){
   clearWorkoutTimer();
   resetDrillTransientState({ clearRetries: false });
   const card = w.queue[w.idx];
+  card.pqRevealed = false;
+  card.pqPickedIdx = -1;
+  card.pqAttempts = 0;
   w.cur = card;
   if(w.kind === 'warmup'){
     w.hideName = !!card.hideName;
@@ -3419,6 +3459,8 @@ function loadWorkoutCard(){
         w.coldTimerId = 0;
         w.coldFlashActive = false;
         S.last = null;
+        const bw = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('boardWrap') : null;
+        if(bw && bw.classList) bw.classList.remove('wo-cold-flash');
         if(typeof render === 'function' && !isDrillUiPaused()) render();
       }, 1100);
       step();
@@ -3550,11 +3592,12 @@ function startWorkout(kind, cfg){
     }
     const targetPlies = (c.targetPlies === 4 || c.plies === 4) ? 4 : 3;
     const prevLineCb = S.workout ? S.workout.prevLine : S.line;
+    const prevSbEngineOn = (S.workout && S.workout.kind === 'curveball' && typeof S.workout.prevSbEngineOn === 'boolean') ? S.workout.prevSbEngineOn : S.sbEngineOn;
     if(!S.workout) penalizeIfDirty();
     if(S.workout) exitWorkout(true);
     exitSandbox(true);
     cancelBlitzRun();
-    if(S.mode === 'blitz'){
+    if(S.mode !== 'drill'){
       S.mode = 'drill';
       if(typeof document !== 'undefined' && document.querySelectorAll){
         document.querySelectorAll('#modeSeg button').forEach(x=>{
@@ -3586,6 +3629,7 @@ function startWorkout(kind, cfg){
       held: false,
       waitingDeviation: !cand.devMove,
       waitingEval: false,
+      waitingEvalBefore: false,
       roundDone: false,
       baseHistLen: cand.devMove ? 1 : 0,
       sfStatus: '',
@@ -3627,10 +3671,12 @@ function startWorkout(kind, cfg){
       cardStartMs: Date.now(),
       msgTimerId: 0,
       cbOppTimerId: 0,
+      flashTimerId: 0,
       wuStartMs: 0,
       wuElapsedSec: 0,
       wuStages: [],
       prevLine: prevLineCb || null,
+      prevSbEngineOn: !!prevSbEngineOn,
       cb: cbState
     };
     enterSandbox(true, {
@@ -3687,7 +3733,8 @@ function startWorkout(kind, cfg){
       cbState.baseHistLen = S.sbHist.length;
       if(typeof requestCurveballSfJob === 'function' && !(typeof SF_LOAD_FAILED !== 'undefined' && SF_LOAD_FAILED)){
         const baseFen = toFEN(cand.afterPos, cand.prefixMoves.length + 1);
-        requestCurveballSfJob({
+        cbState.waitingEvalBefore = true;
+        const started = requestCurveballSfJob({
           fen: baseFen,
           pos: cand.afterPos,
           multipv: 1,
@@ -3698,6 +3745,7 @@ function startWorkout(kind, cfg){
           wo: woRef,
           token: tk
         }, (res) => {
+          cbState.waitingEvalBefore = false;
           if(S.workout !== woRef || tk !== S.token) return;
           const pv1 = res && res.pvMap && (res.pvMap[1] || res.pvMap['1']);
           if(pv1){
@@ -3705,6 +3753,7 @@ function startWorkout(kind, cfg){
             woRef.evalBefore = cbState.evalBefore;
           }
         });
+        if(!started) cbState.waitingEvalBefore = false;
       }
     }
     if(typeof render === 'function') render();
@@ -3714,7 +3763,7 @@ function startWorkout(kind, cfg){
   if(!S.workout) penalizeIfDirty();
   exitSandbox(true);
   cancelBlitzRun();
-  if(S.mode === 'blitz'){
+  if(S.mode !== 'drill'){
     S.mode = 'drill';
     if(document.querySelectorAll){
       document.querySelectorAll('#modeSeg button').forEach(x=>{
@@ -3770,6 +3819,7 @@ function startWorkout(kind, cfg){
     cardStartMs: 0,
     msgTimerId: 0,
     cbOppTimerId: 0,
+    flashTimerId: 0,
     wuStartMs: k === 'warmup' ? Date.now() : 0,
     wuElapsedSec: 0,
     wuStages: k === 'warmup' ? (c._wuStages || []) : [],
@@ -3787,8 +3837,10 @@ function exitWorkout(silent){
   S.token++;
   S.workout = null;
   if(was.kind === 'curveball'){
+    if(was.cb){ was.cb.waitingEvalBefore = false; was.cb.waitingEval = false; }
     if(typeof stopSandboxEngine === 'function') stopSandboxEngine(true);
     exitSandbox(true);
+    if(typeof was.prevSbEngineOn === 'boolean') S.sbEngineOn = was.prevSbEngineOn;
   }
   resetDrillTransientState({ clearRetries: false });
   S.done = false;
@@ -3807,7 +3859,7 @@ function exitWorkout(silent){
 }
 function restartWorkoutCard(){
   const w = S.workout;
-  if(!w || w.over || !w.cur) return;
+  if(!w || w.over || !w.cur || S.done || w.msgTimerId || w.kind === 'curveball' || isWorkoutClocked(w)) return;
   loadWorkoutCard();
 }
 function advanceWorkoutCard(){
@@ -3833,10 +3885,11 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
   }
   const m = userMove(activePos, fromSq, toSq, chosenPromo);
   if(!m){
+    if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
     S.flash = toSq; S.selSq = -1; beep('bad');
     if(typeof render === 'function') render();
     const tk = S.token;
-    setTimeout(()=>{ if(tk === S.token){ S.flash = -1; if(typeof render === 'function') render(); } }, 260);
+    w.flashTimerId = setTimeout(()=>{ if(S.workout !== w || tk !== S.token) return; w.flashTimerId = 0; S.flash = -1; if(typeof render === 'function') render(); }, 260);
     return;
   }
   const exp = (S.line && S.line.moves) ? S.line.moves[S.ply] : null;
@@ -3866,10 +3919,11 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     const wrongObj = { ply: S.ply, pos: clonePos(activePos), move: m, badSan, expectedSan: S.line.sans[S.ply] };
     S.lastWrong = wrongObj;
     if(!S.firstWrong) S.firstWrong = wrongObj;
-    const isClockedWo = (w.kind === 'pressure' || (w.kind === 'warmup' && w.cur && w.cur.clocked));
+    const isClockedWo = isWorkoutClocked(w);
     S.tacDiff = (!isClockedWo && typeof diagnoseTacticalSlip === 'function')
       ? diagnoseTacticalSlip(activePos, m, exp)
       : '';
+    if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
     S.flash = toSq; S.selSq = -1; beep('bad'); haptic(18);
     if(!isClockedWo && S.mistakes >= 2){
       S.hint = Math.min(2, S.mistakes - 1);
@@ -3877,7 +3931,7 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     setMsg('❌ ' + badSan + ' is not the rep move.' + (S.hint === 1 ? ' (green square = piece)' : (S.hint === 2 ? ' (move shown)' : ' Try again')), 'bad');
     if(typeof render === 'function') render();
     const tk = S.token;
-    setTimeout(()=>{ if(tk !== S.token) return; S.flash = -1; if(typeof render === 'function') render(); }, 450);
+    w.flashTimerId = setTimeout(()=>{ if(S.workout !== w || tk !== S.token) return; w.flashTimerId = 0; S.flash = -1; if(typeof render === 'function') render(); }, 450);
   }
 }
 function finishWorkoutCard(){
@@ -3927,7 +3981,7 @@ function finishWorkoutCard(){
   S.done = true;
   setMsg(msg, cls);
   if(w.idx + 1 >= w.queue.length){
-    completeWorkoutRun();
+    completeWorkoutRun(clean);
     return;
   }
   if(typeof render === 'function') render();
@@ -3939,7 +3993,7 @@ function finishWorkoutCard(){
     advanceWorkoutCard();
   }, advDelay);
 }
-function completeWorkoutRun(){
+function completeWorkoutRun(skipBeep){
   const w = S.workout;
   if(!w || w.over) return;
   clearWorkoutTimer();
@@ -3947,77 +4001,80 @@ function completeWorkoutRun(){
   S.done = true;
   S.token++;
   updateShotClockUi();
-  if(w.total > 0 && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
-    let pbNew = false;
-    WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
-    WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
-    if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
-    if(w.kind === 'pressure'){
-      if(w.sub === 'bullet' && w.cleared > (WORKOUT_REC.prBulletBest || 0)){ WORKOUT_REC.prBulletBest = w.cleared; pbNew = true; }
-      else if(w.sub === 'blitz' && w.cleared > (WORKOUT_REC.prBlitzBest || 0)){ WORKOUT_REC.prBlitzBest = w.cleared; pbNew = true; }
-      else if(w.sub === 'rapid' && w.cleared > (WORKOUT_REC.prRapidBest || 0)){ WORKOUT_REC.prRapidBest = w.cleared; pbNew = true; }
-      if(w.bestStreak > (WORKOUT_REC.prStreakBest || 0)){ WORKOUT_REC.prStreakBest = w.bestStreak; pbNew = true; }
-      if(w.fastMs > 0 && (!(WORKOUT_REC.prFastMs > 0) || w.fastMs < WORKOUT_REC.prFastMs)){ WORKOUT_REC.prFastMs = w.fastMs; pbNew = true; }
-    } else if(w.kind === 'cram'){
-      WORKOUT_REC.crRuns = (WORKOUT_REC.crRuns || 0) + 1;
-      if(w.cleared > (WORKOUT_REC.crClearedBest || 0)){ WORKOUT_REC.crClearedBest = w.cleared; pbNew = true; }
-      const okCnt = w.results.filter(r => r && r.ok).length;
-      const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
-      if(pct > (WORKOUT_REC.crCleanPctBest || 0)){ WORKOUT_REC.crCleanPctBest = pct; pbNew = true; }
-    } else if(w.kind === 'gauntlet'){
-      WORKOUT_REC.gaRuns = (WORKOUT_REC.gaRuns || 0) + 1;
-      if(w.cleared > (WORKOUT_REC.gaCleanBest || 0)){ WORKOUT_REC.gaCleanBest = w.cleared; pbNew = true; }
-      if(w.total >= 2 && w.cleared === w.total) WORKOUT_REC.gaHubsCleared = (WORKOUT_REC.gaHubsCleared || 0) + 1;
-    } else if(w.kind === 'transpose'){
-      WORKOUT_REC.trRuns = (WORKOUT_REC.trRuns || 0) + 1;
-      if(w.bestStreak > (WORKOUT_REC.trStreakBest || 0)){ WORKOUT_REC.trStreakBest = w.bestStreak; pbNew = true; }
-      if(w.cfg && w.cfg.cold === true && w.cleared > (WORKOUT_REC.trColdBest || 0)){ WORKOUT_REC.trColdBest = w.cleared; pbNew = true; }
-    } else if(w.kind === 'planquiz'){
-      WORKOUT_REC.pqRuns = (WORKOUT_REC.pqRuns || 0) + 1;
-      const okCnt = w.results.filter(r => r && r.ok).length;
-      const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
-      if(pct > (WORKOUT_REC.pqPctBest || 0)){ WORKOUT_REC.pqPctBest = pct; pbNew = true; }
-      if(w.bestStreak > (WORKOUT_REC.pqStreakBest || 0)){ WORKOUT_REC.pqStreakBest = w.bestStreak; pbNew = true; }
-    } else if(w.kind === 'shadow'){
-      WORKOUT_REC.shRuns = (WORKOUT_REC.shRuns || 0) + 1;
-      if(w.blindPlies === 4){
-        if(w.cleared > (WORKOUT_REC.sh4Best || 0)){ WORKOUT_REC.sh4Best = w.cleared; pbNew = true; }
-      } else {
-        if(w.cleared > (WORKOUT_REC.sh2Best || 0)){ WORKOUT_REC.sh2Best = w.cleared; pbNew = true; }
-      }
-      if(w.fullBlindRun && w.cleared > (WORKOUT_REC.shBlindBest || 0)){ WORKOUT_REC.shBlindBest = w.cleared; pbNew = true; }
-    } else if(w.kind === 'curveball' && w.cb){
-      const prevCbRuns = WORKOUT_REC.cbRuns || 0;
-      WORKOUT_REC.cbRuns = prevCbRuns + 1;
-      if(!w.cb.waitingEval){
-        if(w.cb.held && w.cleared > (WORKOUT_REC.cbHeldBest || 0)){ WORKOUT_REC.cbHeldBest = w.cleared; pbNew = true; }
-        if(w.cb.deltaCp !== null && (prevCbRuns === 0 || w.cb.deltaCp > (WORKOUT_REC.cbBestCp || 0))){
-          WORKOUT_REC.cbBestCp = Math.max(-9999, Math.min(9999, Math.round(w.cb.deltaCp)));
+  const deferCbRec = (w.kind === 'curveball' && w.cb && w.cb.waitingEval);
+  if(w.total > 0 && !deferCbRec && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
+    if(w.kind === 'curveball' && w.cb){
+      commitCurveballRec(w);
+    } else {
+      let pbNew = false;
+      WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
+      WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
+      if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
+      if(w.kind === 'pressure'){
+        if(w.sub === 'bullet' && w.cleared > (WORKOUT_REC.prBulletBest || 0)){ WORKOUT_REC.prBulletBest = w.cleared; pbNew = true; }
+        else if(w.sub === 'blitz' && w.cleared > (WORKOUT_REC.prBlitzBest || 0)){ WORKOUT_REC.prBlitzBest = w.cleared; pbNew = true; }
+        else if(w.sub === 'rapid' && w.cleared > (WORKOUT_REC.prRapidBest || 0)){ WORKOUT_REC.prRapidBest = w.cleared; pbNew = true; }
+        if(w.bestStreak > (WORKOUT_REC.prStreakBest || 0)){ WORKOUT_REC.prStreakBest = w.bestStreak; pbNew = true; }
+        if(w.fastMs > 0 && (!(WORKOUT_REC.prFastMs > 0) || w.fastMs < WORKOUT_REC.prFastMs)){ WORKOUT_REC.prFastMs = w.fastMs; pbNew = true; }
+      } else if(w.kind === 'cram'){
+        WORKOUT_REC.crRuns = (WORKOUT_REC.crRuns || 0) + 1;
+        if(w.cleared > (WORKOUT_REC.crClearedBest || 0)){ WORKOUT_REC.crClearedBest = w.cleared; pbNew = true; }
+        const okCnt = w.results.filter(r => r && r.ok).length;
+        const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
+        if(w.cleared > 0 && w.results.length >= w.total && pct > (WORKOUT_REC.crCleanPctBest || 0)){ WORKOUT_REC.crCleanPctBest = pct; pbNew = true; }
+      } else if(w.kind === 'gauntlet'){
+        WORKOUT_REC.gaRuns = (WORKOUT_REC.gaRuns || 0) + 1;
+        if(w.cleared > (WORKOUT_REC.gaCleanBest || 0)){ WORKOUT_REC.gaCleanBest = w.cleared; pbNew = true; }
+        if(w.total >= 2 && w.cleared === w.total) WORKOUT_REC.gaHubsCleared = (WORKOUT_REC.gaHubsCleared || 0) + 1;
+      } else if(w.kind === 'transpose'){
+        WORKOUT_REC.trRuns = (WORKOUT_REC.trRuns || 0) + 1;
+        if(w.bestStreak > (WORKOUT_REC.trStreakBest || 0)){ WORKOUT_REC.trStreakBest = w.bestStreak; pbNew = true; }
+        if(w.cfg && w.cfg.cold === true && w.cleared > (WORKOUT_REC.trColdBest || 0)){ WORKOUT_REC.trColdBest = w.cleared; pbNew = true; }
+      } else if(w.kind === 'planquiz'){
+        WORKOUT_REC.pqRuns = (WORKOUT_REC.pqRuns || 0) + 1;
+        const okCnt = w.results.filter(r => r && r.ok).length;
+        const pct = w.results.length ? Math.max(0, Math.min(100, Math.round((okCnt * 100) / w.results.length))) : 0;
+        if(w.cleared > 0 && w.results.length >= w.total && pct > (WORKOUT_REC.pqPctBest || 0)){ WORKOUT_REC.pqPctBest = pct; pbNew = true; }
+        if(w.bestStreak > (WORKOUT_REC.pqStreakBest || 0)){ WORKOUT_REC.pqStreakBest = w.bestStreak; pbNew = true; }
+      } else if(w.kind === 'shadow'){
+        WORKOUT_REC.shRuns = (WORKOUT_REC.shRuns || 0) + 1;
+        if(w.blindPlies === 4){
+          if(w.cleared > (WORKOUT_REC.sh4Best || 0)){ WORKOUT_REC.sh4Best = w.cleared; pbNew = true; }
+        } else {
+          if(w.cleared > (WORKOUT_REC.sh2Best || 0)){ WORKOUT_REC.sh2Best = w.cleared; pbNew = true; }
+        }
+        if(w.fullBlindRun && w.cleared > (WORKOUT_REC.shBlindBest || 0)){ WORKOUT_REC.shBlindBest = w.cleared; pbNew = true; }
+      } else if(w.kind === 'warmup'){
+        const elapsedSec = Math.max(1, Math.round((Date.now() - (w.wuStartMs || Date.now())) / 1000));
+        w.wuElapsedSec = elapsedSec;
+        WORKOUT_REC.wuRuns = (WORKOUT_REC.wuRuns || 0) + 1;
+        if(w.total > 0 && w.cleared === w.total && (!(WORKOUT_REC.wuBestSec > 0) || elapsedSec < WORKOUT_REC.wuBestSec)){
+          WORKOUT_REC.wuBestSec = elapsedSec;
           pbNew = true;
         }
+        if(w.cleared > 0){
+          const todayDk = typeof localDayKey === 'function' ? localDayKey() : '';
+          const prevLast = WORKOUT_REC.wuLastDay || '';
+          const yestDk = typeof prevStudyDayKey === 'function' ? prevStudyDayKey(Date.now()) : '';
+          if(todayDk){
+            if(prevLast === todayDk) WORKOUT_REC.wuStreak = Math.max(1, WORKOUT_REC.wuStreak || 1);
+            else if(yestDk && prevLast === yestDk) WORKOUT_REC.wuStreak = (WORKOUT_REC.wuStreak || 0) + 1;
+            else WORKOUT_REC.wuStreak = 1;
+            WORKOUT_REC.wuLastDay = todayDk;
+          }
+        }
       }
-    } else if(w.kind === 'warmup'){
-      const elapsedSec = Math.max(1, Math.round((Date.now() - (w.wuStartMs || Date.now())) / 1000));
-      w.wuElapsedSec = elapsedSec;
-      WORKOUT_REC.wuRuns = (WORKOUT_REC.wuRuns || 0) + 1;
-      if(w.total > 0 && w.cleared === w.total && (!(WORKOUT_REC.wuBestSec > 0) || elapsedSec < WORKOUT_REC.wuBestSec)){
-        WORKOUT_REC.wuBestSec = elapsedSec;
-        pbNew = true;
-      }
-      const todayDk = typeof localDayKey === 'function' ? localDayKey() : '';
-      const prevLast = WORKOUT_REC.wuLastDay || '';
-      const yestDk = typeof prevStudyDayKey === 'function' ? prevStudyDayKey(Date.now()) : '';
-      if(todayDk){
-        if(prevLast === todayDk) WORKOUT_REC.wuStreak = Math.max(1, WORKOUT_REC.wuStreak || 1);
-        else if(yestDk && prevLast === yestDk) WORKOUT_REC.wuStreak = (WORKOUT_REC.wuStreak || 0) + 1;
-        else WORKOUT_REC.wuStreak = 1;
-        WORKOUT_REC.wuLastDay = todayDk;
-      }
+      w.pbNew = pbNew;
+      if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
     }
-    w.pbNew = pbNew;
-    if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
   }
-  beep('ok'); haptic(20);
+  if(!skipBeep){
+    if(w.kind === 'curveball' && w.cb && !w.cb.waitingEval && !w.cb.held){
+      beep('bad'); haptic([30, 25, 30]);
+    } else if(w.cleared > 0 && !(w.kind === 'curveball' && w.cb && w.cb.waitingEval)){
+      beep('ok'); haptic(20);
+    }
+  }
   setMsg('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!', 'ok');
   if(typeof render === 'function') render();
 }

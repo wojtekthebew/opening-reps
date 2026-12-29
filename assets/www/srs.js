@@ -33,11 +33,12 @@ function migrateLineWmToPosErr(){
       Object.keys(r.wm).forEach(pk=>{
         const ply = +pk;
         const posK = l.keys[ply];
-        if(!posK) return;
-        const cur = POS_ERR[posK] || (POS_ERR[posK] = {streak:0, lastOk:0, moves:{}});
+        if(!posK || !isSafeMapKey(posK)) return;
+        const cur = hasOwn(POS_ERR, posK) ? POS_ERR[posK] : (POS_ERR[posK] = {streak:0, lastOk:0, moves:{}});
         Object.keys(r.wm[pk]||{}).forEach(san=>{
+          if(!isSafeMapKey(san)) return;
           const c = r.wm[pk][san] || 0;
-          if(c > 0 && !cur.moves[san]){
+          if(c > 0 && !hasOwn(cur.moves, san)){
             cur.moves[san] = { cnt: c, last: 0, first: 0 };
             changed = true;
           }
@@ -52,7 +53,7 @@ function migrateLineWmToPosErr(){
 
 function fuzzIvl(days, maxIvl){ if(!Number.isFinite(days)) return 0; if(days<3) return days; const j=0.9+Math.random()*0.2; const f=Math.max(3, Math.round(days*j*10)/10); return (maxIvl > 0) ? Math.min(maxIvl, f) : f; }
 function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
-  if(!Number.isFinite(days)) return 0;
+  if(!Number.isFinite(days) || days <= 0) return 0;
   if(days < 3) return (maxIvl > 0) ? Math.min(maxIvl, days) : days;
   if(maxIvl > 0 && maxIvl < 3) return maxIvl;
   let hi = Math.ceil(days * 1.1);
@@ -75,8 +76,9 @@ function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
       if(r.state === 'new' && !(r.ivl >= 1)) continue;
       if(typeof r.due === 'boolean') continue;
       const due = Number(r.due);
-      if(!Number.isFinite(due) || due <= 0) continue;
+      if(!Number.isFinite(due) || due <= 0 || due > 8.64e15) continue;
       const dk = localDayKey(new Date(due));
+      if(!dk) continue;
       load[dk] = (load[dk] || 0) + 1;
     }
   }
@@ -100,14 +102,23 @@ const isNewLearning=r=>r.state ? (r.state==='learning') : (((r.reps||0)>0||(r.la
 function ankiCfg(){
   const c = (S && S.anki) ? S.anki : ANKI_DEFAULTS;
   const ret = +c.fsrsRet;
+  const cleanSteps = (arr) => (typeof sanitizeStepArr === 'function')
+    ? sanitizeStepArr(arr, [10])
+    : ((Array.isArray(arr) && arr.length) ? arr.filter(x => typeof x === 'number' && Number.isFinite(x) && x > 0).map(x => Math.max(1, Math.min(1440, x))) : [10]);
+  const posNumClamped = (v, fb, lo, hi) => {
+    const n = +v;
+    return (Number.isFinite(n) && n > 0) ? Math.max(lo, Math.min(hi, n)) : fb;
+  };
+  const ls = cleanSteps(c.learnSteps);
+  const rls = cleanSteps(c.relearnSteps);
   return {
-    learnSteps: (Array.isArray(c.learnSteps)&&c.learnSteps.length) ? c.learnSteps : [10],
-    relearnSteps: (Array.isArray(c.relearnSteps)&&c.relearnSteps.length) ? c.relearnSteps : [10],
-    gradIvl: Math.max(1, +c.gradIvl || 1),
-    easyIvl: Math.max(2, +c.easyIvl || 4),
-    lapseMult: Math.max(0.2, Math.min(0.9, +c.lapseMult || 0.5)),
-    maxIvl: Math.max(30, +c.maxIvl || 180),
-    leechAt: Math.max(4, +c.leechAt || 8),
+    learnSteps: ls.length ? ls : [10],
+    relearnSteps: rls.length ? rls : [10],
+    gradIvl: posNumClamped(c.gradIvl, 1, 1, 30),
+    easyIvl: posNumClamped(c.easyIvl, 4, 2, 180),
+    lapseMult: posNumClamped(c.lapseMult, 0.5, 0.2, 0.9),
+    maxIvl: posNumClamped(c.maxIvl, 180, 30, 3650),
+    leechAt: posNumClamped(c.leechAt, 8, 4, 50),
     fsrsRet: [0.85, 0.90, 0.93].includes(ret) ? ret : 0.90,
     hesitationNudge: c.hesitationNudge !== false,
     loadBalance: c.loadBalance === true
@@ -255,7 +266,7 @@ function moveKeyOf(mv){
   if(!okSq(mv.from) || !okSq(mv.to)) return '';
   const f = typeof mv.from === 'string' ? mv.from.trim() : mv.from;
   const t = typeof mv.to === 'string' ? mv.to.trim() : mv.to;
-  const p = typeof mv.promo === 'string' ? mv.promo.trim() : '';
+  const p = typeof mv.promo === 'string' ? mv.promo.trim().toUpperCase() : '';
   return f + '-' + t + p;
 }
 function invalidateDivergingPosOnMoveChange(oldM, newM, forceReset){
@@ -472,7 +483,7 @@ function gradeAnki(l, quality, opts){
           r.s = (r.s||0) + 1;
         } else {
           r.state = 'review'; r.step = 0;
-          r.S = Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100));
+          r.S = Math.min(cfg.maxIvl * 2, Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100)));
           r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
           if(r.ivl >= 3) r.ivl = cfg.loadBalance ? loadBalancedFuzzIvl(r.ivl, cfg.maxIvl, now, l.id) : fuzzIvl(r.ivl, cfg.maxIvl);
           r.due = snapToStudyDay(now, r.ivl);
@@ -489,7 +500,7 @@ function gradeAnki(l, quality, opts){
       const canProvGrad = !opts.abandoned && isRealPartial && nextPartialRun >= 2 && onLastStep;
       if(canTailGrad || canProvGrad){
         r.state = 'review'; r.step = 0;
-        r.S = Math.max(1.0, Math.round((r.postRelearnS || Math.max(1, (r.prevIvl || 1) * cfg.lapseMult)) * 0.85 * 100) / 100);
+        r.S = Math.min(cfg.maxIvl * 2, Math.max(1.0, Math.round((r.postRelearnS || Math.max(1, (r.prevIvl || 1) * cfg.lapseMult)) * 0.85 * 100) / 100));
         r.ivl = Math.max(1, Math.min(3, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         bumpLearningD(2, mild);
         r.due = snapToStudyDay(now, r.ivl); r.lastRev = now; r.s = 0;
@@ -518,7 +529,7 @@ function gradeAnki(l, quality, opts){
     const elapsedDays = revAnchor
       ? Math.max(0, (now - revAnchor) / DAY)
       : (prevDue ? Math.max(0, (now - (prevDue - refIvl * DAY)) / DAY) : refIvl);
-    const isSameStudyDay = !!(sameDayAnchor && localDayKey(new Date(sameDayAnchor)) === dk);
+    const isSameStudyDay = !!(sameDayAnchor && sameDayAnchor <= 8.64e15 && localDayKey(new Date(sameDayAnchor)) === dk);
     const wasDue = !prevDue || prevDue <= now;
     R = fsrsR(elapsedDays, prevS);
     const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
@@ -569,9 +580,11 @@ function gradeAnki(l, quality, opts){
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
-        if(!wasDue && prevDue > calcDue){
+        const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
+        if(!wasDue && okPrevDue && prevDue > calcDue){
           r.due = prevDue;
-          r.ivl = Math.max(nextIvl, Math.max(1, Math.round((studyDayStart(prevDue) - studyDayStart(now)) / DAY)));
+          const dd = safeDayDiff(prevDue, now);
+          r.ivl = Number.isFinite(dd) ? Math.max(nextIvl, Math.max(1, dd)) : nextIvl;
         } else {
           r.due = calcDue;
           r.ivl = nextIvl;
@@ -606,7 +619,7 @@ function gradeAnki(l, quality, opts){
       } else if(isSameStudyDay){
         sameDayRepeat = true; early = true;
       } else if(awaitingPartialConfirm){
-        const baseD = (r.prePartialD && r.prePartialD > 0) ? r.prePartialD : prevD;
+        const baseD = (typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
         const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
         const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
         const basePending = Math.max((r.pendingS && r.pendingS > 0) ? r.pendingS : prevS, delayedS);
@@ -624,9 +637,11 @@ function gradeAnki(l, quality, opts){
         let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
-        if(!wasDue && prevDue > calcDue){
+        const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
+        if(!wasDue && okPrevDue && prevDue > calcDue){
           r.due = prevDue;
-          r.ivl = Math.max(nextIvl, Math.max(1, Math.round((studyDayStart(prevDue) - studyDayStart(now)) / DAY)));
+          const dd = safeDayDiff(prevDue, now);
+          r.ivl = Number.isFinite(dd) ? Math.max(nextIvl, Math.max(1, dd)) : nextIvl;
         } else {
           r.due = calcDue;
           r.ivl = nextIvl;
@@ -639,7 +654,7 @@ function gradeAnki(l, quality, opts){
       if(r.extPending){
         r.s = 0; r.due = now + cfg.learnSteps[0] * MIN;
       } else if(awaitingPartialConfirm){
-        const forgetBaseD = (r.prePartialD && r.prePartialD > 0) ? r.prePartialD : prevD;
+        const forgetBaseD = (typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
         delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
         r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
         r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, R));
@@ -666,7 +681,7 @@ function gradeAnki(l, quality, opts){
         early = true;
       }
     } else {
-      const forgetBaseD = (r.partialTs && r.prePartialD > 0) ? r.prePartialD : prevD;
+      const forgetBaseD = (r.partialTs && typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
       const forgetR = (r.partialTs && isSameStudyDay) ? fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS) : R;
       delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
       r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
@@ -687,6 +702,13 @@ function gradeAnki(l, quality, opts){
 }
 function gradeSRS(l, quality, opts){ return gradeAnki(l, quality, opts); }
 
+function safeDayDiff(dueMs, nowMs){
+  if(typeof dueMs !== 'number' || !Number.isFinite(dueMs) || dueMs <= 0 || dueMs > 8.64e15) return NaN;
+  const d1 = studyDayStart(dueMs), d0 = studyDayStart(nowMs);
+  if(!Number.isFinite(d1) || !Number.isFinite(d0)) return NaN;
+  return Math.round((d1 - d0) / DAY);
+}
+
 function easyPreviewIvl(before, now, cfg){
   const b = before || {};
   const t = now || Date.now();
@@ -698,14 +720,14 @@ function easyPreviewIvl(before, now, cfg){
     const sameDayAnchor = Math.max(revAnchor, b.partialTs || 0);
     const refIvl = (b.ivl && b.ivl >= 1) ? b.ivl : prevS;
     const elapsed = revAnchor ? Math.max(0, (t - revAnchor) / DAY) : refIvl;
-    const isSameDay = !!(sameDayAnchor && localDayKey(new Date(sameDayAnchor)) === localDayKey(new Date(t)));
+    const isSameDay = !!(sameDayAnchor && sameDayAnchor <= 8.64e15 && localDayKey(new Date(sameDayAnchor)) === localDayKey(new Date(t)));
     const easyS = Math.min(c.maxIvl * 2, fsrsNextRecallS(prevD, prevS, fsrsR(elapsed, prevS), 4, isSameDay));
     const easyD = fsrsNextD(prevD, 4);
     const rawIvl = Math.max(c.easyIvl, fsrsIvl(easyS, c.fsrsRet, c.maxIvl));
     const calcDue = snapToStudyDay(t, rawIvl);
-    const ivl = ((b.due || 0) > calcDue)
-      ? Math.max(rawIvl, Math.max(1, Math.round((studyDayStart(b.due) - studyDayStart(t)) / DAY)))
-      : rawIvl;
+    const bDue = (typeof b.due === 'number' && Number.isFinite(b.due) && b.due > 0 && b.due <= 8.64e15) ? b.due : 0;
+    const dd = bDue > calcDue ? safeDayDiff(bDue, t) : NaN;
+    const ivl = (bDue > calcDue && Number.isFinite(dd)) ? Math.max(rawIvl, Math.max(1, dd)) : rawIvl;
     return { S: easyS, D: easyD, ivl };
   }
   if(b.state === 'relearning'){
@@ -754,9 +776,11 @@ function overrideLastGrade(mode, opts){
     r.S = ep.S; r.D = ep.D; r.ivl = ep.ivl;
     r.ease = mirrorEaseFromD(r.D);
     const calcDue = snapToStudyDay(now, r.ivl);
-    if(b.state === 'review' && (b.due || 0) > calcDue){
-      r.due = b.due;
-      r.ivl = Math.max(ep.ivl, Math.max(1, Math.round((studyDayStart(b.due) - studyDayStart(now)) / DAY)));
+    const bDue = (typeof b.due === 'number' && Number.isFinite(b.due) && b.due > 0 && b.due <= 8.64e15) ? b.due : 0;
+    if(b.state === 'review' && bDue > calcDue){
+      r.due = bDue;
+      const dd = safeDayDiff(bDue, now);
+      r.ivl = Number.isFinite(dd) ? Math.max(ep.ivl, Math.max(1, dd)) : ep.ivl;
     } else {
       r.due = calcDue;
     }
@@ -806,6 +830,7 @@ function overrideLastGrade(mode, opts){
     } else {
       r.state = 'learning';
       r.reps = Math.max(1, r.reps || 0);
+      r.D = (b.state === 'new') ? fsrsInitD(2) : Math.max(b.D || 5.0, fsrsNextD(b.D || 5.0, 2));
       waitMin = cfg.learnSteps[0];
       r.ivl = waitMin / 1440; r.due = now + waitMin * MIN;
     }
@@ -1002,12 +1027,14 @@ function mergePosMInto(base, inc){
       if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = rawAS > 0 ? rawAS : 0.5; delete c.mv; }
       else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
       else {
-        c.ok = Math.max(prevOk, a.ok || 0);
-        c.S = Math.max(prevS, rawAS > 0 ? rawAS : posStability(a));
-        if(a.mv || c.mv) c.mv = a.mv || c.mv;
+        const aOk = a.ok || 0;
+        const aS = rawAS > 0 ? rawAS : posStability(a);
+        c.ok = Math.max(prevOk, aOk);
+        c.S = Math.max(prevS, aS);
+        if(a.mv && (!c.mv || aOk > prevOk || (aOk === prevOk && aS > prevS))) c.mv = a.mv;
       }
     }
-    if(aBad > Math.max(c.last || 0, cBad)){
+    if(aBad > Math.max(c.last || 0, cBad) || (aFailedLatest && aBad > 0 && aBad === (c.last || 0) && aBad > cBad)){
       delete c.mv;
       c.ok = 0;
       c.S = 0;
@@ -1591,8 +1618,9 @@ function computeDailyReceipt(nowOpt, dpOpt){
   }
   const newAutoCnt = autoSet.size;
 
-  const timed = todayRl.filter(e => (e.sec || 0) > 0);
-  const avgSec = timed.length ? Math.round(timed.reduce((s, e) => s + e.sec, 0) / timed.length) : 0;
+  const timed = todayRl.filter(e => typeof e.sec === 'number' && Number.isFinite(e.sec) && e.sec > 0 && e.sec <= 86400);
+  const rawAvgSec = timed.length ? (timed.reduce((s, e) => s + e.sec, 0) / timed.length) : 0;
+  const avgSec = Number.isFinite(rawAvgSec) ? Math.round(rawAvgSec) : 0;
 
   const doneCnt = linesDone > 0 ? linesDone : drilled;
   let text = '✓ Today\'s lines done!';
@@ -1613,12 +1641,13 @@ function computeDailyReceipt(nowOpt, dpOpt){
 function computeStabilityLadder(coreLines, now){
   const lines = Array.isArray(coreLines) ? coreLines : ALL.filter(isQueueLine);
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
   let bNew = 0, bLearn = 0, bYoung = 0, bFirm = 0, bDeep = 0;
   let rSum = 0, reviewCnt = 0;
   for(let i = 0; i < lines.length; i++){
     const l = lines[i];
-    if(!l) continue;
-    const raw = (typeof ST !== 'undefined' && ST) ? ST[l.id] : null;
+    if(!l || typeof l !== 'object' || Array.isArray(l)) continue;
+    const raw = (stMap && typeof l.id === 'string' && l.id.length > 0 && hasOwn(stMap, l.id)) ? stMap[l.id] : null;
     if(!raw || typeof raw !== 'object' || Array.isArray(raw)){
       bNew++;
       continue;
@@ -1662,6 +1691,7 @@ function computeStabilityLadder(coreLines, now){
 function computeDueForecast7d(coreLines, now){
   const lines = Array.isArray(coreLines) ? coreLines : ALL.filter(isQueueLine);
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
   const base = new Date(studyDayStart(t));
   const y = base.getFullYear(), m = base.getMonth(), d0 = base.getDate();
   const dayStarts = [];
@@ -1679,14 +1709,14 @@ function computeDueForecast7d(coreLines, now){
   }
   for(let j = 0; j < lines.length; j++){
     const l = lines[j];
-    if(!l) continue;
-    const raw = (typeof ST !== 'undefined' && ST) ? ST[l.id] : null;
+    if(!l || typeof l !== 'object' || Array.isArray(l)) continue;
+    const raw = (stMap && typeof l.id === 'string' && l.id.length > 0 && hasOwn(stMap, l.id)) ? stMap[l.id] : null;
     if(!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const r = raw;
     if(isNew(l) || (!(r.reps > 0) && !(r.lapses > 0) && !r.seen)) continue;
-    const rawDue = (typeof r.due === 'boolean') ? 0 : Number(r.due);
-    if(rawDue === Infinity) continue;
-    const due = (Number.isFinite(rawDue) && rawDue > 0) ? rawDue : 0;
+    const rawDue = (r.due === undefined || r.due === null || typeof r.due === 'boolean') ? 0 : Number(r.due);
+    if(!Number.isFinite(rawDue) || rawDue > 8.64e15) continue;
+    const due = rawDue > 0 ? rawDue : 0;
     if(!due || due < dayStarts[1]){
       days[0].count++;
     } else if(due < dayStarts[7]){
@@ -2080,8 +2110,10 @@ function computeOpeningHorizon(group, now){
       const pk = l.keys[k];
       const mv = l.moves[k];
       if(typeof pk !== 'string' || !pk) continue;
-      if(!moveKeyOf(mv)) continue;
-      if(!seen[pk]) seen[pk] = mv;
+      const mk = moveKeyOf(mv);
+      if(!mk) continue;
+      if(!seen[pk]) seen[pk] = [];
+      if(!seen[pk].some(x => moveKeyOf(x) === mk)) seen[pk].push(mv);
     }
 
     const pks = Object.keys(seen);
@@ -2089,8 +2121,8 @@ function computeOpeningHorizon(group, now){
     for(let i = 0; i < pks.length; i++){
       const pk = pks[i];
       total++;
-      const expMove = seen[pk];
-      if(pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk) && isAutoPos(pk, t, expMove)){
+      const expMoves = seen[pk];
+      if(pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk) && expMoves.some(mv => isAutoPos(pk, t, mv))){
         autoCnt++;
       }
       const pm = (pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk)) ? pmMap[pk] : null;

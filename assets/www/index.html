@@ -25,7 +25,7 @@
   </header>
   <div id="tabs"></div>
   <div class="row line-row">
-    <select id="lineSel"></select>
+    <select id="lineSel" aria-label="Select opening line"></select>
     <div class="seg" id="modeSeg">
       <button data-mode="drill" class="on">Drill</button>
       <button data-mode="learn">Learn</button>
@@ -53,9 +53,9 @@
         <button data-f="hard">Hard</button>
         <button data-f="all">All</button>
       </div>
-      <select id="structSel" title="Filter by middlegame pawn structure"></select>
+      <select id="structSel" aria-label="Filter by pawn structure" title="Filter by middlegame pawn structure"></select>
     </div>
-    <div class="row"><input id="q" type="search" placeholder="Search moves, name, or structure..." autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <div class="row"><input id="q" type="search" aria-label="Search lines" placeholder="Search moves, name, or structure..." autocomplete="off" autocapitalize="off" spellcheck="false"></div>
     <div id="results"></div>
     <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
       <button id="hideNameBtn" class="pillTog" title="Hide line name until finished">Hide Name: OFF</button>
@@ -77,7 +77,7 @@
       <span id="bhTime" class="bh-time">90s</span>
     </div>
     <div class="bh-ctl">
-      <select id="bhDur">
+      <select id="bhDur" aria-label="Blitz duration">
         <option value="60">60s +5s</option>
         <option value="90">90s +5s</option>
         <option value="180" selected>3m +5s</option>
@@ -85,7 +85,7 @@
         <option value="0">∞ 3-Lives</option>
         <option value="-1">∞ Endless</option>
       </select>
-      <select id="bhPool">
+      <select id="bhPool" aria-label="Blitz line pool">
         <option value="learned" selected>Learned lines</option>
         <option value="active">Core lines</option>
         <option value="traps">Traps &amp; Extras</option>
@@ -101,7 +101,7 @@
   <div id="sbBar">
     <span id="sbTurn">Sandbox · White to move</span>
     <div class="sb-btns">
-      <select id="sbDiff" title="Stockfish Spar difficulty">
+      <select id="sbDiff" aria-label="Stockfish spar difficulty" title="Stockfish Spar difficulty">
         <option value="beginner">Beginner (~800)</option>
         <option value="casual">Casual (~1100)</option>
         <option value="club" selected>Club (~1400)</option>
@@ -128,7 +128,7 @@
   <div class="col-board">
     <div id="boardWrap">
       <div id="board"></div>
-      <svg id="planSvg" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
+      <svg id="planSvg" aria-hidden="true" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
     <div id="shotClockTrack" class="sc-track" aria-hidden="true"><div id="shotClockFill" class="sc-fill"></div></div>
     <div class="btns" id="drillBtns">
@@ -224,9 +224,9 @@
             <button id="aiCloseOutBtn" type="button" class="ai-out-btn">Hide</button>
           </div>
         </div>
-        <textarea id="aiOutText" readonly style="height:100px"></textarea>
+        <textarea id="aiOutText" aria-label="Exported AI repertoire text" readonly style="height:100px"></textarea>
       </div>
-      <label>Apply AI JSON Patch (upload .json or paste below)</label>
+      <label for="aiPatchText">Apply AI JSON Patch (upload .json or paste below)</label>
       <div class="drow" style="margin-top:0;margin-bottom:5px">
         <button id="aiUploadPatchBtn">📂 Load Patch .json</button>
         <input type="file" id="aiPatchFile" accept=".json,.txt,application/json,text/plain" style="display:none">
@@ -242,20 +242,20 @@
     <!-- Drawer 2: PGN Study Importer -->
     <div id="dr-pgn" class="drawer">
       <div style="font-size:12px;color:var(--mute)">Upload a multi-chapter Lichess Study <code>.pgn</code> or paste moves. Extracts opponent branches, comments, per-move notes, and Lichess arrows automatically.</div>
-      <label>Target Opening Tab</label>
+      <label for="pgnGrp">Target Opening Tab</label>
       <select id="pgnGrp"></select>
       <div class="drow">
         <button id="pgnUploadBtn" class="pri">📂 Load .pgn File</button>
         <input type="file" id="pgnFile" accept=".pgn,.txt,text/plain" style="display:none">
         <span style="font-size:11.5px;color:var(--mute)">Max plies (0=∞):</span>
-        <input id="pgnMaxPly" type="number" value="24" min="0" max="80" style="width:60px">
+        <input id="pgnMaxPly" type="number" aria-label="Maximum plies" value="24" min="0" max="80" style="width:60px">
       </div>
       <div class="chk-row">
         <label><input type="checkbox" id="pgnOppOnly" checked> Opponent branches only</label>
         <label><input type="checkbox" id="pgnSkipBad" checked> Skip ?/?? on my moves</label>
         <label><input type="checkbox" id="pgnTrimOpp" checked> End on my move</label>
       </div>
-      <label>PGN Text</label>
+      <label for="pgnText">PGN Text</label>
       <textarea id="pgnText" placeholder='Paste PGN / Study here, e.g. 1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 (4... Qf6 5. Nb5 Bc5 6. Qe2) 5. Nb3 Bb6'></textarea>
       <div class="drow">
         <button id="pgnParseBtn" class="pri">🔍 Parse &amp; Preview Lines</button>
@@ -286,11 +286,11 @@
       </div>
       <div class="sec-lbl" style="margin-top:10px">Export PGN (Lichess Study / ChessBase)</div>
       <div class="drow">
-        <select id="pgnExpFmt" title="PGN export format">
+        <select id="pgnExpFmt" aria-label="PGN export format" title="PGN export format">
           <option value="tree">🌳 Lichess Tree ()</option>
           <option value="flat">📄 Flat (1 chapter/line)</option>
         </select>
-        <select id="pgnExpScope" title="PGN export scope"></select>
+        <select id="pgnExpScope" aria-label="PGN export scope" title="PGN export scope"></select>
       </div>
       <div class="chk-row"><label><input type="checkbox" id="pgnCoreOnly"> Core lines only (skip Alt / Traps / Off)</label></div>
       <div class="drow">
@@ -311,7 +311,7 @@
         <button id="clearPatchBtn" style="color:#ff9b9b">🗑 Revert Local Edits</button>
       </div>
       <div id="syncBox" style="display:none;margin-top:8px">
-        <textarea id="syncText" placeholder="Paste REPS_V4:... / NARA_REPS_V3:... / NARA_REPS_V2:... save code here"></textarea>
+        <textarea id="syncText" aria-label="Backup save code" placeholder="Paste REPS_V4:... / NARA_REPS_V3:... / NARA_REPS_V2:... save code here"></textarea>
         <div class="drow">
           <button id="applyPasteBtn" class="pri">Load Code</button>
           <button id="closeSyncBtn">Close</button>
@@ -343,7 +343,7 @@
       <div id="profList" class="prof-list"></div>
       <button id="profCustomizeBtn" class="ext-btn" style="width:100%;margin-top:8px">✏️ Pick Core &amp; Sidelines</button>
       <div class="prof-add">
-        <input id="newProfName" type="text" placeholder="+ New profile name..." maxlength="18">
+        <input id="newProfName" type="text" aria-label="New profile name" placeholder="+ New profile name..." maxlength="18">
         <button id="addProfBtn" class="pri">+ Add</button>
       </div>
     </div>

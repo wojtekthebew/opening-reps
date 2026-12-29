@@ -45,6 +45,7 @@ test('All 8 JS files pass node --check', () => {
   }
 });
 
+let _warnedMissingApi23 = false;
 function resolveAndroidJar() {
   const roots = [
     process.env.ANDROID_SDK_ROOT && path.join(process.env.ANDROID_SDK_ROOT, 'platforms'),
@@ -65,7 +66,35 @@ function resolveAndroidJar() {
   const api23 = candidates.find(c => c.api === 23);
   if (api23) return api23.jar;
   candidates.sort((a, b) => a.api - b.api);
+  if (!_warnedMissingApi23) {
+    _warnedMissingApi23 = true;
+    console.warn(`  WARN: android-23 SDK jar not found; compiling against android-${candidates[0].api} (${candidates[0].jar})`);
+  }
   return candidates[0].jar;
+}
+
+let _sharedMainClasses = null;
+function cleanupSharedMainClasses() {
+  if (_sharedMainClasses && _sharedMainClasses.classesDir) {
+    try { fs.rmSync(_sharedMainClasses.classesDir, { recursive: true, force: true }); } catch {}
+    _sharedMainClasses = null;
+  }
+}
+process.on('exit', cleanupSharedMainClasses);
+
+function ensureMainActivityCompiled() {
+  if (_sharedMainClasses) return _sharedMainClasses;
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const androidJar = resolveAndroidJar();
+  const classesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_main_classes_'));
+  try {
+    execFileSync('javac', ['-cp', androidJar, '-d', classesDir, javaPath], { stdio: 'pipe', timeout: 15000 });
+  } catch (err) {
+    fs.rmSync(classesDir, { recursive: true, force: true });
+    throw err;
+  }
+  _sharedMainClasses = { classesDir, androidJar, javaPath };
+  return _sharedMainClasses;
 }
 
 test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest', () => {
@@ -76,11 +105,12 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
   for (const keep of ['reps_atomic_v29.json', 'origin_migrated_v29.flag', 'legacy_file_origin_v28.json', 'saveFileWithCallback', 'pendingSaveCallbacks']) {
     assert(javaSrc.includes(keep), `MainActivity.java missing ${keep}`);
   }
-  // Static SDK-23 API surface check (strip comments and string literals before scanning)
-  const stripped = javaSrc
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '')
-    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest.xml must keep android:allowBackup="true"');
+  // Single-pass tokenizer strips comments and string/char literals without corrupting "https://"
+  const stripped = javaSrc.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+    m => (m.startsWith('"') ? '""' : (m.startsWith("'") ? "''" : '')));
+  assert(stripped.includes('isAllowedAppPortAndUserInfo'), 'single-pass tokenizer must preserve Java code after "https://"');
   const banned = [
     [/\bFiles\./, 'java.nio.file.Files (API 26+)'],
     [/\bPaths\./, 'java.nio.file.Paths (API 26+)'],
@@ -89,6 +119,13 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
     [/\bMap\.of\s*\(/, 'Map.of (Java 9+)'],
     [/\bSet\.of\s*\(/, 'Set.of (Java 9+)'],
     [/\.isBlank\s*\(/, 'String.isBlank (Java 11+)'],
+    [/\.getOrDefault\s*\(/, 'Map.getOrDefault (API 24+)'],
+    [/\bOptional\b/, 'java.util.Optional (API 24+)'],
+    [/\bList\.sort\s*\(/, 'List.sort (API 24+)'],
+    [/\.removeIf\s*\(/, 'Collection.removeIf (API 24+)'],
+    [/\bArrays\.stream\s*\(/, 'Arrays.stream (API 24+)'],
+    [/\bString\.join\s*\(/, 'String.join (API 26+)'],
+    [/\.getParcelableExtra\s*\([^,)]+,/, 'Intent.getParcelableExtra(String, Class) (API 33+)'],
     [/\bgetOnBackInvokedDispatcher\b/, 'getOnBackInvokedDispatcher (API 33+)'],
     [/\bWindowInsets\b/, 'WindowInsets modern APIs'],
     [/\bvar\s+[A-Za-z_]/, 'Java var local type inference (Java 10+)'],
@@ -96,13 +133,7 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
   for (const [re, label] of banned) {
     assert(!re.test(stripped), `MainActivity.java uses disallowed post-SDK-23/Java-8 API: ${label}`);
   }
-  const androidJar = resolveAndroidJar();
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_javac_check_'));
-  try {
-    execFileSync('javac', ['-cp', androidJar, '-d', outDir, javaPath], { stdio: 'pipe' });
-  } finally {
-    fs.rmSync(outDir, { recursive: true, force: true });
-  }
+  ensureMainActivityCompiled();
 });
 
 test('Hygiene: no keystore, no app.js, version bumps, __v29_origin_migrated, clean HTML/CSS/JS', () => {
@@ -513,7 +544,7 @@ test('Opening toggle preserves S.tab identity (Due tab, Mix all, gid)', () => {
   const res = env.eval(`(() => {
     // 1. Due tab stays Due tab
     S.tab = 0;
-    assertDue = TABS[S.tab].isDueTab;
+    const assertDue = TABS[S.tab].isDueTab;
     S.activeGids = S.activeGids.filter(g => g !== 'sc');
     savePrefs(); rebuildRepertoire();
     const duePreserved = !!TABS[S.tab].isDueTab;
@@ -645,9 +676,9 @@ test('penalizeIfDirty runs on switchProfile, closeRepCustomizer, mix toggle, and
   const repMgrSrc = fs.readFileSync(path.join(WWW, 'repertoire_mgr.js'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
   assert(/function closeRepCustomizer\(\)\{[\s\S]{0,160}penalizeIfDirty\(\)/.test(repMgrSrc), 'closeRepCustomizer must call penalizeIfDirty');
-  assert(/function switchProfile\(pid\)\{[\s\S]{0,160}penalizeIfDirty\(\)/.test(uiSrc), 'switchProfile must call penalizeIfDirty');
+  assert(/function switchProfile\(pid\)\{[\s\S]{0,220}penalizeIfDirty\(\)/.test(uiSrc), 'switchProfile must call penalizeIfDirty');
   assert(/applyChange[\s\S]{0,200}penalizeIfDirty\(\)/.test(uiSrc), 'renderActiveMixChips applyChange must call penalizeIfDirty');
-  assert(/data-st-gid[\s\S]{0,300}penalizeIfDirty\(\)/.test(uiSrc), 'statsPanel gid click must call penalizeIfDirty');
+  assert(/querySelectorAll\('\[data-st-gid\]'\)[\s\S]{0,500}el\.onclick\s*=\s*\(\)\s*=>\s*\{\s*penalizeIfDirty\(\)/.test(uiSrc), 'statsPanel gid click must call penalizeIfDirty');
 
   // Behavioral test: miss a move on a review card, then closeRepCustomizer() -> lapse recorded!
   const env = createAppEnv();
@@ -2605,11 +2636,16 @@ test('Bug fixes #6 & #7 (+ Phase A extras): chess.js mate/rook/promo, canonicalS
     const qh4 = parseSAN(pMate, 'Qh4');
     const mateSan = moveToSAN(pMate, qh4);
 
-    // #6b: castleMove rejects missing rook on e+3 / e-4
-    const noKRook = parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1');
-    const noQRook = parseFEN('r3k2r/8/8/8/8/8/8/4K2R w KQkq - 0 1');
-    const kBlocked = castleMove(noKRook, 'K') === null && castleMove(noKRook, 'Q') !== null;
-    const qBlocked = castleMove(noQRook, 'Q') === null && castleMove(noQRook, 'K') !== null;
+    // #6b: parseFEN rejects missing rook for castling rights (H5-P2-25) & castleMove rejects missing rook on e+3 / e-4
+    const fenNoKRookNull = parseFEN('r3k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1') === null;
+    const fenNoQRookNull = parseFEN('r3k2r/8/8/8/8/8/8/4K2R w KQkq - 0 1') === null;
+    const baseCastle = parseFEN('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1');
+    const noKRook = Object.assign({}, baseCastle, { b: baseCastle.b.slice() });
+    noKRook.b[sqi('h1')] = null;
+    const noQRook = Object.assign({}, baseCastle, { b: baseCastle.b.slice() });
+    noQRook.b[sqi('a1')] = null;
+    const kBlocked = fenNoKRookNull && castleMove(noKRook, 'K') === null && castleMove(noKRook, 'Q') !== null;
+    const qBlocked = fenNoQRookNull && castleMove(noQRook, 'Q') === null && castleMove(noQRook, 'K') !== null;
 
     // #6c: parseSAN accepts lowercase promo e8=q and rejects non-back-rank/non-pawn promo
     const pPromo = parseFEN('7k/4P3/8/8/8/8/8/4K3 w - - 0 1');
@@ -3911,14 +3947,14 @@ test('Milestone 2: computeStabilityLadder, computeDueForecast7d, computeRhythm30
       ladCorrupt.reviewCnt === 0 && ladCorrupt.avgR === null &&
       fcCorruptNew.days.every(d => d.count === 0);
 
-    // 6c. Forecast due sanitization (Infinity excluded, NaN/'bad'/boolean -> Td)
+    // 6c. Forecast due sanitization (Infinity/NaN/'bad' excluded consistently, boolean -> Td)
     ST = {};
     ST[sample[0].id] = { reps: 2, seen: 1, state: 'review', due: Infinity };
     ST[sample[1].id] = { reps: 2, seen: 1, state: 'review', due: NaN };
     ST[sample[2].id] = { reps: 2, seen: 1, state: 'review', due: 'bad' };
     ST[sample[3].id] = { reps: 2, seen: 1, state: 'review', due: true };
     const fcBadDue = computeDueForecast7d(sample.slice(0, 4), now);
-    const badDueOk = fcBadDue.days[0].count === 3 && fcBadDue.days.slice(1).every(d => d.count === 0);
+    const badDueOk = fcBadDue.days[0].count === 1 && fcBadDue.days.slice(1).every(d => d.count === 0);
 
     // 6d. Non-finite ceiling / avgSec / budgetMin / boolean maxRevDay + clean HTML
     ST = {};
@@ -4915,10 +4951,10 @@ test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross
       moveKeyOf({ from: {}, to: [] }) === '' &&
       moveKeyOf({ from: 0, to: 8 }) === '0-8' &&
       moveKeyOf({ from: 63, to: 55 }) === '63-55' &&
-      moveKeyOf({ from: 12, to: 28, promo: 'q' }) === '12-28q' &&
+      moveKeyOf({ from: 12, to: 28, promo: 'q' }) === '12-28Q' &&
       moveKeyOf({ from: 12, to: 28, promo: '   ' }) === '12-28' &&
       moveKeyOf({ from: 12, to: 28, promo: 99 }) === '12-28' &&
-      moveKeyOf({ from: ' e2 ', to: ' e4 ', promo: ' q ' }) === 'e2-e4q' &&
+      moveKeyOf({ from: ' e2 ', to: ' e4 ', promo: ' q ' }) === 'e2-e4Q' &&
       moveKeyOf('e2e4') === 'e2e4' &&
       moveKeyOf(' 12-28 ') === '12-28';
 
@@ -5850,9 +5886,10 @@ public class MainActivityTestDriver {
 }
 `;
     fs.writeFileSync(driverPath, driverSrc, 'utf8');
-    const androidJar = resolveAndroidJar();
-    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
-    const javaOut = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.MainActivityTestDriver', tmpDir], { encoding: 'utf8' });
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    const cp = `${tmpDir}:${classesDir}:${androidJar}`;
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const javaOut = execFileSync('java', ['-cp', cp, 'com.nara.openingreps.MainActivityTestDriver', tmpDir], { encoding: 'utf8', timeout: 15000 });
     const m = javaOut.match(/SHIM_START\n([\s\S]*?)\nSHIM_END/);
     assert(m && m[1].trim().length > 0, 'failed to capture compiled DOWNLOAD_FALLBACK_SHIM_JS');
     compiledShimJs = m[1].trim();
@@ -6522,6 +6559,7 @@ test('Iter 1 SRS-04 & SRS-05: partial-storage hydration & MainActivity JVM snaps
 
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
   assert(manifest.includes('android:versionCode="50"') && manifest.includes('android:versionName="1.34.0"'), 'AndroidManifest version must remain v34 (50 / 1.34.0)');
+  assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest must keep android:allowBackup="true"');
 
   // 3. Real JVM runner for shouldRejectSnapshotOverwrite() & writeSnapshotAtomicallyLocked()
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v34_java_snap_'));
@@ -6575,9 +6613,10 @@ public class SnapshotGuardDriver {
     }
 }`;
     fs.writeFileSync(driverPath, driverSrc, 'utf8');
-    const androidJar = resolveAndroidJar();
-    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
-    const out = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.SnapshotGuardDriver', tmpDir], { encoding: 'utf8' });
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    const cp = `${tmpDir}:${classesDir}:${androidJar}`;
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const out = execFileSync('java', ['-cp', cp, 'com.nara.openingreps.SnapshotGuardDriver', tmpDir], { encoding: 'utf8', timeout: 15000 });
     assert(out.includes('SNAP_GUARD_OK'), 'SnapshotGuardDriver did not print SNAP_GUARD_OK');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -7285,13 +7324,14 @@ test('Iter 1 DRILL-06..10, DRILL-15, UI-13 & UI-22: escHtml conflicts, data-rq s
     const fenBadPiece = parseFEN('X7/8/8/8/8/8/8/8 w - - 0 1') === null;
     const fenBadEp = parseFEN('8/8/8/8/8/8/8/4K2k w - z9 0 1') === null;
     const fenBadEpRank = parseFEN('8/8/8/8/8/8/8/4K2k w - e3 0 1') === null;
-    const fenGoodEp = parseFEN('8/8/8/8/8/8/8/4K2k w - e6 0 1');
+    const fenNoEpPawn = parseFEN('8/8/8/8/8/8/8/4K2k w - e6 0 1') === null;
+    const fenGoodEp = parseFEN('8/8/8/4p3/8/8/8/4K2k w - e6 0 1');
     const fenNoKingNull = parseFEN('8/8/8/8/8/8/8/7R b - - 0 1') === null;
     const noKingBoard = new Array(64).fill(null);
     noKingBoard[sqi('h1')] = 'R';
     const noKingNotInCheck = inCheck({ b: noKingBoard, turn: 'b', cr: { K: 0, Q: 0, k: 0, q: 0 }, ep: -1 }, 'b') === false;
     const drill08Ok = fenOk && fenShortRank && fenLongRank && fenZero && fenBadPiece &&
-      fenBadEp && fenBadEpRank && fenGoodEp && fenGoodEp.ep === sqi('e6') && fenNoKingNull && noKingNotInCheck;
+      fenBadEp && fenBadEpRank && fenNoEpPawn && fenGoodEp && fenGoodEp.ep === sqi('e6') && fenNoKingNull && noKingNotInCheck;
 
     // DRILL-09: stray ')' at depth 0 keeps trailing moves
     const tree = parsePgnTree(tokenizePgnBody('1. e4 e5 ) 2. Nf3 Nc6'));
@@ -7314,7 +7354,7 @@ test('Iter 1 DRILL-06..10, DRILL-15, UI-13 & UI-22: escHtml conflicts, data-rq s
     onSfLine('info depth 10 multipv 1 score cp -250 upperbound pv e1e2');
     const ignoredBounds = Object.keys(SF_PV_MAP).length === 0;
     onSfLine('info depth 10 multipv 1 score mate -0 pv e1e2');
-    const mateZeroFmt = $('engScore').textContent === 'M0' && !$('engScore').textContent.includes('-M0');
+    const mateZeroFmt = $('engScore').textContent === '-M0' && $('engFill').style.width === '4%';
     onSfLine('info depth 10 multipv 1 score cp -0 pv e1e2');
     const cpZeroFmt = $('engScore').textContent === '+0.00' && SF_PV_MAP[1] && SF_PV_MAP[1].val === 0;
     S.sandbox = false;
@@ -7623,7 +7663,7 @@ test('M1 bug-1: k:"g"/PROFILE_TIERS parity, validateAIPatch, exportToPGN, extrac
     const hostAnchorOk = gidPort443Study === 'study_AbCd1234_Chap0001' && gidPort443Root === 'AbCd1234' &&
       gidPort443Export === 'XyZ98765' && gidQuerySpoof !== 'AbCd1234' &&
       !gidPathSpoof.startsWith('study_') && gidExportSpoof !== 'XyZ98765' &&
-      !gidEvilHost.startsWith('study_') && gidChessCom === '12345678';
+      !gidEvilHost.startsWith('study_') && gidChessCom === 'cc_live_12345678';
     const extractOk = gidStudy1 === 'study_AbCd1234_Chap0001' && gidStudy2 === 'study_AbCd1234_Chap0002' &&
       gidStudy1 !== gidStudy2 && gidStudyU1 !== gidStudyU2 && gidStudyU1.startsWith('study:') && gidStudyU2.startsWith('study:') &&
       gidExport === 'XyZ98765' && gidRoot12 === 'AbCd1234EfGh' &&
@@ -8235,16 +8275,23 @@ test('M1 bug-4: switchProfile reset, stale import invalidation, [data-st-gid] re
 test('M1 bug-5: JVM native helper tests (flag, APP_CSP, port/userInfo, guessMime/mimeEncoding, cleanupTempFiles, normalizeAcceptMimeTypes), DUMP_LOCALSTORAGE_JS & migrate.html/manifest hygiene', () => {
   const migrateHtml = fs.readFileSync(path.join(WWW, 'migrate.html'), 'utf8');
   assert(!/<script\b/i.test(migrateHtml), 'assets/www/migrate.html must contain zero <script> tags');
+  assert(!/\bon[a-z]+\s*=/i.test(migrateHtml), 'assets/www/migrate.html must contain zero inline on*= handlers');
+  assert(!/<meta\b[^>]*http-equiv\s*=\s*['"]?refresh/i.test(migrateHtml), 'assets/www/migrate.html must not use meta refresh');
+  assert(!/<iframe\b/i.test(migrateHtml), 'assets/www/migrate.html must not contain <iframe>');
+  assert(!/<object\b/i.test(migrateHtml), 'assets/www/migrate.html must not contain <object>');
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
+  assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest.xml must keep android:allowBackup="true"');
   assert(manifest.includes('android:usesCleartextTraffic="false"'), 'AndroidManifest.xml must disable cleartext traffic');
   assert(!manifest.includes('android.permission.VIBRATE'), 'AndroidManifest.xml must not add VIBRATE permission');
-  for (const cfg of ['orientation', 'screenSize', 'smallestScreenSize', 'screenLayout', 'uiMode', 'keyboardHidden']) {
-    assert(manifest.includes(cfg), 'AndroidManifest.xml configChanges missing ' + cfg);
+  const cfgMatch = manifest.match(/android:configChanges="([^"]+)"/);
+  assert(cfgMatch, 'AndroidManifest.xml missing android:configChanges attribute');
+  const cfgSet = new Set(cfgMatch[1].split('|').map(s => s.trim()).filter(Boolean));
+  for (const cfg of ['orientation', 'screenSize', 'smallestScreenSize', 'screenLayout', 'uiMode', 'keyboardHidden', 'density', 'fontScale', 'locale', 'layoutDirection', 'keyboard']) {
+    assert(cfgSet.has(cfg), 'AndroidManifest.xml android:configChanges missing ' + cfg);
   }
   const indexHtml = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
   assert(indexHtml.includes('<link rel="icon" href="data:,">'), 'index.html must include data:, favicon suppression link');
 
-  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm1_native_test_'));
   let dumpJs = '';
   try {
@@ -8277,6 +8324,8 @@ public class M1NativeHelperDriver {
         check(csp.contains("connect-src 'self' https://lichess.org"), "csp connect-src");
         check(csp.contains("object-src 'none'"), "csp object-src");
         check(csp.contains("base-uri 'none'"), "csp base-uri");
+        check(csp.contains("form-action 'none'"), "csp form-action");
+        check(csp.contains("frame-ancestors 'none'"), "csp frame-ancestors");
 
         check(MainActivity.isAllowedAppPortAndUserInfo(-1, null), "default port ok");
         check(MainActivity.isAllowedAppPortAndUserInfo(443, null), "443 ok");
@@ -8353,9 +8402,10 @@ public class M1NativeHelperDriver {
     }
 }`;
     fs.writeFileSync(driverPath, driverSrc, 'utf8');
-    const androidJar = resolveAndroidJar();
-    execFileSync('javac', ['-cp', androidJar, '-d', tmpDir, javaPath, driverPath], { stdio: 'pipe' });
-    const out = execFileSync('java', ['-cp', `${tmpDir}:${androidJar}`, 'com.nara.openingreps.M1NativeHelperDriver', tmpDir], { encoding: 'utf8' });
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    const cp = `${tmpDir}:${classesDir}:${androidJar}`;
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const out = execFileSync('java', ['-cp', cp, 'com.nara.openingreps.M1NativeHelperDriver', tmpDir], { encoding: 'utf8', timeout: 15000 });
     const m = out.match(/DUMP_START\n([\s\S]*?)\nDUMP_END/);
     assert(m && m[1].trim().length > 0, 'failed to capture DUMP_LOCALSTORAGE_JS');
     dumpJs = m[1].trim();
@@ -8711,11 +8761,12 @@ test('M2 non-SRS isolation: ST/POS_M/POS_ERR/DAILY_STAT/REVLOG/PATCHES byte-iden
       S.moveT0 = Date.now() - 12000;
       recordMoveThinkTime();
       const dirtyAfter = JSON.stringify(ST);
-      // Reset card cleanly via requestRestartLine() without grading
+      // requestRestartLine() is blocked on clocked pressure (H2-3) and performs zero grading
       const tok0 = S.token;
       const idx0 = S.workout.idx;
       requestRestartLine();
-      restartNoGradeOk = S.token !== tok0 && S.workout.idx === idx0 && !S.graded && S.mistakes === 0 && !S.restartArmed;
+      restartNoGradeOk = S.token === tok0 && S.workout.idx === idx0 && !S.graded && S.mistakes === 2 && !S.restartArmed;
+      loadWorkoutCard();
       while (S.workout && !userTurn() && !S.workout.over && drainNext()) {}
 
       // Direct play() during S.workout performs zero POS_M / POS_ERR writes
@@ -8726,7 +8777,7 @@ test('M2 non-SRS isolation: ST/POS_M/POS_ERR/DAILY_STAT/REVLOG/PATCHES byte-iden
       play(expMv0, true);
       const playClean = JSON.stringify(POS_M) === pmBeforePlay && JSON.stringify(POS_ERR) === peBeforePlay && ((S.todayNewAutoPks ? S.todayNewAutoPks.size : 0) === autoPksBefore);
       // Reload card cleanly and exercise hit -> wrong -> timeout -> complete
-      requestRestartLine();
+      loadWorkoutCard();
       while (S.workout && !userTurn() && !S.workout.over && drainNext()) {}
       // First card: wrong move then right move (re-queued)
       const playedWrong = playWrong();
@@ -9321,7 +9372,7 @@ test('M2 gauntlet launched from Learn mode masks #title/#submeta, hides #learnBt
       S.sandbox = false;
       const started = startWorkout('gauntlet', {});
       if (!started || !S.workout) return { started: false };
-      const statePreserved = S.workout.hideName === true && S.mode === 'learn' && S.hideName === false;
+      const statePreserved = S.workout.hideName === true && S.mode === 'drill' && S.hideName === false;
       const titleMasked = $('title').textContent.includes('[Name Hidden]');
       const subMasked = $('submeta').textContent.includes('Blind Recall');
       const learnBtnsHidden = $('learnBtns').style.display === 'none';
@@ -9334,7 +9385,7 @@ test('M2 gauntlet launched from Learn mode masks #title/#submeta, hides #learnBt
       const noteHidden = $('mvNoteBox').style.display === 'none' && !$('mvNoteBox').textContent.includes('SECRET_');
       S.line.c = origC;
       completeWorkoutRun();
-      const unmaskedOnFinish = !$('title').textContent.includes('[Name Hidden]') && S.mode === 'learn' && S.hideName === false;
+      const unmaskedOnFinish = !$('title').textContent.includes('[Name Hidden]') && S.mode === 'drill' && S.hideName === false;
       return { started, statePreserved, titleMasked, subMasked, learnBtnsHidden, futureMovesHidden, noteHidden, unmaskedOnFinish };
     } finally {
       window.setTimeout = origST;
@@ -10382,7 +10433,8 @@ test('M3 shadow: freeze 2p/4p, virtualPos castling/promo/ep, no null-crash moveT
       S.tacDiff === expDiag &&
       expDiag.length > 0 && expDiag.length <= 60 &&
       !expDiag.includes('Bc4') && !/\\bc4\\b/i.test(expDiag) && !/\\bbishop\\b/i.test(expDiag) &&
-      $('mvNoteBox').textContent.includes(expDiag);
+      $('mvNoteBox').style.display === 'block' &&
+      ($('mvNoteBox').textContent.includes(expDiag) || $('mvNoteBox').children.some(c => c && c.className === 'mv-tac' && c.textContent.includes(expDiag)));
     S.mode = 'drill';
     exitWorkout(true);
 
@@ -10709,8 +10761,12 @@ test('M3 fix P1-1: cleanupDrag clears DRAG, .drag-ghost nodes, and prevents phan
       const sq2 = findDraggableSq(true);
       startDrag(sq2, 102);
       const c2Active = !!DRAG && DRAG.dragging === true && DRAG.fromSq === sq2 && S.workout && S.workout.cur && S.workout.cur.pqMode === 'arrow';
+      // H6-F10: locked first-launch #profileModal must swallow Android Back without closing S.workout underneath
+      const lockedBackHandled = window.__handleAndroidBack() === true && !!S.workout;
+      SHOW_FIRST_LAUNCH = false;
+      $('profileModal').style.display = 'none';
       const backHandled = window.__handleAndroidBack();
-      const c2Clean = backHandled && !S.workout && isClean();
+      const c2Clean = lockedBackHandled && backHandled && !S.workout && isClean();
       const plyAfterBack = S.ply, mistAfterBack = S.mistakes;
       dropAt((sq2 + 8) % 64, 102);
       const c2NoPhantom = S.ply === plyAfterBack && S.mistakes === mistAfterBack;
@@ -11033,7 +11089,7 @@ test('M4 curveball: sourcing priority (gap > trap > engine), nonCoreHits/GAP_SKI
       curveballScoreToUserCp({ kind: 'cp', val: 250 }, 'b', 'w') === -250 &&
       curveballScoreToUserCp({ kind: 'cp', val: 50000 }, 'w', 'w') === 9999 &&
       curveballScoreToUserCp({ kind: 'cp', val: -50000 }, 'w', 'w') === -9999 &&
-      curveballScoreToUserCp({ kind: 'mate', val: 0 }, 'w', 'w') === 0 &&
+      curveballScoreToUserCp({ kind: 'mate', val: 0 }, 'w', 'w') === -9000 &&
       curveballScoreToUserCp({ kind: 'mate', val: 2 }, 'w', 'w') > 8000 &&
       curveballScoreToUserCp({ kind: 'mate', val: 2 }, 'b', 'w') < -8000;
 
@@ -11282,13 +11338,17 @@ test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz
       S.workout.cb.matDeltaCp = 0; // initially held (cleared=3) before SF flips it to slipped (cleared=0)
       finishCurveballRound();
       const clearedBeforeFlip = WORKOUT_REC.totalCleared;
+      const runsBeforeFlip = WORKOUT_REC.cbRuns;
       if (postEvalCb) postEvalCb();
       const recNegClamped = sanitizeWorkoutRec({ cbRuns: 1, cbHeldBest: 3, cbBestCp: -99999 }).cbBestCp === -9999;
-      recNegCpOk = WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbBestCp === -120 &&
-        clearedBeforeFlip === 3 && WORKOUT_REC.totalCleared === 0 && S.workout.cb.held === false && recNegClamped;
+      recNegCpOk = runsBeforeFlip === 0 && clearedBeforeFlip === 0 &&
+        WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbBestCp === 0 &&
+        WORKOUT_REC.totalCleared === 0 && S.workout.cb.held === false &&
+        S.workout.pbNew === false && S.workout.results[0].ok === false &&
+        S.workout.results[0].reason === 'slipped' && recNegClamped;
       exitWorkout(true);
 
-      // 10b. P1-1 regression: provisional waitingEval must NOT poison cbHeldBest or pbNew
+      // 10b. P1-1 regression: provisional waitingEval must NOT commit totalCleared/cbRuns or poison cbHeldBest/cbBestCp/pbNew
       // Case A: fresh profile (cbRuns=0, cbHeldBest=0), matDeltaCp=0, late SF returns -900 (deltaCp=-950)
       WORKOUT_REC = defaultWorkoutRec();
       postEvalCb = null; mockUserCp = -900;
@@ -11299,12 +11359,13 @@ test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz
       S.workout.cb.matDeltaCp = 0;
       finishCurveballRound();
       const caseAPendingOk = S.workout.cb.waitingEval === true &&
-        WORKOUT_REC.cbHeldBest === 0 && S.workout.pbNew === false && WORKOUT_REC.totalCleared === 3;
+        WORKOUT_REC.cbRuns === 0 && WORKOUT_REC.cbHeldBest === 0 &&
+        S.workout.pbNew === false && WORKOUT_REC.totalCleared === 0;
       if (postEvalCb) postEvalCb();
       const caseAFlippedOk = S.workout.cb.waitingEval === false && S.workout.cb.held === false &&
         S.workout.cleared === 0 && S.workout.fails === 1 &&
-        WORKOUT_REC.cbHeldBest === 0 && WORKOUT_REC.totalCleared === 0 &&
-        WORKOUT_REC.cbBestCp === -950 && S.workout.pbNew === true;
+        WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbHeldBest === 0 && WORKOUT_REC.totalCleared === 0 &&
+        WORKOUT_REC.cbBestCp === 0 && S.workout.pbNew === false;
       exitWorkout(true);
 
       // Case B: pre-existing PB (cbRuns=1, cbBestCp=-100, cbHeldBest=1, totalCleared=1), late SF returns -900 (deltaCp=-950)
@@ -11317,12 +11378,12 @@ test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz
       S.workout.cb.matDeltaCp = 0;
       finishCurveballRound();
       const caseBPendingOk = S.workout.cb.waitingEval === true &&
-        WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
-        S.workout.pbNew === false && WORKOUT_REC.totalCleared === 4;
+        WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
+        S.workout.pbNew === false && WORKOUT_REC.totalCleared === 1;
       if (postEvalCb) postEvalCb();
       const caseBFlippedOk = S.workout.cb.waitingEval === false && S.workout.cb.held === false &&
         S.workout.cleared === 0 && S.workout.fails === 1 &&
-        WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
+        WORKOUT_REC.cbRuns === 2 && WORKOUT_REC.cbHeldBest === 1 && WORKOUT_REC.cbBestCp === -100 &&
         WORKOUT_REC.totalCleared === 1 && S.workout.pbNew === false;
       exitWorkout(true);
 
@@ -11338,13 +11399,14 @@ test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz
       finishCurveballRound();
       if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
       const caseCPendingOk = S.workout.cb.waitingEval === true &&
-        WORKOUT_REC.cbHeldBest === 0 && S.workout.pbNew === false && WORKOUT_REC.totalCleared === 3;
+        WORKOUT_REC.cbRuns === 0 && WORKOUT_REC.cbHeldBest === 0 &&
+        S.workout.pbNew === false && WORKOUT_REC.totalCleared === 0;
       const cbToTimer = timers.find(t => !prevTimerIds.has(t.id) && t.ms === 500);
       if (cbToTimer) cbToTimer.fn();
       if (typeof flushDirtyStorageNow === 'function') flushDirtyStorageNow();
       const savedCbRec = JSON.parse(localStorage.getItem(pKey('workoutRec')) || '{}');
       const caseCTimeoutOk = !!cbToTimer && S.workout.cb.waitingEval === false && S.workout.cb.held === true &&
-        S.workout.cb.evalSource === 'timeout' && WORKOUT_REC.cbHeldBest === 3 &&
+        S.workout.cb.evalSource === 'timeout' && WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbHeldBest === 3 &&
         WORKOUT_REC.totalCleared === 3 && S.workout.pbNew === true && savedCbRec.cbHeldBest === 3;
       cbPbDeferOk = caseAPendingOk && caseAFlippedOk && caseBPendingOk && caseBFlippedOk && caseCPendingOk && caseCTimeoutOk;
 
@@ -11359,7 +11421,7 @@ test('M4 curveball: sandbox guards, undo/reset floor, spoiler suppression, Blitz
       finishCardUrlOk =
         html.includes('Tactical check only - verify opening theory on Lichess Explorer') &&
         html.includes('https://lichess.org/analysis/standard/') &&
-        html.includes('rel="noopener"') &&
+        html.includes('rel="noopener noreferrer"') &&
         urlW.includes('?color=white') && urlW.includes('_b_KQkq') &&
         urlB.includes('?color=black') &&
         !badUrlHtml.includes('javascript:');
@@ -11522,7 +11584,7 @@ test('M4 #statsPanel PB strip, 32-key <=2048B REPS_V4 exclusion & static Section
     const stripOk = pbHtml.includes('id="stWorkoutPbCard"') &&
       tileMatches.length === 8 &&
       ['Pressure','Cram','Gauntlet','Transpose','Plan Tap','Shadow','Curveball','Warmup'].every(lbl => pbHtml.includes(lbl)) &&
-      pbHtml.includes('-125cp') &&
+      pbHtml.includes('-1.25') &&
       !pbHtml.includes('undefined') && !pbHtml.includes('NaN');
 
     WORKOUT_REC = { totalRuns: NaN, cbRuns: 1, cbBestCp: Infinity, wuLastDay: '<img src=x onerror=alert(1)>', prFastMs: undefined };
@@ -11874,6 +11936,638 @@ test('M4 fix3: #sandboxBtn & #sparBtn2 exit all workouts + finished curveball wi
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M4 fix3 check failed: ' + k));
 });
 
+console.log('\n=== 8. Wave 2 Regression Tests (Core/SRS, Chess/RepMgr, Engine/Drill/UI, Native) ===');
+
+test('Wave 2 core/srs/storage: sanitizePatchesObj, pr.theme, learnSteps/relearnSteps, prePartialD, due>8.64e15, mergePosMInto, sanitizeDailyStat, sanitizeRevlog, UNSAFE_MAP_KEYS, gameCache, overrideLastGrade', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const now = Date.now();
+    // 1. UNSAFE_MAP_KEYS expanded (H4-P2-10)
+    const unsafeList = ['__proto__','constructor','prototype','toString','valueOf','hasOwnProperty',
+      'toLocaleString','isPrototypeOf','propertyIsEnumerable','__defineGetter__','__defineSetter__','__lookupGetter__','__lookupSetter__'];
+    const unsafeKeysOk = unsafeList.every(k => UNSAFE_MAP_KEYS.has(k) && !isSafeMapKey(k));
+
+    // 2. sanitizePatchesObj (H4-P1-1)
+    const sp = sanitizePatchesObj({
+      groups: [
+        { id: 'bad_side', side: 'x', lines: [] },
+        { id: 'bad_lines', side: 'w', lines: 'nope' },
+        { id: 'toLocaleString', side: 'w', lines: [] },
+        { id: 'good_g', side: 'w', lines: [null, 'x', { id: '__proto__' }, { id: 'ok1', n: 'L1', m: '1.e4 e5' }] }
+      ]
+    });
+    const spOk = sp.groups.length === 1 && sp.groups[0].id === 'good_g' &&
+      sp.groups[0].lines.length === 1 && sp.groups[0].lines[0].id === 'ok1';
+
+    // 3. pr.theme validation & applyTheme normalization (H4-P1-2)
+    const thNeg = parsePrefsObj({ theme: -1 });
+    const thFloat = parsePrefsObj({ theme: 1.5 });
+    const thHigh = parsePrefsObj({ theme: THEMES.length });
+    const thNaN = parsePrefsObj({ theme: NaN });
+    const thGood = parsePrefsObj({ theme: 1 });
+    const origSetProp = document.documentElement.style.setProperty;
+    const themeProps = {};
+    document.documentElement.style.setProperty = (k, v) => { themeProps[k] = v; };
+    applyTheme(-1);
+    const ltNeg = themeProps['--lt'];
+    applyTheme(THEMES.length + 2.9);
+    const ltWrap = themeProps['--lt'];
+    document.documentElement.style.setProperty = origSetProp;
+    const themeOk = !('theme' in thNeg) && !('theme' in thFloat) && !('theme' in thHigh) && !('theme' in thNaN) &&
+      thGood.theme === 1 && ltNeg === THEMES[THEMES.length - 1].lt && ltWrap === THEMES[2 % THEMES.length].lt;
+
+    // 4. learnSteps/relearnSteps & ankiCfg clamping & snapToStudyDay (H4-P1-3)
+    const prAnki = parsePrefsObj({ anki: { learnSteps: [-5, 0, NaN, Infinity, 0.5, 10, 9999], relearnSteps: [] } });
+    const stepsOk = JSON.stringify(prAnki.anki.learnSteps) === JSON.stringify([1, 10, 1440]) &&
+      JSON.stringify(prAnki.anki.relearnSteps) === JSON.stringify(ANKI_DEFAULTS.relearnSteps);
+    const origAnki = S.anki;
+    S.anki = { learnSteps: [0, -1, 5000], relearnSteps: [NaN], gradIvl: 999, easyIvl: 1, maxIvl: 5, leechAt: 99, lapseMult: 5 };
+    const cfg = ankiCfg();
+    S.anki = origAnki;
+    const cfgOk = cfg.learnSteps[0] === 1440 && cfg.relearnSteps[0] === ANKI_DEFAULTS.relearnSteps[0] &&
+      cfg.gradIvl === 30 && cfg.easyIvl === 2 && cfg.maxIvl === 30 && cfg.leechAt === 50 && cfg.lapseMult === 0.9;
+    const snapNaN = snapToStudyDay(now, NaN);
+    const snapFallbackOk = Number.isFinite(snapNaN) && snapNaN > now;
+
+    // 5. prePartialD validation in isValidStRec & gradeAnki (H4-P1-4)
+    const preBadLow = isValidStRec({ state: 'review', due: now, prePartialD: -0.1 });
+    const preBadHigh = isValidStRec({ state: 'review', due: now, prePartialD: 10.1 });
+    const preBadNaN = isValidStRec({ state: 'review', due: now, prePartialD: NaN });
+    const preGood = isValidStRec({ state: 'review', due: now, prePartialD: 6.2 });
+    const lPre = ALL.find(x => isQueueLine(x));
+    const origRec = ST[lPre.id];
+    ST[lPre.id] = { reps: 3, ivl: 10, ease: 2.5, due: now - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5.5, prePartialD: 99, partialTs: now - 3600 * 1000 };
+    gradeAnki(lPre, 'good', { now });
+    const dAfterBadPre = ST[lPre.id].D;
+    if (origRec) ST[lPre.id] = origRec; else delete ST[lPre.id];
+    const prePartialOk = !preBadLow && !preBadHigh && !preBadNaN && preGood && Number.isFinite(dAfterBadPre) && dAfterBadPre >= 1 && dAfterBadPre <= 10;
+
+    // 6. Timestamps > 8.64e15 & invalid Date guards (H4-P1-5, H4-P2-8, H4-P2-11)
+    const hugeTs = 8.65e15;
+    const tsBadOk = !isValidStRec({ state: 'review', due: hugeTs }) &&
+      !isValidStRec({ state: 'review', due: now, lastRev: hugeTs }) &&
+      !isValidStRec({ state: 'review', due: now, modTs: hugeTs }) &&
+      !isValidStRec({ state: 'review', due: now, learnTs: hugeTs }) &&
+      !isValidStRec({ state: 'review', due: now, partialTs: hugeTs }) &&
+      Number.isNaN(studyDayStart(NaN)) && Number.isNaN(studyDayStart(1e20)) &&
+      localDayKey(NaN) === '' && localDayKey(1e20) === '' &&
+      loadBalancedFuzzIvl(0, 365, now) === 0 && loadBalancedFuzzIvl(-3, 365, now) === 0;
+    const lFc = ALL.filter(x => isQueueLine(x)).slice(0, 3);
+    const savedSt = ST;
+    ST = {};
+    ST[lFc[0].id] = { state: 'review', reps: 2, ivl: 5, S: 5, D: 5, due: hugeTs };
+    ST[lFc[1].id] = { state: 'review', reps: 2, ivl: 5, S: 5, D: 5, due: NaN };
+    ST[lFc[2].id] = { state: 'review', reps: 2, ivl: 5, S: 5, D: 5, due: -Infinity };
+    const fc = computeDueForecast7d(lFc, now);
+    const lad = computeStabilityLadder(lFc, now);
+    ST = savedSt;
+    const fcOk = fc.days.every(d => d.count === 0) && fc.maxCount === 0 && lad.total === lFc.length;
+
+    // 7. mergePosMInto (H4-P2-1 & H4-P2-2)
+    const mBase = { pk1: { ok: 3, last: 1000, bad: 0, S: 5, mv: '12-28' }, pk2: { ok: 3, last: 1000, bad: 500, S: 10, mv: '12-28' }, pk3: { ok: 2, last: 1000, bad: 500, S: 5, mv: '12-28' } };
+    const mInc = { pk1: { ok: 2, last: 1000, bad: 0, S: 4, mv: '12-20' }, pk2: { ok: 1, last: 900, bad: 1500, S: 1, mv: '12-20' }, pk3: { ok: 1, last: 1000, bad: 1000, S: 1, mv: '12-20' } };
+    const mOut = mergePosMInto(mBase, mInc);
+    const mergePosMOk = mOut.pk1.mv === '12-28' &&
+      mOut.pk2.ok === 0 && mOut.pk2.S === 0 && !('mv' in mOut.pk2) && mOut.pk2.bad === 1500 &&
+      mOut.pk3.ok === 0 && mOut.pk3.S === 0 && !('mv' in mOut.pk3) && mOut.pk3.bad === 1000;
+
+    // 8. sanitizeDailyStat real-calendar isValidDayKey & snap arrays + applySavePayload REPLACE/MERGE (H4-P2-3, P2-5, P2-13)
+    const dayValidOk = isValidDayKey('2026-02-28') && !isValidDayKey('2026-02-30') && !isValidDayKey('2026-13-01');
+    const dsBad = sanitizeDailyStat({ day: '2026-02-30', lastGoalDay: '2026-02-29', bypassDay: '2026-04-31', bonusDay: '2026-02-28', snap: { v: 6, ids: 'bad' } });
+    const dsOk = dsBad.day === '' && dsBad.lastGoalDay === '' && dsBad.bypassDay === '' && dsBad.bonusDay === '2026-02-28' && (dsBad.snap === undefined || dsBad.snap === null);
+    const origConfirmSave = window.confirm;
+    const origStSave = ST;
+    let cIdx = 0;
+    window.confirm = () => (cIdx++ === 0 ? false : true); // REPLACE + confirm
+    ST = { [lPre.id]: { state: 'review', reps: 1, ivl: 1, S: 1, D: 5, due: now } };
+    GAP_SKIP = new Set(['old_gap']);
+    DAILY_STAT = sanitizeDailyStat({ day: '2026-02-28', streak: 5 });
+    POS_ERR = {};
+    await applySavePayload(JSON.stringify({ v: 4, st: {}, notes: {}, patches: { added: [], updated: {}, removed: [], groups: [] } }));
+    const replaceResetOk = GAP_SKIP.size === 0 && DAILY_STAT.streak === 0 && DAILY_STAT.day !== '2026-02-28';
+    ST = { [lPre.id]: { state: 'review', reps: 1, ivl: 1, S: 1, D: 5, due: now } };
+    window.confirm = () => true; // MERGE
+    POS_ERR = {};
+    await applySavePayload(JSON.stringify({ v: 4, st: {}, posErr: { _migrated: 1 } }));
+    const mergeMigOk = POS_ERR._migrated === 1;
+    window.confirm = origConfirmSave;
+    ST = origStSave;
+
+    // 9. sanitizeRevlog & computeDailyReceipt NaN sec guard (H4-P2-4)
+    const rl = sanitizeRevlog([
+      { id: '__proto__', ts: now },
+      { id: 'ok_ts', ts: hugeTs },
+      { id: 'l1', ts: now, sec: 999999, maxSec: -1, ivl: Infinity, S: 40000, D: 12, mp: 1200.9, gf: -2, sk: 3.7 }
+    ]);
+    const rlOk = rl.length === 1 && rl[0].id === 'l1' &&
+      !('sec' in rl[0]) && !('maxSec' in rl[0]) && !('ivl' in rl[0]) && !('S' in rl[0]) && !('D' in rl[0]) &&
+      rl[0].mp === 999 && !('gf' in rl[0]) && rl[0].sk === 3;
+    const origRl = REVLOG;
+    REVLOG = [{ id: 'l1', ts: now, q: 'good', zone: 'clean', sec: NaN, mp: 0 }];
+    const rcpt = computeDailyReceipt(now, { done: 1, target: 1, left: 0 });
+    REVLOG = origRl;
+    const rcptOk = !!rcpt && typeof rcpt.text === 'string' && !rcpt.text.includes('NaN') && !rcpt.text.includes('Infinity');
+
+    // 10. gameCache excluded from hasDirtyProfileStores (H4-P2-9)
+    const origDirty = new Set(DIRTY_STORE);
+    DIRTY_STORE.clear();
+    DIRTY_STORE.add('gameCache');
+    const gcNotDirty = hasDirtyProfileStores() === false;
+    DIRTY_STORE.add('st');
+    const stStillDirty = hasDirtyProfileStores() === true;
+    DIRTY_STORE.clear();
+    origDirty.forEach(k => DIRTY_STORE.add(k));
+
+    // 11. overrideLastGrade('shaky') on new & learning (H4-P2-6), relearning S clamp (H4-P2-7), migrateLineWmToPosErr unsafe guard (H4-P2-10), computeOpeningHorizon multi-move (H4-P2-12)
+    const lSh = ALL.find(x => isQueueLine(x));
+    S.lastFinish = { mode: 'drill', line: lSh, before: { state: 'new', reps: 0, ivl: 0, S: 0, D: 5, lapses: 0, s: 0, due: 0, step: 0, seen: 0 }, res: { grade: 'good' }, q: 'good' };
+    ST[lSh.id] = { state: 'review', reps: 1, ivl: 1, S: 1, D: 3, due: now + DAY };
+    overrideLastGrade('shaky', { now });
+    const shNewOk = ST[lSh.id].state === 'learning' && ST[lSh.id].D === fsrsInitD(2);
+    S.lastFinish = { mode: 'drill', line: lSh, before: { state: 'learning', reps: 1, ivl: 0.01, S: 0.5, D: 5, lapses: 0, s: 0, due: now + MIN, step: 0, seen: 1 }, res: { grade: 'good' }, q: 'good' };
+    ST[lSh.id] = { state: 'review', reps: 2, ivl: 1, S: 1, D: 3, due: now + DAY };
+    overrideLastGrade('shaky', { now });
+    const shLrnOk = ST[lSh.id].state === 'learning' && ST[lSh.id].D === Math.max(5.0, fsrsNextD(5.0, 2));
+    const origPE = POS_ERR; POS_ERR = {};
+    const origStWm = ST['wm_unsafe_test'];
+    ALL.push({ id: 'wm_unsafe_test', keys: ['__proto__', 'safe_wm_pk'] });
+    ST['wm_unsafe_test'] = { state: 'review', wm: { 0: { e4: 2 }, 1: { constructor: 3, e4: 1 } } };
+    migrateLineWmToPosErr();
+    ALL.pop();
+    if (origStWm) ST['wm_unsafe_test'] = origStWm; else delete ST['wm_unsafe_test'];
+    const wmSafe = !Object.prototype.hasOwnProperty.call(POS_ERR, '__proto__') &&
+      POS_ERR.safe_wm_pk && !Object.prototype.hasOwnProperty.call(POS_ERR.safe_wm_pk.moves, 'constructor') &&
+      POS_ERR.safe_wm_pk.moves.e4 && POS_ERR.safe_wm_pk.moves.e4.cnt === 1;
+    POS_ERR = origPE;
+    POS_M = { multi_pk: { ok: 5, last: now - 1000, bad: 0, S: 30, mv: '12-28' } };
+    const hzMulti = computeOpeningHorizon({ id: 'gm', side: 'w', ok: [
+      { id: 'm1', t: 'core', keys: ['multi_pk', 'x'], moves: [{ from: 12, to: 20 }, 'x'] },
+      { id: 'm2', t: 'core', keys: ['multi_pk', 'x'], moves: [{ from: 12, to: 28 }, 'x'] }
+    ] }, now);
+    const multiHzOk = hzMulti.segments[0].autoCnt === 1;
+
+    return {
+      unsafeKeysOk, spOk, themeOk, stepsOk, cfgOk, snapFallbackOk, prePartialOk,
+      tsBadOk, fcOk, mergePosMOk, dayValidOk, dsOk, replaceResetOk, mergeMigOk,
+      rlOk, rcptOk, gcNotDirty, stStillDirty, shNewOk, shLrnOk, wmSafe, multiHzOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Wave 2 core/srs/storage failed: ' + k));
+});
+
+test('Wave 2 chess/repertoire_mgr: parseFEN/parseSAN/NAG/OVERLAY_RE, importRepertoirePack move & deep __proto__, validateAIPatch order, analyzeGames dev===3, reconcilePatches 1-for-1 save, extractPgnGameId, transposition hubs', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    const origConfirm = window.confirm, origAlert = window.alert;
+    window.alert = () => {};
+    try {
+      // 1. chess.js H5-P2-11 & H5-P2-25
+      const fenConsec = parseFEN('44/8/8/8/8/8/8/4K2k w - - 0 1') === null;
+      const fenNoRookCastle = parseFEN('4k3/8/8/8/8/8/8/4K3 w K - 0 1') === null;
+      const fenOppInCheck = parseFEN('4k3/4R3/8/8/8/8/8/4K3 w - - 0 1') === null;
+      const fenEpOccupied = parseFEN('8/8/8/4p3/8/4P3/8/4K2k w - e6 0 1') !== null;
+      const fenEpSkipBusy = parseFEN('8/8/4p3/4p3/8/8/8/4K2k w - e6 0 1') === null;
+      const promoP = parseFEN('k7/4P3/8/8/8/8/8/4K3 w - - 0 1');
+      const lowerMv = { from: sqi('e7'), to: sqi('e8'), promo: 'q' };
+      const promoUpOk = moveToSAN(promoP, lowerMv).includes('=Q') && makeMove(promoP, lowerMv).b[sqi('e8')] === 'Q';
+      const sanTrimOk = parseSAN(startPos(), '  e4!  ') !== null && parseSAN(startPos(), 123) === null;
+      const gluedToks = tokenizePgnBody('1.e4$1 e5$2');
+      const gluedOk = gluedToks.some(t => t.t === 'san' && t.v === 'e4') && gluedToks.some(t => t.t === 'nag' && t.v === '$1');
+      const badTree = parsePgnTree(tokenizePgnBody('1. e4?!?'));
+      const badAnnotOk = badTree && badTree.children && badTree.children[0] && badTree.children[0].bad === true;
+      const zeroArrowOk = !OVERLAY_RE.test('g:e4-e4') && !OVERLAY_RE.test('r:d5-d5') && OVERLAY_RE.test('g:e4-e5') && OVERLAY_RE.test('r:d5');
+      const chessOk = fenConsec && fenNoRookCastle && fenOppInCheck && fenEpOccupied && fenEpSkipBusy &&
+        promoUpOk && sanTrimOk && gluedOk && badAnnotOk && zeroArrowOk;
+
+      // 2. importRepertoirePack REPLACE moving line from later group -> earlier group & deep __proto__ / dupe checks (H5-P1-1, H5-P1-5, H5-P2-9)
+      const origPatches = JSON.stringify(PATCHES);
+      const origActive = S.activeGids.slice();
+      PATCHES = {
+        groups: [
+          { id: 'mv_g1', name: 'G1', side: 'w', lines: [] },
+          { id: 'mv_g2', name: 'G2', side: 'w', lines: [] }
+        ],
+        added: [{ id: 'mv_line_1', gid: 'mv_g2', n: 'Moved', m: '1.e4 e5 2.Nf3 Nc6' }],
+        updated: {},
+        removed: []
+      };
+      S.activeGids = ['mv_g1', 'mv_g2'];
+      rebuildRepertoire();
+      let confirmIdx = 0;
+      window.confirm = () => (confirmIdx++ === 0 ? false : true); // REPLACE + confirm
+      const movedOk = await importRepertoirePack(JSON.stringify({
+        type: 'nara-repertoire-pack',
+        groups: [
+          { id: 'mv_g1', name: 'G1', side: 'w', lines: [{ id: 'mv_line_1', n: 'Moved', m: '1.e4 e5 2.Nf3 Nc6' }] },
+          { id: 'mv_g2', name: 'G2', side: 'w', lines: [] }
+        ]
+      }));
+      const lineStillAdded = movedOk === true && PATCHES.added.some(a => a.id === 'mv_line_1' && a.gid === 'mv_g1');
+      let threwProto = false, threwCommentType = false, threwDupe = false;
+      try { await importRepertoirePack('{"type":"nara-repertoire-pack","groups":[{"id":"mv_g1","name":"G1","side":"w","lines":[{"id":"x1","n":"X","m":"1.e4","p":{"__proto__":{"polluted":1}}}]}]}'); } catch { threwProto = true; }
+      try { await importRepertoirePack(JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'mv_g1', name: 'G1', side: 'w', lines: [{ id: 'x2', n: 'X', m: '1.e4', c: { '0': 123 } }] }] })); } catch { threwCommentType = true; }
+      try { await importRepertoirePack(JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'mv_g1', name: 'G1', side: 'w', lines: [{ id: 'dup', n: 'A', m: '1.e4' }, { id: 'dup', n: 'B', m: '1.d4' }] }] })); } catch { threwDupe = true; }
+      const packOk = lineStillAdded && threwProto && threwCommentType && threwDupe;
+
+      // 3. validateAIPatch order (update BEFORE add) & strict checks (H5-P1-2, H5-P2-6, H5-P2-7)
+      PATCHES = { groups: [], added: [{ id: 'va_upd_base', gid: 'sc', n: 'UpdBase', m: '1.e4 c5 2.Nf3 d6 3.d4', t: 'extra' }], updated: {}, removed: [] };
+      S.activeGids = ['sc'];
+      rebuildRepertoire();
+      const vOrder = validateAIPatch(JSON.stringify({
+        update: [{ id: 'va_upd_base', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 h6 5.Nc3', t: 'core' }],
+        add: [{ gid: 'sc', id: 'va_add_cf', n: 'AddCf', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 h6 5.f4', t: 'core' }]
+      }));
+      const orderOk = !vOrder.patch.update[0]._conflict && !!vOrder.patch.add[0]._conflict;
+      const vBadRoot = validateAIPatch(JSON.stringify({ add: 'nope' }));
+      const vBadProto = validateAIPatch('{"add":[{"gid":"sc","id":"vp1","n":"P","m":"1.e4","p":{"__proto__":{"x":1}}}]}');
+      const vBadTrapCore = validateAIPatch(JSON.stringify({ add: [{ gid: 'sc', id: 'vt1', n: 'T', m: '1.e4 e5', k: 'p', t: 'core' }] }));
+      const vBadArrow = validateAIPatch(JSON.stringify({ add: [{ gid: 'sc', id: 'va1', n: 'A', m: '1.e4 e5', p: { a: ['g:e4-e4'] } }] }));
+      const vCrossDup = validateAIPatch(JSON.stringify({ remove: ['va_upd_base'], update: [{ id: 'va_upd_base', n: 'Dup' }] }));
+      const valOk = orderOk && vBadRoot.errs.length > 0 && vBadProto.errs.length > 0 &&
+        vBadTrapCore.errs.length > 0 && vBadArrow.errs.length > 0 && vCrossDup.errs.length > 0;
+
+      // 4. analyzeGames dev === 3 non-Core coverage does NOT leak into gaps / hubGapPks (H5-P1-3)
+      PATCHES = { groups: [], added: [{ id: 'dev3_nc', gid: 'sc', n: 'Dev3Trap', m: '1.e4 e5 2.Nf3 Nc6 3.d4 Qf6', k: 'p', t: 'trap' }], updated: {}, removed: [] };
+      S.activeGids = ['sc'];
+      rebuildRepertoire();
+      const gDev3 = { id: 'gd3', ts: Date.now() - 1000, side: 'w', speed: 'blitz', rated: true, oppElo: 1200, score: 0, initSec: 300, incSec: 0,
+        sans: ['e4','e5','Nf3','Nc6','d4','Qf6','dxe5'], clk: null };
+      const scDev3 = analyzeGames([gDev3], 'u', S.gmFilter);
+      const dev3Ok = scDev3.gaps.size === 0 && scDev3.hubGapPks.size === 0 &&
+        [...(scDev3.nonCoreHits || new Map()).values()].some(x => x.san === 'Qf6');
+
+      // 5. reconcilePatchesAgainstData 1-for-1 added->updated save & stale prevU cleanup & canonical p/c (H4-P1-1)
+      const baseLine = DATA[0].lines[0];
+      const baseGid = DATA[0].id;
+      DIRTY_STORE.delete('patches');
+      PATCHES = {
+        groups: [],
+        added: [{ id: baseLine.id, gid: baseGid, n: 'NewName', m: baseLine.m, p: baseLine.p ? Object.fromEntries(Object.entries(baseLine.p).reverse()) : undefined }],
+        updated: { [baseLine.id]: { m: '1.d4 d5' } },
+        removed: []
+      };
+      reconcilePatchesAgainstData();
+      const rec1to1Ok = DIRTY_STORE.has('patches') === true && PATCHES.added.length === 0 &&
+        PATCHES.updated[baseLine.id] && PATCHES.updated[baseLine.id].n === 'NewName' &&
+        !('m' in PATCHES.updated[baseLine.id]) && !('p' in PATCHES.updated[baseLine.id]);
+
+      // 6. extractPgnGameId daily / query strip / reserved / unsafe GameId (H5-P2-10, H1-P2-21)
+      const exDaily = extractPgnGameId({ Site: 'https://www.chess.com/game/daily/998877?tab=1#top/' }, ['e4']);
+      const exSafeGameId = extractPgnGameId({ GameId: '__proto__' }, ['e4']);
+      const exReserved = extractPgnGameId({ Site: 'https://lichess.org/games/?a=1#b' }, ['e4']);
+      const exOk = exDaily === 'cc_daily_998877' && exSafeGameId.startsWith('g_') && exReserved.startsWith('g_');
+
+      // 7. findCoreConflictRaw skips k==='p', verifyAltPrefixToKey rejects bad promo, collectTranspositionHubs Source 1 returnMoveKey & Source 2 cap (H5-P2-6, H5-P2-8, H1-P2-14, H1-P2-16)
+      PATCHES = { groups: [], added: [{ id: 'cf_trap', gid: 'sc', n: 'Trap', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 h5', k: 'p', t: 'trap' }], updated: {}, removed: [] };
+      S.activeGids = ['sc'];
+      rebuildRepertoire();
+      const tComp = compile({ id: 'tmp', n: 'tmp', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 h5' });
+      const rawCfTrap = findCoreConflictRaw('w', tComp.keys, tComp.moves, 'cf_other', {});
+      const trapIgnoredOk = !rawCfTrap || rawCfTrap.line.id !== 'cf_trap';
+      const pEnd = parseFEN('k7/4P3/8/8/8/8/8/4K3 w - - 0 1');
+      const mPromQ = parseSAN(pEnd, 'e8=Q');
+      const badPromoAlt = verifyAltPrefixToKey([{ from: mPromQ.from, to: mPromQ.to, promo: 'K' }], posKey(makeMove(pEnd, mPromQ)));
+      const badPromoOk = badPromoAlt === null;
+
+      // Cleanup
+      PATCHES = JSON.parse(origPatches);
+      S.activeGids = origActive;
+      rebuildRepertoire();
+      return { chessOk, packOk, valOk, dev3Ok, rec1to1Ok, exOk, trapIgnoredOk, badPromoOk };
+    } finally {
+      window.confirm = origConfirm;
+      window.alert = origAlert;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Wave 2 chess/repertoire_mgr failed: ' + k));
+});
+
+test('Wave 2 engine/drill/ui: exploreGap workout exit, evalBefore undo/reset, MultiPV snapshot, depth 9/skill 0/mate 0, restartWorkoutCard, pauseWorkoutClock at 0, #dailyBar/#mvNoteBox/Shadow fullBlind spoilers, switchProfile & UI guards', () => {
+  const env = createAppEnv({ protocol: 'file:' });
+  const res = env.eval(`(() => {
+    const origST = window.setTimeout, origCT = window.clearTimeout, origSf = window.STOCKFISH;
+    const timers = [];
+    let tSeq = 500;
+    window.setTimeout = (fn, ms) => { const id = tSeq++; timers.push({ id, fn, ms }); return id; };
+    window.clearTimeout = (id) => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
+    const cmds = [];
+    let mockWorker = null;
+    window.STOCKFISH = () => {
+      mockWorker = { onmessage: null, postMessage(c) { cmds.push(c); if (c === 'isready' && this.onmessage) this.onmessage('readyok'); } };
+      return mockWorker;
+    };
+    try {
+      // 1. exploreGap exits active curveball & clears altBranch/lastWrong/firstWrong (H3-F1)
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3 });
+      S.altBranch = { fake: 1 }; S.lastWrong = { ply: 0 }; S.firstWrong = { ply: 0 };
+      exploreGap(['e4', 'e5'], 'w', 'sc');
+      const expGapOk = S.workout === null && S.sandbox === true && S.altBranch === null && S.lastWrong === null && S.firstWrong === null && SF_CB_JOB === null;
+      exitSandbox(true);
+
+      // 2. waitingEvalBefore keeps SF_CB_JOB alive across stopSandboxEngine(false), sbUndo, sbReset (H3-F2 / H2-5)
+      SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3 });
+      S.workout.cb.waitingEvalBefore = true;
+      SF_CB_JOB = { id: 77, fen: toFEN(sbCurrentPos(), S.sbBasePly + S.sbPly), pos: sbCurrentPos(), multipv: 1, done: false, cb() {} };
+      stopSandboxEngine(false);
+      const keptAfterStop = !!SF_CB_JOB;
+      sbUndo();
+      const keptAfterUndo = !!SF_CB_JOB;
+      sbReset();
+      const keptAfterReset = !!SF_CB_JOB;
+      exitWorkout(true);
+      const evalBeforeOk = keptAfterStop && keptAfterUndo && keptAfterReset && SF_CB_JOB === null;
+
+      // 3. onSfLine MultiPV complete-depth snapshot preserved on partial depth+1 cutoff (H3-F3)
+      const p0 = startPos();
+      const p0Fen = toFEN(p0, 0);
+      SF_WORKER = { onmessage: null, postMessage() {} };
+      SF_SEARCH_ID = 10; SF_ACTIVE_ID = 10; SF_FEN = p0Fen;
+      SF_EXPECTED_MULTIPV = 4;
+      SF_CB_JOB = { id: 10, fen: p0Fen, pos: p0, multipv: 4, done: false, cb() {} };
+      resetSfPv();
+      onSfLine('info depth 8 multipv 1 score cp 30 pv e2e4');
+      onSfLine('info depth 8 multipv 2 score cp 25 pv d2d4');
+      onSfLine('info depth 8 multipv 3 score cp 20 pv g1f3');
+      onSfLine('info depth 8 multipv 4 score cp 15 pv c2c4');
+      onSfLine('info depth 9 multipv 1 score cp 40 pv e2e4');
+      const snapMpv = getBestPvSnapshot(4);
+      const mpvOk = snapMpv.depth === 8 && Object.keys(snapMpv.map).sort().join(',') === '1,2,3,4';
+      SF_CB_JOB = null; SF_EXPECTED_MULTIPV = 1;
+      S.sandbox = true; S.sbEngineOn = true; S.sbSpar = false; S.sbBasePos = p0; S.sbBasePly = 0; S.sbHist = []; S.sbPly = 0;
+      resetSfPv();
+      onSfLine('info depth 8 multipv 1 score cp 30 pv e2e4');
+      onSfLine('info depth 9 multipv 1 score cp 60 pv e2e4');
+      const snapSingle = getBestPvSnapshot(1);
+      const singleOk = snapSingle.depth === 9 && snapSingle.map[1] && snapSingle.map[1].val === 60;
+
+      // 4. engine.js misc: depth 9, skill 0, mate 0, blitz.over exit, sync postMessage throw (H3-F4, F5, F7, F8, F10, F11)
+      cmds.length = 0;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      S.sandbox = true; S.sbEngineOn = true; S.sbSpar = false; S.sbBasePos = p0; S.sbBasePly = 0; S.sbHist = []; S.sbPly = 0;
+      const tBeforeRun = timers.length;
+      runSandboxEngine();
+      while (timers.length > tBeforeRun) {
+        const tm = timers.pop();
+        if (tm && tm.ms < 1000) tm.fn();
+      }
+      const depth9Ok = cmds.some(c => c === 'go depth 9') && !cmds.some(c => c === 'go depth 10');
+      cmds.length = 0;
+      requestCurveballSfJob({ fen: p0Fen, pos: p0, multipv: 1, skill: 0, depthInline: 6, timeoutMs: 200 }, () => {});
+      const skill0Ok = cmds.some(c => c === 'setoption name Skill Level value 0');
+      SF_CB_JOB = null;
+      const mate0UserCp = curveballScoreToUserCp({ kind: 'mate', val: 0 }, 'w', 'w');
+      const mate0Ok = mate0UserCp === -9000 && !Object.is(mate0UserCp, -0);
+      SF_WORKER = { onmessage: null, postMessage() { throw new Error('boom'); } };
+      let throwErr = '';
+      const throwRet = requestCurveballSfJob({ fen: p0Fen, pos: p0, multipv: 1, timeoutMs: 200 }, (_r, e) => { throwErr = e; });
+      $('engDepth').textContent = 'd8';
+      let readyThrowErr = '';
+      SF_WORKER = { onmessage: onSfLine, postMessage(c) { if (c.startsWith('position fen ')) throw new Error('boom2'); if (c === 'isready' && this.onmessage) this.onmessage('readyok'); } };
+      requestCurveballSfJob({ fen: p0Fen, pos: p0, multipv: 1, timeoutMs: 200 }, (_r, e) => { readyThrowErr = e; });
+      const syncThrowOk = throwRet === false && throwErr === 'error' && readyThrowErr === 'error' &&
+        $('engDepth').textContent === 'd0' && $('engPv').textContent === 'Engine unavailable';
+      S.sandbox = false; S.mode = 'blitz'; S.blitz.active = false; S.blitz.over = true;
+      enterSandbox(false);
+      const blitzOverExitOk = S.blitz.over === false && S.sandbox === true;
+      exitSandbox(true);
+
+      // 5. restartWorkoutCard exploits & pauseWorkoutClock at 0 (H2-3, H2-4)
+      startWorkout('pressure', { sub: 'blitz', limit: 3 });
+      const card0 = S.workout.cur;
+      const dlBefore = S.workout.deadlineAt;
+      S.workout.deadlineAt = dlBefore - 2000;
+      restartWorkoutCard();
+      const restartBlockedClocked = S.workout.deadlineAt === dlBefore - 2000;
+      S.workout.deadlineAt = Date.now() - 50;
+      pauseWorkoutClock();
+      const pauseAtZeroOk = S.workout.pausedRemMs === 1 && S.workout.deadlineAt === 0;
+      handlePressureTimeout();
+      const requeueMutOk = card0.requeueCnt === 1;
+      exitWorkout(true);
+
+      // 6. startWorkout resets Learn mode to drill (H6-F9) & #dailyBar hidden & #mvNoteBox suppresses cMap notes (H6-F1, H6-F2)
+      S.mode = 'learn';
+      const startedFromLearn = startWorkout('pressure', { sub: 'blitz', limit: 3 });
+      const modeResetOk = startedFromLearn && S.mode === 'drill';
+      S.line.c = { [S.ply]: 'SECRET_SPOILER_NOTE' };
+      render();
+      const dailyHiddenOk = $('dailyBar').style.display === 'none';
+      const mvNoteNoSpoiler = !$('mvNoteBox').textContent.includes('SECRET_SPOILER_NOTE');
+      exitWorkout(true);
+
+      // 7. Shadow fullBlind suppresses weakHtml, BP m..., and disables #hintBtn (H6-F3, H2-10)
+      startWorkout('shadow', { blindPlies: 2, limit: 2, fullBlind: true });
+      render();
+      const shadowBlindOk = $('submeta').textContent.includes('Blindfold') &&
+        !$('submeta').textContent.includes('BP m') && !$('submeta').innerHTML.includes('weak-pill') &&
+        $('hintBtn').disabled === true;
+      exitWorkout(true);
+
+      // 8. addProfBtn prefixes unsafe slug with p_ (H6-F11) & parsePlanQuizTokens rejects zero-length arrow (H2-15)
+      const pqZeroOk = JSON.stringify(parsePlanQuizTokens({ p: { a: ['r:e4-e4', 'g:d1-d2'] } })) === JSON.stringify(['g:d1-d2']);
+      $('newProfName').value = 'constructor';
+      const prevProfLen = PROFILES.list.length;
+      if ($('addProfBtn')) $('addProfBtn').onclick();
+      const unsafeSlugOk = PROFILES.list.length === prevProfLen + 1 && PROFILES.list.some(p => p.id === 'p_constructor');
+
+      return {
+        expGapOk, evalBeforeOk, mpvOk, singleOk, depth9Ok, skill0Ok, mate0Ok, syncThrowOk,
+        blitzOverExitOk, restartBlockedClocked, pauseAtZeroOk, requeueMutOk,
+        modeResetOk, dailyHiddenOk, mvNoteNoSpoiler, shadowBlindOk, pqZeroOk, unsafeSlugOk
+      };
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      if (origSf !== undefined) window.STOCKFISH = origSf; else delete window.STOCKFISH;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      exitWorkout(true);
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Wave 2 engine/drill/ui failed: ' + k));
+});
+
+test('Wave 2 native MainActivity: DISK_LOCK, completeOriginMigration dump validation, handleExternalUri allowlist, normalizeAcceptMimeTypes, guessMime/mimeEncoding, isAppOriginUrl, isTransientMigrationBackUrl, SnapshotKvInspector, .bak fallback, saveFileWithCallback close order & recovery JS', () => {
+  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const javaSrc = fs.readFileSync(javaPath, 'utf8');
+  assert(!/\bdiskLock\b/.test(javaSrc), 'MainActivity.java must replace instance diskLock with static DISK_LOCK');
+  const sfcStart = javaSrc.indexOf('public void saveFileWithCallback(');
+  const sfcBody = javaSrc.slice(sfcStart, javaSrc.indexOf('pendingSaveFiles.put(reqCode, tmp);', sfcStart));
+  assert(/try\s*\(\s*FileOutputStream\s+fos\s*=[\s\S]*?\}\s*$/.test(sfcBody.trim()),
+    'saveFileWithCallback must close try(FileOutputStream fos) before publishing pendingSaveFiles');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2_native_test_'));
+  let recoveryJs = '';
+  let legacyHtml = '';
+  try {
+    const driverPath = path.join(tmpDir, 'Wave2NativeDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+
+public class Wave2NativeDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+    public static void main(String[] args) throws Exception {
+        // H8-01: DISK_LOCK is private static final
+        Field fLock = MainActivity.class.getDeclaredField("DISK_LOCK");
+        int mods = fLock.getModifiers();
+        check(Modifier.isPrivate(mods) && Modifier.isStatic(mods) && Modifier.isFinal(mods), "DISK_LOCK must be private static final");
+
+        // H8-03: isValidOriginMigrationDump rejects null/empty/non-object/malformed
+        check(!MainActivity.isValidOriginMigrationDump(null), "dump null rejected");
+        check(!MainActivity.isValidOriginMigrationDump(""), "dump empty rejected");
+        check(!MainActivity.isValidOriginMigrationDump("   "), "dump ws rejected");
+        check(!MainActivity.isValidOriginMigrationDump("[]"), "dump array rejected");
+        check(!MainActivity.isValidOriginMigrationDump("null"), "dump literal null rejected");
+        check(!MainActivity.isValidOriginMigrationDump("{bad"), "dump malformed rejected");
+        check(MainActivity.isValidOriginMigrationDump("{}"), "dump explicit {} accepted");
+        check(MainActivity.isValidOriginMigrationDump("{\\"a\\":\\"1\\"}"), "dump valid obj accepted");
+
+        // H8-04: classifyNavigationUri strict allowlist
+        check(MainActivity.classifyNavigationUri("about:blank", "about", null, -1, null, false) == 0, "about:blank allowed");
+        check(MainActivity.classifyNavigationUri("about:srcdoc", "about", null, -1, null, false) == 2, "about:srcdoc blocked");
+        check(MainActivity.classifyNavigationUri("https://appassets.androidplatform.net/index.html", "https", "appassets.androidplatform.net", 443, null, false) == 0, "app host allowed");
+        check(MainActivity.classifyNavigationUri("https://appassets.androidplatform.net:8443/index.html", "https", "appassets.androidplatform.net", 8443, null, false) == 2, "app host 8443 blocked");
+        check(MainActivity.classifyNavigationUri("https://lichess.org", "https", "lichess.org", -1, null, false) == 1, "external https");
+        check(MainActivity.classifyNavigationUri("file:///android_asset/www/migrate.html", "file", null, -1, null, true) == 0, "active migrate allowed");
+        check(MainActivity.classifyNavigationUri("file:///android_asset/www/migrate.html", "file", null, -1, null, false) == 2, "inactive migrate blocked");
+        for (String s : new String[]{ "content", "intent", "javascript", "data", "blob", "filesystem", "ftp", "tel", "mailto", "market", "sms", "geo", "chrome", "view-source" }) {
+            check(MainActivity.classifyNavigationUri(s + "://x", s, "x", -1, null, false) == 2, "scheme blocked: " + s);
+        }
+
+        // H1-P2-26: normalizeAcceptMimeTypes
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain\\n" }) == null, "LF rejected");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain\\0" }) == null, "NUL rejected");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ ";charset=utf-8" }) == null, "empty before semi rejected");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/a..b" }) == null, "dot-dot in subtype rejected");
+        check(MainActivity.normalizeAcceptMimeTypes(new String[]{ "text/plain." }) == null, "trailing dot rejected");
+
+        // H8-12: guessMime / mimeEncoding
+        check("application/javascript".equals(MainActivity.guessMime("x.mjs")), "mjs mime");
+        check("image/jpeg".equals(MainActivity.guessMime("x.jpg")), "jpg mime");
+        check("image/jpeg".equals(MainActivity.guessMime("x.jpeg")), "jpeg mime");
+        check("image/webp".equals(MainActivity.guessMime("x.webp")), "webp mime");
+        check("font/woff2".equals(MainActivity.guessMime("x.woff2")), "woff2 mime");
+        check("audio/mpeg".equals(MainActivity.guessMime("x.mp3")), "mp3 mime");
+        check("audio/wav".equals(MainActivity.guessMime("x.wav")), "wav mime");
+        check("audio/ogg".equals(MainActivity.guessMime("x.ogg")), "ogg mime");
+        check("text/plain".equals(MainActivity.guessMime("x.txt")), "txt mime");
+        check("text/plain".equals(MainActivity.guessMime("x.pgn")), "pgn mime");
+        check(MainActivity.mimeEncoding("audio/mpeg") == null, "audio encoding null");
+        check(MainActivity.mimeEncoding("video/mp4") == null, "video encoding null");
+        check(MainActivity.mimeEncoding("font/woff2") == null, "font encoding null");
+
+        // H8-14: isAppOriginUrl numeric port & isTransientMigrationBackUrl
+        check(MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:0443/index.html"), "0443 allowed");
+        check(!MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:+443/index.html"), "+443 rejected");
+        check(!MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:/index.html"), "empty port rejected");
+        check(!MainActivity.isAppOriginUrl("https://appassets.androidplatform.net:999999999999/index.html"), "overflow port rejected");
+        check(MainActivity.isTransientMigrationBackUrl("about:blank"), "about:blank transient");
+        check(MainActivity.isTransientMigrationBackUrl("file:///android_asset/www/migrate.html"), "migrate transient");
+        check(!MainActivity.isTransientMigrationBackUrl("https://appassets.androidplatform.net/index.html"), "app entry not transient");
+
+        // H8-10: SnapshotKvInspector edge cases
+        String emptyKv = "{\\"v\\":29,\\"kv\\":{}}";
+        String wsSt = "{\\"v\\":29,\\"kv\\":{\\"reps.p.nara.st\\":\\"{ }\\"}}";
+        String nullSt = "{\\"v\\":29,\\"kv\\":{\\"reps.p.nara.st\\":\\"null\\"}}";
+        String arrSt = "{\\"v\\":29,\\"kv\\":{\\"reps.p.nara.st\\":\\"[]\\"}}";
+        String dupKv = "{\\"v\\":29,\\"kv\\":{},\\"kv\\":{\\"reps.p.nara.st\\":\\"{\\\\\\"a\\\\\\":{\\\\\\"reps\\\\\\":1}}\\"}}";
+        check(!MainActivity.shouldRejectSnapshotOverwrite(wsSt, emptyKv, false), "ws-only st is empty");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(nullSt, emptyKv, false), "null st is empty");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(arrSt, emptyKv, false), "array st is empty");
+        check(MainActivity.shouldRejectSnapshotOverwrite(dupKv, emptyKv, false), "duplicate kv uses last key");
+
+        // H8-09: existing valid .bak is NEVER overwritten in-place when rename(bakTmp, bak) fails
+        File dir = new File(args[0], "bakwork");
+        check(dir.mkdirs(), "mkdirs bakwork");
+        final File target = new File(dir, "reps_atomic_v29.json");
+        final File bak = MainActivity.backupFileFor(target);
+        final String origTarget = "{\\"v\\":29,\\"kv\\":{\\"old\\":\\"1\\"}}";
+        final String origBak = "{\\"v\\":29,\\"kv\\":{\\"bak\\":\\"1\\"}}";
+        try (FileOutputStream fos = new FileOutputStream(target)) { fos.write(origTarget.getBytes(StandardCharsets.UTF_8)); }
+        try (FileOutputStream fos = new FileOutputStream(bak)) { fos.write(origBak.getBytes(StandardCharsets.UTF_8)); }
+        MainActivity.AtomicFileOps failRenameOps = new MainActivity.AtomicFileOps() {
+            @Override public boolean rename(File src, File dst) { return false; }
+            @Override public void copyAndSync(File src, File dst) throws IOException {
+                try (FileOutputStream fos = new FileOutputStream(dst)) { fos.write("{half".getBytes(StandardCharsets.UTF_8)); }
+                throw new IOException("simulated crash");
+            }
+        };
+        boolean wrote = MainActivity.writeFileAtomicallyLocked(target, "{\\"v\\":29,\\"kv\\":{\\"new\\":\\"2\\"}}", failRenameOps);
+        check(!wrote, "must fail closed when rename(bakTmp, bak) fails and bak exists");
+        check(origBak.equals(MainActivity.readFileUtf8Locked(bak)), "existing valid .bak must remain intact");
+        check(origTarget.equals(MainActivity.readFileUtf8Locked(target)), "existing valid target must remain intact");
+
+        Field fLeg = MainActivity.class.getDeclaredField("LEGACY_MIGRATION_HTML");
+        fLeg.setAccessible(true);
+        System.out.println("LEG_START");
+        System.out.println((String) fLeg.get(null));
+        System.out.println("LEG_END");
+        System.out.println("REC_START");
+        System.out.println(MainActivity.buildMigrationRecoveryJs("Err </script> 'test'"));
+        System.out.println("REC_END");
+    }
+}`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    const cp = `${tmpDir}:${classesDir}:${androidJar}`;
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const out = execFileSync('java', ['-cp', cp, 'com.nara.openingreps.Wave2NativeDriver', tmpDir], { encoding: 'utf8', timeout: 15000 });
+    const mLeg = out.match(/LEG_START\n([\s\S]*?)\nLEG_END/);
+    const mRec = out.match(/REC_START\n([\s\S]*?)\nREC_END/);
+    assert(mLeg && mRec, 'failed to capture LEGACY_MIGRATION_HTML / buildMigrationRecoveryJs');
+    legacyHtml = mLeg[1].trim();
+    recoveryJs = mRec[1].trim();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // H8-03: LEGACY_MIGRATION_HTML skips null values
+  const legScriptMatch = legacyHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert(legScriptMatch, 'LEGACY_MIGRATION_HTML script missing');
+  const legOut = [];
+  vm.runInContext(legScriptMatch[1], vm.createContext({
+    localStorage: { length: 2, key: i => ['k1', 'kNull'][i], getItem: k => k === 'k1' ? 'v1' : null },
+    JSON,
+    window: { AndroidBridge: { completeOriginMigration: s => legOut.push(s), fallbackFileUrlMigration() {} } }
+  }));
+  assert.deepStrictEqual(JSON.parse(legOut[0]), { k1: 'v1' });
+
+  // H8-02: buildMigrationRecoveryJs safely escapes </script> and wires Retry/Continue buttons
+  assert(!recoveryJs.includes('</script>'), 'buildMigrationRecoveryJs must escape </script>');
+  const created = [];
+  const makeNode = (tag) => ({ tag, style: {}, children: [], textContent: '', onclick: null, appendChild(c) { this.children.push(c); } });
+  const body = makeNode('body');
+  const bridgeCalls = [];
+  vm.runInContext(recoveryJs, vm.createContext({
+    document: {
+      body,
+      documentElement: makeNode('html'),
+      getElementById: () => null,
+      createElement: (t) => { const n = makeNode(t); created.push(n); return n; }
+    },
+    window: {
+      AndroidBridge: {
+        fallbackFileUrlMigration: () => bridgeCalls.push('retry'),
+        continueWithoutOriginMigration: () => bridgeCalls.push('continue')
+      }
+    }
+  }));
+  const btns = created.filter(n => n.tag === 'button');
+  assert.strictEqual(btns.length, 2, 'recovery UI must render Retry and Continue buttons');
+  btns[0].onclick();
+  btns[1].onclick();
+  assert.deepStrictEqual(bridgeCalls, ['retry', 'continue']);
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
-});
+}).finally(cleanupSharedMainClasses);

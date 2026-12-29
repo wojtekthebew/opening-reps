@@ -1,7 +1,7 @@
 // ======================= CHESS CORE, COMPILER, AUDITOR & PGN =======================
 const FILES='abcdefgh';
 const GLYPH={K:'♚\uFE0E',Q:'♛\uFE0E',R:'♜\uFE0E',B:'♝\uFE0E',N:'♞\uFE0E',P:'♟\uFE0E'};
-const OVERLAY_RE=/^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+const OVERLAY_RE=/^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
 const sqi=n=>(n.charCodeAt(1)-49)*8+(n.charCodeAt(0)-97);
 const sqNameOf=i=>FILES[i&7]+((i>>3)+1);
 const isW=p=>!!p&&p===p.toUpperCase();
@@ -73,7 +73,8 @@ function makeMove(pos,m){
     if(m.to===pos.ep&&!b[m.to]) b[m.to+(w?-8:8)]=null;
     if(Math.abs(m.to-m.from)===16) ep=(m.from+m.to)/2;
   }
-  b[m.to]=m.promo?(w?m.promo:m.promo.toLowerCase()):p; b[m.from]=null;
+  const pr=m.promo?String(m.promo).toUpperCase():'';
+  b[m.to]=pr?(w?pr:pr.toLowerCase()):p; b[m.from]=null;
   if(p.toUpperCase()==='K'){
     if(m.to-m.from===2){b[m.from+1]=b[m.from+3];b[m.from+3]=null;}
     if(m.from-m.to===2){b[m.from-1]=b[m.from-4];b[m.from-4]=null;}
@@ -114,7 +115,7 @@ function moveToSAN(pos,m){
   const cap=!!pos.b[m.to]||(t==='P'&&m.to===pos.ep);
   if(t==='P'){
     const pre=cap?(FILES[m.from&7]+'x'):'';
-    const pro=m.promo?('='+m.promo):'';
+    const pro=m.promo?('='+String(m.promo).toUpperCase()):'';
     return pre+sqNameOf(m.to)+pro+chk;
   }
   let amb=[];
@@ -135,7 +136,9 @@ function moveToSAN(pos,m){
 }
 
 function parseSAN(pos,san){
-  const s=san.replace(/[+#!?]/g,'');
+  if(typeof san!=='string') return null;
+  const s=san.trim().replace(/[+#!?]+$/,'');
+  if(!s) return null;
   if(s==='O-O'||s==='0-0') return castleMove(pos,'K');
   if(s==='O-O-O'||s==='0-0-0') return castleMove(pos,'Q');
   const mm=s.match(/^([NBRQK])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=?([NBRQnbrq]))?$/);
@@ -403,10 +406,13 @@ function parseFEN(fen){
   const b=new Array(64).fill(null);
   let wK=0, bK=0;
   for(let i=0;i<8;i++){
-    let f=0; const r=7-i;
+    let f=0, prevDigit=false; const r=7-i;
     for(const ch of rows[i]){
-      if(/[1-8]/.test(ch)) f+=+ch;
-      else if(/^[pnbrqkPNBRQK]$/.test(ch)){
+      if(/[1-8]/.test(ch)){
+        if(prevDigit) return null;
+        prevDigit=true; f+=+ch;
+      } else if(/^[pnbrqkPNBRQK]$/.test(ch)){
+        prevDigit=false;
         if(f>7) return null;
         if((ch==='P'||ch==='p') && (r===0||r===7)) return null;
         if(ch==='K') wK++;
@@ -422,6 +428,13 @@ function parseFEN(fen){
   const cs=parts.length>=3 ? parts[2] : '-';
   if(!/^(?:-|[KQkq]{1,4})$/.test(cs)) return null;
   if(cs!=='-' && new Set(cs).size!==cs.length) return null;
+  const cr={K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0};
+  if((cr.K||cr.Q) && b[4]!=='K') return null;
+  if(cr.K && b[7]!=='R') return null;
+  if(cr.Q && b[0]!=='R') return null;
+  if((cr.k||cr.q) && b[60]!=='k') return null;
+  if(cr.k && b[63]!=='r') return null;
+  if(cr.q && b[56]!=='r') return null;
   const epRaw=parts.length>=4 ? parts[3] : '-';
   let ep=-1;
   if(epRaw!=='-'){
@@ -429,10 +442,14 @@ function parseFEN(fen){
     ep=sqi(epRaw);
     if((ep>>3)!==(turn==='w'?5:2)) return null;
     if(b[ep]!==null) return null;
+    const rowStep=turn==='w'?-8:8;
+    if(b[ep-rowStep]!==null) return null;
+    if(b[ep+rowStep]!==(turn==='w'?'p':'P')) return null;
   }
   if(parts.length>=5 && !/^\d+$/.test(parts[4])) return null;
   if(parts.length>=6 && !/^[1-9]\d*$/.test(parts[5])) return null;
-  return {b, turn, cr:{K:cs.includes('K')?1:0,Q:cs.includes('Q')?1:0,k:cs.includes('k')?1:0,q:cs.includes('q')?1:0}, ep};
+  if(inCheck({b, turn, cr, ep:-1}, turn==='w'?'b':'w')) return null;
+  return {b, turn, cr, ep};
 }
 
 function tokenizePgnBody(body){
@@ -458,7 +475,13 @@ function tokenizePgnBody(body){
     if(/^(\d+(?:\.+|\u2026+)+|\.{2,3}|\u2026+)$/.test(tok)) continue;
     if(/^\$\d+$/.test(tok)){ out.push({t:'nag', v:tok}); continue; }
     const clean=tok.replace(/^(\d+(?:\.+|\u2026+)|\.{2,3}|\u2026+)+/,'').replace(/\u2026/g,'');
-    if(clean) out.push({t:'san', v:clean});
+    if(clean){
+      const parts=clean.split(/(\$\d+)/).filter(Boolean);
+      for(let pi=0; pi<parts.length; pi++){
+        if(/^\$\d+$/.test(parts[pi])) out.push({t:'nag', v:parts[pi]});
+        else out.push({t:'san', v:parts[pi]});
+      }
+    }
   }
   return out;
 }
@@ -490,7 +513,9 @@ function parsePgnTree(tokensArr){
       continue;
     }
     if(tk.t==='san'){
-      const hasBad=/(?:\?\?|(?:^|[^!])\?(?!\!))/.test(tk.v);
+      const annM=tk.v.match(/[!?]+$/);
+      const ann=annM?annM[0]:'';
+      const hasBad=ann.includes('??') || ann.includes('?!?') || /(?:^|[^!])\?(?!\!)/.test(ann);
       const node={san:tk.v.replace(/[!?]+$/,''), raw:tk.v, children:[], comment:fr.pendingCom, bad:hasBad};
       fr.pendingCom='';
       fr.cur.children.push(node);
@@ -922,7 +947,7 @@ function diagnoseTacticalSlip(pos, badMove, expMove){
     };
     const emMover=pos.b[em.from];
     const emPromo=(em.promo && emMover && emMover.toUpperCase()==='P')?((TAC_VAL[em.promo]||0)-1):0;
-    const see=(expCap+emPromo)-seeGain(afterExp, em.to, 16);
+    const see=(expCap+emPromo)-seeGain(afterExp, em.to, 32);
     return safeOr(see>0?'Missed a winning capture':'Missed a capture', 'Missed a capture');
   }
   return '';

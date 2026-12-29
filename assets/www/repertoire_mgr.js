@@ -4,12 +4,30 @@ const $=id=>document.getElementById(id);
 let errors=[], ALL=[], TABS=[];
 let ACTIVE_POS_INDEX={w:new Map(), b:new Map()}, ALL_POS_INDEX={w:new Map(), b:new Map()}, POS_INDEX=ACTIVE_POS_INDEX;
 
+function hasUnsafeKeyDeep(val, seen){
+  if(!val || typeof val !== 'object') return false;
+  if(!seen) seen = new Set();
+  if(seen.has(val)) return false;
+  seen.add(val);
+  const keys = Object.getOwnPropertyNames(val);
+  for(let i = 0; i < keys.length; i++){
+    const k = keys[i];
+    if(k === '__proto__' || k === 'constructor' || k === 'prototype') return true;
+    if(hasUnsafeKeyDeep(val[k], seen)) return true;
+  }
+  return false;
+}
+function isSafeId(k){
+  return typeof k === 'string' && k.length > 0 && !/\s/.test(k) &&
+    (typeof isSafeMapKey === 'function' ? isSafeMapKey(k) : (k !== '__proto__' && k !== 'constructor' && k !== 'prototype'));
+}
+
 function getEffectiveData(){
   const remSet=new Set(PATCHES.removed||[]);
   return allGroups().map(g=>{
     const outLines=[];
-    g.lines.forEach(l=>{
-      if(remSet.has(l.id)) return;
+    if(Array.isArray(g.lines)) g.lines.forEach(l=>{
+      if(!l || typeof l !== 'object' || remSet.has(l.id)) return;
       const u=PATCHES.updated&&PATCHES.updated[l.id];
       const merged=u ? {...l, ...u} : {...l};
       delete merged.resetSrs;
@@ -165,7 +183,7 @@ function findCoreConflictRaw(side, keys, moves, selfId, opts){
     const mv=moves[k];
     for(const e of arr){
       if(e.move.from===mv.from && e.move.to===mv.to && (e.move.promo||'')===(mv.promo||'')) continue;
-      const hits=e.lines.filter(x=>x.l.id!==selfId && !(excl && excl.has(x.l.id)) && tierOf(x.l)==='core' &&
+      const hits=e.lines.filter(x=>x.l.id!==selfId && !(excl && excl.has(x.l.id)) && tierOf(x.l)==='core' && x.l.k!=='p' &&
         (opts && opts.sameGidOnly ? x.l.gid===opts.sameGidOnly : isActiveLine(x.l)));
       if(hits.length){
         if(!first) first = {ply:k, san:e.san, line:hits[0].l};
@@ -190,7 +208,7 @@ function findActiveConflicts(){
         if(seen.has(pk)){
           const prev=seen.get(pk);
           if(prev.mk!==mk){
-            const key=prev.l.gid+':'+prev.san+'|'+l.gid+':'+l.sans[ply]+'@'+ply;
+            const key=pk+'|'+(prev.mk<mk?(prev.mk+'|'+mk):(mk+'|'+prev.mk));
             if(!conflicts.some(c=>c.key===key)){
               conflicts.push({key, side, ply, sanA:prev.san, sanB:l.sans[ply], a:prev.l, b:l});
               conflictGids.add(prev.l.gid); conflictGids.add(l.gid);
@@ -519,11 +537,12 @@ async function importRepertoirePack(raw){
   const newGroups = [];
   const validTiers = new Set(['core','extra','trap','alt']);
   const validKinds = new Set(['','g','p']);
-  const isUnsafeKey = k => k==='__proto__' || k==='constructor' || k==='prototype';
-  const isBadId = k => typeof k !== 'string' || !k.trim() || isUnsafeKey(k);
-  const hasUnsafeOwnKey = o => Object.keys(o).some(isUnsafeKey);
+  const seenPackGids = new Set();
+  const seenPackLineIds = new Set();
   groups.forEach(g=>{
-    if(!g || typeof g !== 'object' || Array.isArray(g) || hasUnsafeOwnKey(g) || isBadId(g.id)) throw new Error('Missing or invalid group id');
+    if(!g || typeof g !== 'object' || Array.isArray(g) || hasUnsafeKeyDeep(g) || !isSafeId(g.id)) throw new Error('Missing or invalid group id');
+    if(seenPackGids.has(g.id)) throw new Error('Duplicate group id in pack: '+g.id);
+    seenPackGids.add(g.id);
     if(!validGids.has(g.id)){
       if(typeof g.name==='string' && g.name.trim() && (g.side==='w'||g.side==='b')){
         if(g.k!==undefined && !validKinds.has(g.k)) throw new Error('Invalid group kind k="'+g.k+'" for: '+g.id);
@@ -534,14 +553,16 @@ async function importRepertoirePack(raw){
     }
     if(g.lines!==undefined && !Array.isArray(g.lines)) throw new Error('Invalid lines array in group: '+g.id);
     (g.lines||[]).forEach(l=>{
-      if(!l || typeof l !== 'object' || Array.isArray(l) || hasUnsafeOwnKey(l)) throw new Error('Invalid line entry in group: '+g.id);
-      if(isBadId(l.id)) throw new Error('Missing or invalid line id in group: '+g.id);
+      if(!l || typeof l !== 'object' || Array.isArray(l) || hasUnsafeKeyDeep(l)) throw new Error('Invalid line entry in group: '+g.id);
+      if(!isSafeId(l.id)) throw new Error('Missing or invalid line id in group: '+g.id);
+      if(seenPackLineIds.has(l.id)) throw new Error('Duplicate line id in pack: '+l.id);
+      seenPackLineIds.add(l.id);
       if(typeof l.n !== 'string' || !l.n.trim()) throw new Error('Missing line name (n) for: '+l.id);
       if(typeof l.m !== 'string' || !l.m.trim()) throw new Error('Missing line moves (m) for: '+l.id);
       if(l.k!==undefined && !validKinds.has(l.k)) throw new Error('Invalid kind k="'+l.k+'" for: '+l.id);
       if(l.t!==undefined && !validTiers.has(l.t)) throw new Error('Invalid tier t="'+l.t+'" for: '+l.id);
       if(l.p!==undefined){
-        if(!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeOwnKey(l.p)) throw new Error('Invalid plan object (p) for: '+l.id);
+        if(!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeKeyDeep(l.p)) throw new Error('Invalid plan object (p) for: '+l.id);
         if(l.p.a!==undefined){
           if(!Array.isArray(l.p.a)) throw new Error('Invalid plan overlays (p.a must be an array) for: '+l.id);
           l.p.a.forEach(tok=>{
@@ -549,7 +570,7 @@ async function importRepertoirePack(raw){
           });
         }
       }
-      if(l.c!==undefined && (!l.c || typeof l.c !== 'object' || Array.isArray(l.c) || hasUnsafeOwnKey(l.c))) throw new Error('Invalid comments object (c) for: '+l.id);
+      if(l.c!==undefined && (!l.c || typeof l.c !== 'object' || Array.isArray(l.c) || hasUnsafeKeyDeep(l.c) || !Object.values(l.c).every(v => typeof v === 'string'))) throw new Error('Invalid comments object (c) for: '+l.id);
       const c=compile(l);
       if(c.err) throw new Error('Illegal move in pack: '+c.err);
       incomingLines++;
@@ -572,14 +593,15 @@ async function importRepertoirePack(raw){
   eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g, l})));
   const baseById = new Map();
   DATA.forEach(g=>g.lines.forEach(l=>baseById.set(l.id, {g, l})));
+  const allIncIds = new Set();
+  groups.forEach(ig=>(ig.lines||[]).forEach(l=>allIncIds.add(l.id)));
   let added=0, updated=0, removed=0, tierCh=false;
 
   groups.forEach(ig=>{
     const curG = eff.find(g=>g.id===ig.id);
-    const incIds = new Set((ig.lines||[]).map(l=>l.id));
     if(!doMerge && curG){
       curG.lines.forEach(cl=>{
-        if(!incIds.has(cl.id)){
+        if(!allIncIds.has(cl.id)){
           PATCHES.added = PATCHES.added.filter(x=>x.id!==cl.id);
           delete PATCHES.updated[cl.id];
           if(PROFILE_TIERS[cl.id]){ delete PROFILE_TIERS[cl.id]; tierCh=true; }
@@ -656,34 +678,27 @@ function validateAIPatch(raw){
   s=s.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
   let obj=JSON.parse(s);
   if(!obj || typeof obj !== 'object') return {patch:{add:[],update:[],remove:[]}, errs:['Patch must be a JSON object or array.'], warns:[]};
+  if(hasUnsafeKeyDeep(obj)) return {patch:{add:[],update:[],remove:[]}, errs:['Patch contains unsafe key (__proto__/constructor/prototype).'], warns:[]};
   if(Array.isArray(obj)) obj={add:obj, update:[], remove:[]};
+  const errs=[], warns=[];
+  if(obj.add!==undefined && !Array.isArray(obj.add)) errs.push('Field "add" must be an array.');
+  if(obj.update!==undefined && !Array.isArray(obj.update)) errs.push('Field "update" must be an array.');
+  if(obj.remove!==undefined && !Array.isArray(obj.remove)) errs.push('Field "remove" must be an array.');
   const add=Array.isArray(obj.add)?obj.add:[];
   const update=Array.isArray(obj.update)?obj.update:[];
   const remove=Array.isArray(obj.remove)?obj.remove:[];
-  const errs=[], warns=[];
   const validGids=new Set(allGroups().map(g=>g.id));
   const eff=getEffectiveData();
   const byId=new Map();
   eff.forEach(g=>g.lines.forEach(l=>byId.set(l.id, {g,l})));
 
-  const hasUnsafeKeyDeep = (val, seen) => {
-    if(!val || typeof val !== 'object') return false;
-    if(!seen) seen = new Set();
-    if(seen.has(val)) return false;
-    seen.add(val);
-    const keys = Object.getOwnPropertyNames(val);
-    for(let i = 0; i < keys.length; i++){
-      const k = keys[i];
-      if(k === '__proto__' || k === 'constructor' || k === 'prototype') return true;
-      if(hasUnsafeKeyDeep(val[k], seen)) return true;
-    }
-    return false;
-  };
-  const isSafeId = k => typeof k === 'string' && k.length > 0 && !/\s/.test(k) && (typeof isSafeMapKey === 'function' ? isSafeMapKey(k) : (k!=='__proto__' && k!=='constructor' && k!=='prototype'));
   const checkPlanObj = (p, label) => {
     if(p === undefined) return;
     if(!p || typeof p !== 'object' || Array.isArray(p)){ errs.push(`${label}: invalid plan object (p)`); return; }
     if(hasUnsafeKeyDeep(p)){ errs.push(`${label}: unsafe key in plan object (p)`); return; }
+    ['st','g','b','r','w'].forEach(fk=>{
+      if(p[fk]!==undefined && typeof p[fk]!=='string') errs.push(`${label}: p.${fk} must be a string`);
+    });
     if(p.a === undefined) return;
     if(!Array.isArray(p.a)){ errs.push(`${label}: p.a must be an array of overlay tokens`); return; }
     p.a.forEach((tok, ti)=>{
@@ -692,9 +707,25 @@ function validateAIPatch(raw){
       }
     });
   };
+  const checkCommentsObj = (c, label) => {
+    if(c === undefined) return;
+    if(!c || typeof c !== 'object' || Array.isArray(c)){ errs.push(`${label}: invalid comments object (c)`); return; }
+    if(hasUnsafeKeyDeep(c)){ errs.push(`${label}: unsafe key in comments object (c)`); return; }
+    if(!Object.values(c).every(v => typeof v === 'string')) errs.push(`${label}: all values in comments object (c) must be strings`);
+  };
+
+  const remSet = new Set();
+  remove.forEach((id,idx)=>{
+    if(!isSafeId(id)) errs.push(`Remove #${idx+1}: invalid id "${String(id)}" (must be a non-empty safe string without whitespace).`);
+    else {
+      if(remSet.has(id)) warns.push(`Remove "${id}": duplicate entry (ignored).`);
+      remSet.add(id);
+      if(!byId.has(id)) warns.push(`Remove "${id}": not found (ignored).`);
+    }
+  });
 
   const excludeIds = new Set([
-    ...remove.filter(id=>typeof id==='string'&&id.trim()),
+    ...remSet,
     ...update.filter(u => u && typeof u==='object' && isSafeId(u.id) && ((u.t && u.t !== 'core') || u.k === 'p' || (typeof u.m==='string' && u.m.trim()))).map(u => u.id),
     ...add.filter(a=>a && typeof a==='object' && isSafeId(a.id)).map(a=>a.id)
   ]);
@@ -739,6 +770,51 @@ function validateAIPatch(raw){
     }
     addToConflictIdx(swapBatchIdx, side, gid, id, label, c);
   };
+  const seenUpdIds = new Set();
+  update.forEach((u,idx)=>{
+    if(!u || typeof u !== 'object' || Array.isArray(u)){ errs.push(`Update #${idx+1}: invalid entry`); return; }
+    if(hasUnsafeKeyDeep(u)){ errs.push(`Update #${idx+1}: unsafe key (__proto__/constructor/prototype)`); return; }
+    if(!isSafeId(u.id) || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${String(u.id)}"`);
+    else {
+      if(seenUpdIds.has(u.id)) errs.push(`Update #${idx+1}: duplicate id "${u.id}"`);
+      seenUpdIds.add(u.id);
+      if(remSet.has(u.id)) errs.push(`Update #${idx+1}: id "${u.id}" also appears in remove`);
+      if(u.n!==undefined && (typeof u.n!=='string' || !u.n.trim())) errs.push(`Update #${idx+1}: invalid name (n) (must be a non-empty string)`);
+      if(u.m!==undefined && (typeof u.m!=='string' || !u.m.trim())) errs.push(`Update #${idx+1}: invalid moves (m) (must be a non-empty string)`);
+      if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${String(u.k)}" (use "", "g", or "p")`);
+      if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${String(u.t)}" (use core, extra, trap, alt)`);
+      checkPlanObj(u.p, `Update #${idx+1}`);
+      checkCommentsObj(u.c, `Update #${idx+1}`);
+      const entry = byId.get(u.id);
+      const merged = {...entry.l, ...u};
+      if(u.t==='core' && merged.k==='p') errs.push(`Update #${idx+1}: trap/blunder line (k="p") cannot have tier t="core"`);
+      delete u._conflict; delete u._res;
+      if((u.m || u.t || u.k !== undefined) && typeof merged.m === 'string' && merged.m.trim()){
+        const c=compile(merged);
+        if(c.err){ if(typeof u.m==='string' && u.m.trim()) errs.push('Illegal move: '+c.err); }
+        else {
+          const baseTier = (typeof PROFILE_TIERS !== 'undefined' && PROFILE_TIERS && isSafeMapKey(u.id) && hasOwn(PROFILE_TIERS, u.id) && PROFILE_TIERS[u.id])
+            ? PROFILE_TIERS[u.id]
+            : (entry.l.t || (merged.k==='p'?'trap':'core'));
+          const effT = (u.t !== undefined) ? u.t : (u.k === 'p' ? 'trap' : baseTier);
+          if(effT==='core' && merged.k!=='p'){
+            const g = entry.g;
+            const cf = (S.activeGids.includes(g.id)
+              ? findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {excludeIds})
+              : findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {sameGidOnly:g.id, excludeIds}))
+              || checkBatchConflict(g.side, g.id, u.id, c);
+            if(cf){
+              warns.push(`Core conflict on update "${merged.n}": plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san}.`);
+              recordSwapConflict(u, merged.n, g.side, g.id, u.id, c, cf);
+            } else {
+              addToBatchIdx(g.side, g.id, u.id, merged.n, c);
+            }
+          }
+        }
+      }
+    }
+  });
+  const seenAddIds = new Set();
   add.forEach((a,idx)=>{
     if(!a || typeof a !== 'object' || Array.isArray(a)){ errs.push(`Add #${idx+1}: invalid entry`); return; }
     if(hasUnsafeKeyDeep(a)){ errs.push(`Add #${idx+1}: unsafe key (__proto__/constructor/prototype)`); return; }
@@ -747,10 +823,18 @@ function validateAIPatch(raw){
     const hasMoves = typeof a.m === 'string' && a.m.trim().length > 0;
     if(!hasName || !hasMoves) errs.push(`Add #${idx+1}: missing or invalid name (n) or moves (m)`);
     if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${String(a.k)}" (use "", "g", or "p")`);
+    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${String(a.t)}" (use core, extra, trap, alt)`);
+    if(a.t==='core' && a.k==='p') errs.push(`Add #${idx+1}: trap/blunder line (k="p") cannot have tier t="core"`);
     if(a.id===undefined) a.id = (validGids.has(a.gid)?a.gid:'cust')+'_ai_'+Date.now()+'_'+idx;
     else if(!isSafeId(a.id)) errs.push(`Add #${idx+1}: invalid id "${String(a.id)}" (must be a non-empty safe string without whitespace)`);
-    else if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
+    else {
+      if(seenAddIds.has(a.id)) errs.push(`Add #${idx+1}: duplicate id "${a.id}"`);
+      seenAddIds.add(a.id);
+      if(remSet.has(a.id)) errs.push(`Add #${idx+1}: id "${a.id}" also appears in remove`);
+      else if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
+    }
     checkPlanObj(a.p, `Add #${idx+1}`);
+    checkCommentsObj(a.c, `Add #${idx+1}`);
     if(hasMoves){ const c=compile(a); if(c.err) errs.push('Illegal move: '+c.err);
       else {
         const g=allGroups().find(x=>x.id===a.gid);
@@ -772,46 +856,6 @@ function validateAIPatch(raw){
         }
       }
     }
-    if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${String(a.t)}" (use core, extra, trap, alt)`);
-  });
-  update.forEach((u,idx)=>{
-    if(!u || typeof u !== 'object' || Array.isArray(u)){ errs.push(`Update #${idx+1}: invalid entry`); return; }
-    if(hasUnsafeKeyDeep(u)){ errs.push(`Update #${idx+1}: unsafe key (__proto__/constructor/prototype)`); return; }
-    if(!isSafeId(u.id) || !byId.has(u.id)) errs.push(`Update #${idx+1}: unknown id "${String(u.id)}"`);
-    else {
-      if(u.n!==undefined && (typeof u.n!=='string' || !u.n.trim())) errs.push(`Update #${idx+1}: invalid name (n) (must be a non-empty string)`);
-      if(u.m!==undefined && (typeof u.m!=='string' || !u.m.trim())) errs.push(`Update #${idx+1}: invalid moves (m) (must be a non-empty string)`);
-      if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${String(u.k)}" (use "", "g", or "p")`);
-      if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${String(u.t)}" (use core, extra, trap, alt)`);
-      checkPlanObj(u.p, `Update #${idx+1}`);
-      const entry = byId.get(u.id);
-      const merged = {...entry.l, ...u};
-      delete u._conflict; delete u._res;
-      if((u.m || u.t || u.k !== undefined) && typeof merged.m === 'string' && merged.m.trim()){
-        const c=compile(merged);
-        if(c.err){ if(typeof u.m==='string' && u.m.trim()) errs.push('Illegal move: '+c.err); }
-        else {
-          const effT = merged.t || (merged.k==='p'?'trap':'core');
-          if(effT==='core' && merged.k!=='p'){
-            const g = entry.g;
-            const cf = (S.activeGids.includes(g.id)
-              ? findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {excludeIds})
-              : findCoreConflictRaw(g.side, c.keys, c.moves, u.id, {sameGidOnly:g.id, excludeIds}))
-              || checkBatchConflict(g.side, g.id, u.id, c);
-            if(cf){
-              warns.push(`Core conflict on update "${merged.n}": plays ${c.sans[cf.ply]} where Core line "${cf.line.n}" plays ${cf.san}.`);
-              recordSwapConflict(u, merged.n, g.side, g.id, u.id, c, cf);
-            } else {
-              addToBatchIdx(g.side, g.id, u.id, merged.n, c);
-            }
-          }
-        }
-      }
-    }
-  });
-  remove.forEach((id,idx)=>{
-    if(typeof id !== 'string' || !id.trim()) errs.push(`Remove #${idx+1}: invalid id (must be a non-empty string).`);
-    else if(!byId.has(id)) warns.push(`Remove "${id}": not found (ignored).`);
   });
 
   if(!errs.length){
@@ -1044,7 +1088,8 @@ function extractPgnGameId(headers, sans){
     'settings','register','messages','security','calendar','accounts','coaching',
     'rankings','download','articles','trophies','activity','overview','feedback',
     'contacts','coverage','donation','tourneys','champion','bookmark','follower',
-    'notebook','lectures','computer','notification','championship','competitions'
+    'notebook','lectures','computer','notification','championship','competitions',
+    'live','daily','games','play','home','archive','replay'
   ]);
   if(liHostRe.test(site)){
     const liStudy = site.match(/^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?\/study\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/i);
@@ -1059,11 +1104,14 @@ function extractPgnGameId(headers, sans){
     if(liRoot && liRoot[1] && !reserved.has(liRoot[1].toLowerCase())) return liRoot[1];
   }
   const gid = (hObj.GameId || '').trim();
-  if(gid && gid !== '?') return gid;
-  const urlStr = /^https?:\/\/[^/]+\/.+/.test(site) ? site : (hObj.Link || '').trim();
+  if(gid && gid !== '?' && (typeof isSafeMapKey === 'function' ? isSafeMapKey(gid) : isSafeId(gid))) return gid;
+  const cleanUrl = s => String(s || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const siteClean = cleanUrl(site);
+  const urlStr = /^https?:\/\/[^/]+\/.+/.test(siteClean) ? siteClean : cleanUrl(hObj.Link);
   if(/^https?:\/\/[^/]+\/.+/.test(urlStr) && !liHostRe.test(urlStr)){
-    const cleaned = urlStr.replace(/[?#].*$/, '').replace(/\/+$/, '');
-    const seg = cleaned.split('/').pop();
+    const ccMatch = urlStr.match(/^https?:\/\/(?:[a-z0-9-]+\.)*chess\.com\/game\/(live|daily)\/(\d+)$/i);
+    if(ccMatch) return 'cc_' + ccMatch[1].toLowerCase() + '_' + ccMatch[2];
+    const seg = urlStr.split('/').pop();
     if(seg && seg.length >= 4 && !reserved.has(seg.toLowerCase())) return seg;
   }
   const basis = [
@@ -1549,7 +1597,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
           movesToReturn: Math.ceil((trPly - dev) / 2),
           side, dev, gapPly, prefix: sans.slice(0, gapPly), oppMove: sans[dev],
           returnPrefix: trReturnPrefix, returnMoves: trReturnMoves, returnMoveKey: trReturnMoveKey,
-          returnSan: trReturnSan, gid: trGid, replies: {},
+          returnSan: trReturnSan, gid: trGid, srcGid: gid, replies: {},
           count: 0, scored: 0, scoreN: 0, lastTs: 0, line: trLine
         };
         res.transpositions.set(gapKey, tr);
@@ -1563,6 +1611,7 @@ function analyzeGames(rawOrGames, user, filterOpt){
         tr.returnSan = trReturnSan;
         if(trLine) tr.line = trLine;
         tr.gid = trGid;
+        tr.srcGid = gid;
       }
       tr.count++;
       if(score !== null){ tr.scored += score; tr.scoreN++; }
@@ -1571,8 +1620,8 @@ function analyzeGames(rawOrGames, user, filterOpt){
       continue;
     }
 
-    // Uncapped dev >= 4: record opponent sidelines already covered by non-Core lines without polluting gaps/hubGapPks
-    if(dev >= 4 && ALL_POS_INDEX && ALL_POS_INDEX[side]){
+    // dev >= 1: record opponent sidelines already covered by non-Core lines without polluting gaps/hubGapPks
+    if(dev >= 1 && ALL_POS_INDEX && ALL_POS_INDEX[side]){
       const ncArr = ALL_POS_INDEX[side].get(hubPk);
       if(ncArr){
         const devMv = moves[dev];
@@ -1778,7 +1827,14 @@ function verifyAltPrefixToKey(altMoves, targetPk){
     if(typeof raw === 'string'){
       lm = parseSAN(pos, raw);
     } else if(raw && typeof raw === 'object' && Number.isInteger(raw.from) && Number.isInteger(raw.to)){
-      lm = userMove(pos, raw.from, raw.to, raw.promo || undefined);
+      let reqPromo = undefined;
+      if(raw.promo !== undefined && raw.promo !== null && raw.promo !== ''){
+        if(typeof raw.promo !== 'string') return null;
+        reqPromo = raw.promo.trim().toUpperCase();
+        if(!['Q','R','B','N'].includes(reqPromo)) return null;
+      }
+      lm = userMove(pos, raw.from, raw.to, reqPromo);
+      if(lm && reqPromo && lm.promo !== reqPromo) return null;
     }
     if(!lm) return null;
     outSans.push(moveToSAN(pos, lm));
@@ -1821,6 +1877,7 @@ function collectTranspositionHubs(opts){
     if(!altPrefixSig || altPrefixSig === canonPrefixSig) return;
     const hubKey = side + '|' + hubPk;
     let hub = hubsMap.get(hubKey);
+    const altExpMoveKey = meta.altExpMoveKey || expMoveKey;
     const altObj = {
       altMoves: verified.moves,
       altSans: verified.sans,
@@ -1828,6 +1885,7 @@ function collectTranspositionHubs(opts){
       altLineId: meta.altLineId || '',
       altGid: meta.altGid || '',
       altGroupName: meta.altGroupName || '',
+      altExpMoveKey,
       crossGid: !!(meta.altGid && meta.altGid !== canonLine.gid),
       sameExpMove: meta.sameExpMove !== false,
       source: meta.source || 'rep',
@@ -1855,7 +1913,13 @@ function collectTranspositionHubs(opts){
       hub.expMove = { from: expMove.from, to: expMove.to, promo: expMove.promo || '' };
       hub.expMoveKey = expMoveKey;
       hub.canonPrefixSig = canonPrefixSig;
+      hub.alts.forEach(a => {
+        a.crossGid = !!(a.altGid && a.altGid !== hub.gid);
+        a.sameExpMove = a.altExpMoveKey ? (a.altExpMoveKey === hub.expMoveKey) : false;
+      });
     }
+    altObj.crossGid = !!(altObj.altGid && altObj.altGid !== hub.gid);
+    altObj.sameExpMove = altObj.altExpMoveKey ? (altObj.altExpMoveKey === hub.expMoveKey) : false;
     if(!hub.altSigSet.has(altPrefixSig) && altPrefixSig !== hub.canonPrefixSig){
       hub.altSigSet.add(altPrefixSig);
       hub.alts.push(altObj);
@@ -1900,12 +1964,15 @@ function collectTranspositionHubs(opts){
         targetPly = rIdx + 1;
         targetPk = canonLine.keys[targetPly];
       }
+      if(targetPly === rIdx && tr.returnMoveKey && tr.returnMoveKey !== moveKeyOf(canonLine.moves[targetPly])) return;
+      const trExpKey = (targetPly === rIdx && tr.returnMoveKey) ? tr.returnMoveKey : moveKeyOf(canonLine.moves[targetPly]);
       addHubCandidate(tr.side, targetPk, canonLine, targetPly, rawAlt, {
         source: 'game',
         gameCount: tr.count || 1,
         altLineId: '',
-        altGid: tr.gid || '',
+        altGid: tr.srcGid || tr.gid || '',
         altGroupName: 'Your Game',
+        altExpMoveKey: trExpKey,
         sameExpMove: true
       });
     });
@@ -1951,14 +2018,18 @@ function collectTranspositionHubs(opts){
       const bd = b.prefixSig.split(',').slice(0, 2).join(',') !== cFirst ? 1 : 0;
       return bd - ad;
     });
-    for(let j = 0; j < Math.min(3, altCands.length); j++){
+    const seenAltSigs = new Set();
+    for(let j = 0; j < altCands.length && seenAltSigs.size < 3; j++){
       const alt = altCands[j];
+      if(seenAltSigs.has(alt.prefixSig)) continue;
+      seenAltSigs.add(alt.prefixSig);
       addHubCandidate(side, hubPk, canon.line, canon.k, alt.line.moves.slice(0, alt.k), {
         source: 'rep',
         gameCount: 0,
         altLineId: alt.line.id,
         altGid: alt.line.gid,
         altGroupName: alt.line.group || alt.line.gid || '',
+        altExpMoveKey: alt.mk,
         sameExpMove: alt.mk === canon.mk
       });
     }
@@ -2061,6 +2132,10 @@ function closeRepCustomizer(){
   saveProfileTiers(); savePrefs();
   S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
   rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+  const gmOut = $('gmOut');
+  if(gmOut && gmOut.style.display !== 'none' && typeof refreshGameScanAfterChange === 'function'){
+    refreshGameScanAfterChange();
+  }
   startLine(true);
 }
 function formatLinePreview(l){
@@ -2239,9 +2314,10 @@ function renderRepCustomizer(){
   body.querySelectorAll('[data-rlid]').forEach(b=>{
     b.onclick = () => {
       const l = ALL.find(x=>x.id===b.dataset.rlid); if(!l) return;
-      const order = ['core','extra','trap','off'];
+      const order = l.k==='p' ? ['extra','trap','off'] : ['core','extra','trap','off'];
       const cur = tierOf(l);
-      let nx = cur==='alt' ? 'core' : order[(order.indexOf(cur)+1)%order.length];
+      const idx = order.indexOf(cur);
+      let nx = (cur==='alt' || idx<0) ? order[0] : order[(idx+1)%order.length];
       if(!setLineTier(l, nx) && nx==='core') setLineTier(l, 'extra');
       renderRepCustomizer();
     };

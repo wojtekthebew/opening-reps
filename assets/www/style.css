@@ -1,6 +1,6 @@
 :root{
   --bg:#16181c;--card:#20242a;--card2:#262b33;--ink:#ece8e0;--mute:#9aa0a6;
-  --acc:#e3a857;--ok:#2fbf71;--bad:#e05252;--due:#ff7b72;--blu:#4da3ff;
+  --acc:#e3a857;--ok:#2fbf71;--bad:#f06a6a;--due:#ff7b72;--blu:#4da3ff;
   --lt:#efdab7;--dk:#b4875f;--llt:#f2e38c;--ldk:#d0b04c;--crd:#4a3826;
   --tap-min:34px;
 }
@@ -55,7 +55,7 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 .pillTog.on{background:rgba(227,168,87,.18);color:var(--acc);border-color:rgba(227,168,87,.55);font-weight:600}
 .pillTog.sb-on{background:rgba(77,163,255,.18);color:#8ec5ff;border-color:rgba(77,163,255,.55);font-weight:600}
 #q{width:100%;background:var(--card);color:var(--ink);border:1px solid #343b44;border-radius:8px;padding:9px 10px;font-size:14.5px}
-#q:focus{outline:none;border-color:var(--acc)}
+#q:focus{border-color:var(--acc)}
 #results{display:none;background:var(--card);border:1px solid #343b44;border-radius:8px;max-height:320px;overflow-y:auto;margin:-2px 0 8px}
 .res{padding:8px 10px;border-top:1px solid #2d333b;cursor:pointer}
 .res:active,.res:hover{background:#2a3038}
@@ -98,9 +98,9 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 .hint{box-shadow:inset 0 0 0 4px var(--ok)}
 .hint2::after{content:"";position:absolute;width:32%;height:32%;border-radius:50%;background:rgba(47,191,113,.85);pointer-events:none}
 .bad{background:var(--bad) !important}
-.pc{position:relative;z-index:1;font-size:34px;font-size:clamp(22px,min(9.2vw,48px),64px);line-height:1;font-family:"Noto Sans Symbols 2","Segoe UI Symbol","DejaVu Sans","Arial Unicode MS",serif;pointer-events:none}
+.pc{position:relative;z-index:1;font-size:34px;font-size:clamp(16px,min(8.8vw,48px),64px);line-height:1;font-family:"Noto Sans Symbols 2","Segoe UI Symbol","DejaVu Sans","Arial Unicode MS",serif;pointer-events:none}
 @supports (font-size: 1cqi){
-  .pc{font-size:clamp(22px,9.8cqi,64px)}
+  .pc{font-size:clamp(16px,8.8cqi,64px)}
 }
 .pw{color:#fbfaf7;-webkit-text-stroke:1.2px #222;text-shadow:0 1px 2px rgba(0,0,0,.35)}
 .pb{color:#1c1c1c;text-shadow:0 1px 1px rgba(255,255,255,.2)}
@@ -149,7 +149,7 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 .scratch-box{margin-top:10px;padding-top:9px;border-top:1px solid #2d333b}
 .scratch-hd{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--mute);margin-bottom:4px}
 .scratch-box textarea{width:100%;min-height:54px;background:#14171b;color:var(--ink);border:1px solid #343b44;border-radius:6px;padding:7px 8px;font:13px/1.4 system-ui,sans-serif;resize:vertical}
-.scratch-box textarea:focus{outline:none;border-color:var(--acc)}
+.scratch-box textarea:focus{border-color:var(--acc)}
 .ext-row{display:flex;gap:7px;margin-top:9px;padding-top:9px;border-top:1px solid #2d333b;flex-wrap:wrap}
 .ext-btn{flex:1 1 auto;text-align:center;text-decoration:none;background:#2a3038;color:var(--ink);border:1px solid #3b424d;border-radius:7px;padding:7px 8px;font-size:12px;font-weight:600;cursor:pointer}
 .ext-btn:hover{border-color:var(--acc)}
@@ -748,7 +748,7 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   .ctl-spacer{display:none}
 }
 
-/* Narrow phone micro-tuning (360px single-row header + 6-pill strip) */
+/* Narrow phone micro-tuning (360px single-row header + wrapping 7-pill strip) */
 @media (max-width: 440px){
   #app{
     padding:6px 4px 48px;
@@ -776,10 +776,11 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   .wo-deck{font-size:11px;padding:6px 7px;gap:4px}
 }
 
-/* From Games 4-column top row on >=640px */
+/* From Games flex top row on >=640px (zero trailing gap when #gmClearBtn is hidden) */
 @media (min-width: 640px){
-  #dr-games .gm-top-row{display:grid;grid-template-columns:minmax(160px, 1fr) auto auto auto;gap:6px;align-items:center}
-  #dr-games .gm-top-row #gmUser{grid-column:auto}
+  #dr-games .gm-top-row{display:flex;flex-wrap:nowrap;gap:6px;align-items:center}
+  #dr-games .gm-top-row #gmUser{flex:1 1 160px;min-width:0}
+  #dr-games .gm-top-row button{flex:0 0 auto;white-space:nowrap}
 }
 
 /* Container query for 2x2 Blueprint inside wide tablet right rail */
@@ -877,12 +878,6 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   }
 }
 
-/* Coarse touch devices on tablets get full 44px targets */
-@media (min-width: 720px) and (pointer: coarse){
-  .iconBtn,.pillTog,#modeSeg button,#lineSel,.rm-star,.rm-seg button,.rm-ltier,.act-chip,.gm-chip,.db-done button,.fc-ovr button,.fc-act,.st-sel,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,.st-hz-cram{min-height:44px}
-  .iconBtn,.rm-star{min-width:44px}
-}
-
 /* Compact landscape phones (e.g. 800x360, 844x390) — 12-row sticky split shell */
 @media (min-width: 600px) and (max-height: 500px) and (orientation: landscape){
   #app{
@@ -928,12 +923,18 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   #app > .col-info{grid-column:2;grid-row:11;min-width:0}
   #app > .toolbox{grid-column:1 / -1;grid-row:12;margin-top:8px}
 
+  .rk,.fl{font-size:8px;line-height:1}
   .btns{margin:4px 0 0;gap:4px}
   .btns button{min-height:32px;padding:3px 3px;font-size:11.5px;white-space:nowrap}
   .sc-track{margin:3px 0 0}
   .modal-card.rep-card{max-width:720px;max-height:92vh;max-height:92dvh}
-  .modal-card.wo-card{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px)}
+  .modal-card.wo-card{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px)}
   #gmOut{max-height:70vh;max-height:70dvh}
+}
+
+@media (min-width: 600px) and (max-width: 820px) and (max-height: 500px) and (orientation: landscape){
+  #drillBtns{gap:3px}
+  #drillBtns button{flex:1 1 auto;padding:3px 3px;font-size:10.5px;letter-spacing:-.2px}
 }
 
 @supports (height: 100dvh){
@@ -942,3 +943,15 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   }
 }
 
+/* Coarse touch devices (>=720px, incl. landscape phones >=720px): placed after landscape so targets stay >=44px */
+@media (min-width: 720px) and (pointer: coarse){
+  .iconBtn,.modal-hd .iconBtn,.prof-pill,.tab,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,.btns button,.tb-tabs button,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.drawer input[type=text],.drawer input[type=number],.drawer select,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go,.st-tab,.st-seg-btn,.st-btns button,.st-sel,.st-hz-cram,.set-row select,.set-row button,.rep-presets button,.rm-star,.rm-seg button,.rm-exp,.rm-ltier,.rm-lbar input,.rm-lbar button,#profCustomizeBtn,.prof-add input,.prof-add button,#filt button,#structSel,#q,.act-chip,.act-pre,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,.gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.db-done button,.fc-ovr button,.fc-act,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,#reset{min-height:44px}
+  .iconBtn,.modal-hd .iconBtn,.ctl-row .pillTog,.rm-star,.rm-seg button,.st-hz-cram,.wo-chip,#treeCloseBtn,#stCloseBtn,.st-btns button,.tr-crumb,.tr-sides button{min-width:44px}
+  #reset{display:inline-flex;align-items:center;padding:0 6px}
+}
+
+/* Coarse touch devices on portrait phones & narrow viewports (<720px): full >=44px modal, panel & drawer targets */
+@media (max-width: 719px) and (pointer: coarse){
+  #workoutSheet .iconBtn,#workoutSheet .wo-btn,#workoutSheet .wo-chip,#workoutSheet .wo-chk,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#repModal .rm-exp,#repModal .rm-ltier,#repModal .rep-presets button,#repModal .rm-lbar input,#repModal .rm-lbar button,#profileModal .iconBtn,#profileModal #profCustomizeBtn,#profileModal .prof-add input,#profileModal .prof-add button,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-tab,#statsPanel .st-seg-btn,#statsPanel .st-sel,#statsPanel .st-hz-cram,#statsPanel .st-btns button,#statsPanel .set-row select,#statsPanel .set-row button,#treePanel .tree-hd button,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-item,#treePanel .tree-go,.drawer input[type=text],.drawer input[type=number],.drawer select,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.wo-sh-tog{min-height:44px}
+  #workoutSheet .iconBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#profileModal .iconBtn,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-btns button,#statsPanel .st-hz-cram,#treePanel #treeCloseBtn,#treePanel .tr-crumb,#treePanel .tr-sides button,.wo-chip{min-width:44px}
+}
