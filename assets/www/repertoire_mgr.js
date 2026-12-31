@@ -371,7 +371,7 @@ function buildAISpecText(){
     '#   "remove": ["line_id_to_delete"]',
     '# }',
     '# Option B — Full Repertoire Pack (import via Share & Backup -> Import Pack):',
-    '# { "type": "nara-repertoire-pack", "v": 14, "groups": [{ "id": "dr", "name": "Sicilian Dragon", "side": "b", "lines": [...] }] }',
+    '# { "type": "nara-repertoire-pack", "v": 15, "groups": [{ "id": "dr", "name": "Sicilian Dragon", "side": "b", "lines": [...] }] }',
   ].join('\n');
 }
 
@@ -1112,7 +1112,7 @@ function extractPgnGameId(headers, sans){
     const ccMatch = urlStr.match(/^https?:\/\/(?:[a-z0-9-]+\.)*chess\.com\/game\/(live|daily)\/(\d+)$/i);
     if(ccMatch) return 'cc_' + ccMatch[1].toLowerCase() + '_' + ccMatch[2];
     const seg = urlStr.split('/').pop();
-    if(seg && seg.length >= 4 && !reserved.has(seg.toLowerCase())) return seg;
+    if(seg && seg.length >= 4 && !reserved.has(seg.toLowerCase()) && (typeof isSafeMapKey === 'function' ? isSafeMapKey(seg) : isSafeId(seg))) return seg;
   }
   const basis = [
     hObj.UTCDate || hObj.Date || '',

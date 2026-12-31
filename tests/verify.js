@@ -12784,6 +12784,144 @@ test('Commit A regressions: markStoreDirty backoff, split origin hydration, part
   assert.strictEqual(spRes.drPurged, true, 'bug-2 #7: seedPosM must purge re-imported mv-less Dragon diverged key even with _m33DrReconciled=1');
 });
 
+test('Commit B regressions: P0 altBranch/posKey, requestRestartLine, blur/focus, board-tap resume, 0.1s filter, resetAllSrsData, switchProfile #repModal, Back order, extractPgnGameId & 5 cherry-picks', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    // 1. P0 bug-3 #1: canAutoSwitch clears S.altBranch; #switchBranchBtn validates posKey(S.pos)
+    const sc3d6 = ALL.find(l => l.id === 'sc_3d6');
+    const ph3nc6 = ALL.find(l => l.id === 'ph_3nc6');
+    const divPly = 6;
+    const altMv = ph3nc6.moves[divPly];
+    // Add a 3rd sibling branch so we can set S.altBranch to C then auto-switch to B
+    const origAdded = JSON.parse(JSON.stringify(PATCHES.added || []));
+    const fakeC = { id: 'tmp_alt_c', gid: 'sc', n: 'Temp C', m: '1.e4 e5 2.Nf3 Nc6 3.d4 exd4 4.Nxd4 d6 5.Nc3 Nf6 6.g3', t: 'alt' };
+    PATCHES.added.push(fakeC);
+    rebuildRepertoire();
+    const lB = ALL.find(l => l.id === 'ph_3nc6');
+    const lA = ALL.find(l => l.id === 'sc_3d6');
+    const lC = ALL.find(l => l.id === 'tmp_alt_c');
+    ST[lB.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.mode = 'drill'; S.sel = 'random'; S.hideName = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+    S.line = lA; S.ply = divPly; S.pos = startPos();
+    for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, lA.moves[p]);
+    S.altBranch = { line: lC, move: lC.moves[divPly], nextPly: divPly + 1, transposed: false };
+    attemptMove(altMv.from, altMv.to, altMv.promo);
+    const autoClearedAlt = S.line.id === lB.id && S.altBranch === null;
+    // Direct stale posKey guard on #switchBranchBtn
+    S.line = lA; S.pos = startPos(); S.ply = 0; S.done = false; S.graded = false; S.hideName = false;
+    S.altBranch = { line: lB, move: altMv, nextPly: divPly + 1, transposed: false };
+    render();
+    const sw = $('switchBranchBtn');
+    const posBeforeBad = posKey(S.pos);
+    if (sw && sw.onclick) sw.onclick();
+    const posGuardOk = posKey(S.pos) === posBeforeBad && S.line.id === lA.id && S.altBranch === null;
+    PATCHES.added = origAdded;
+    rebuildRepertoire();
+
+    // 2. bug-3 #3 narrowed: requestRestartLine with orphaned S.usedHint=true & empty touched does NOT set ungradedReplay or claim miss logged
+    S.mode = 'drill'; S.spotDrill = false; S.intro = false; S.extIntro = false; S.done = false; S.graded = false; S.ungradedReplay = false;
+    S.line = sc3d6; S.ply = 1; S.usedHint = true; S.mistakes = 0; S.plyMissed = new Set(); S.plyHinted = new Set();
+    S.restartArmedUntil = now + 5000;
+    requestRestartLine(true);
+    const restartNoFalseMiss = S.ungradedReplay === false && !/Miss logged to FSRS/i.test(S.msg || '');
+
+    // 3. bug-4 #1: window blur pauses, window focus resumes
+    S.sandbox = false; S.uiPauseOverride = false;
+    ['repModal','helpModal','profileModal','workoutSheet','promoModal','treePanel','statsPanel','filterPanel'].forEach(id => { $(id).style.display = 'none'; });
+    S.moveT0 = now - 5000; S.moveHiddenAt = 0; S.lineT0 = now - 5000; S.lineHiddenAt = 0;
+    window.dispatchEvent({ type: 'blur' });
+    const pausedOnBlur = S.moveHiddenAt > 0;
+    window.dispatchEvent({ type: 'focus' });
+    const resumedOnFocus = S.moveHiddenAt === 0;
+
+    // 4. Soft panel/drawer pause + #board pointerdown override (hard modal stays paused)
+    const origQs = document.querySelector;
+    let fakeDrawerOpen = true;
+    document.querySelector = (sel) => (sel === '.drawer.open' && fakeDrawerOpen) ? {} : origQs.call(document, sel);
+    S.uiPauseOverride = false;
+    const softPausedInitially = isDrillUiPaused() === true;
+    S.uiPauseOverride = true;
+    const softResumedByBoard = isDrillUiPaused() === false;
+    $('helpModal').style.display = 'flex';
+    const hardStillPaused = isDrillUiPaused() === true;
+    $('helpModal').style.display = 'none';
+    syncDrillPauseState(true);
+    const forceClearsOverride = S.uiPauseOverride === false && isDrillUiPaused() === true;
+    fakeDrawerOpen = false;
+    document.querySelector = origQs;
+
+    // 5. 0.1s pause-bug artifact filter in computeReflexStats (entries with sec<=1 && maxSec<=0.15 skipped; entries without sec kept)
+    const savedRl = REVLOG;
+    REVLOG = [
+      { ts: now - 3*DAY, id: sc3d6.id, st: 'review', q: 'good', sec: 1, maxSec: 0.1 },
+      { ts: now - 2*DAY, id: sc3d6.id, st: 'review', q: 'good', sec: 1, maxSec: 0.15 },
+      { ts: now - 1*DAY, id: sc3d6.id, st: 'review', q: 'good', sec: 18, maxSec: 5.5 },
+      { ts: now - 5000, id: sc3d6.id, st: 'review', q: 'good', maxSec: 0.1 }
+    ];
+    const rfxFilt = computeReflexStats(now);
+    const reflexFilterOk = rfxFilt.sampleCnt === 2 && rfxFilt.points.some(p => p.raw === 5.5) && rfxFilt.points.some(p => p.raw === 0.1);
+    REVLOG = savedRl;
+
+    // 6. bug-4 #4: resetAllSrsData cancels Blitz, clears DAILY_STAT fields, closes #statsPanel/#treePanel
+    S.mode = 'blitz'; S.blitz.active = true;
+    DAILY_STAT.bypassDay = '2026-12-31'; DAILY_STAT.streak = 9; DAILY_STAT.bonusNew = 3; DAILY_STAT.avgSec = 99; DAILY_STAT.done = 5;
+    $('statsPanel').style.display = 'block'; $('statsTogBtn').classList.add('on');
+    $('treePanel').style.display = 'block';
+    resetAllSrsData();
+    const resetOk = S.mode === 'drill' && !S.blitz.active && DAILY_STAT.bypassDay === '' && DAILY_STAT.streak === 0 &&
+      DAILY_STAT.bonusNew === 0 && DAILY_STAT.done === 0 && DAILY_STAT.avgSec === 50 &&
+      $('statsPanel').style.display === 'none' && !$('statsTogBtn').classList.contains('on') &&
+      $('treePanel').style.display === 'none';
+
+    // 7. bug-4 #5: switchProfile closes #repModal and resets REP_UI
+    $('repModal').style.display = 'flex';
+    REP_UI.open = true; REP_UI.isNewProfile = true;
+    const swProfOk = switchProfile('yatta') !== false && $('repModal').style.display === 'none' && REP_UI.open === false && REP_UI.isNewProfile === false;
+    switchProfile('nara');
+
+    // 8. bug-4 #9: __handleAndroidBack closes #workoutSheet before #repModal
+    $('repModal').style.display = 'flex';
+    $('workoutSheet').style.display = 'flex';
+    const backOrderOk = window.__handleAndroidBack() === true && $('workoutSheet').style.display === 'none' && $('repModal').style.display === 'flex';
+    $('repModal').style.display = 'none';
+
+    // 9. bug-1 #4: extractPgnGameId rejects __proto__/constructor/prototype on non-Lichess URL segments
+    const protoId = extractPgnGameId({ Site: 'https://example.com/games/__proto__' }, ['e4','e5']);
+    const ctorId = extractPgnGameId({ Site: 'https://example.com/games/constructor' }, ['e4','e5']);
+    const extIdOk = protoId !== '__proto__' && ctorId !== 'constructor' && protoId.startsWith('g_');
+
+    // 10. Cherry-picks: pack v15 doc, GAME_REPLAY_CACHE.clear(), resetSrs not persisted, licUrl parity, OVERLAY_RE fallback, old·old badge
+    const specHasV15 = buildAISpecText().includes('"v": 15');
+    let replayCleared = false;
+    if (typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && GAME_REPLAY_CACHE.set) {
+      GAME_REPLAY_CACHE.set('k_test', ['e4']);
+      clearGameCache();
+      replayCleared = GAME_REPLAY_CACHE.size === 0;
+    }
+    const oldBadgeOk = (() => {
+      const uiSrcCheck = ${JSON.stringify(fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8'))};
+      const drSrcCheck = ${JSON.stringify(fs.readFileSync(path.join(WWW, 'drill.js'), 'utf8'))};
+      const fallRe = ${JSON.stringify('/^([gbr]:(?!([a-h][1-8])-\\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/')};
+      const oldBadgeLine = ${JSON.stringify("return '<span class=\"pe-b old\">'+escHtml(st.label)+'</span>';")};
+      return uiSrcCheck.includes('delete cleanU.resetSrs;') &&
+        uiSrcCheck.includes('buildLichessAnalysisUrl(fen, S.line.side)') &&
+        uiSrcCheck.includes(oldBadgeLine) &&
+        (uiSrcCheck.split(fallRe).length - 1) === 2 &&
+        drSrcCheck.includes(fallRe);
+    })();
+
+    return {
+      autoClearedAlt, posGuardOk, restartNoFalseMiss,
+      pausedOnBlur, resumedOnFocus,
+      softPausedInitially, softResumedByBoard, hardStillPaused, forceClearsOverride,
+      reflexFilterOk, resetOk, swProfOk, backOrderOk, extIdOk,
+      specHasV15, replayCleared, oldBadgeOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Commit B regression failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 }).finally(cleanupSharedMainClasses);

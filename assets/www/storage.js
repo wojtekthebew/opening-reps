@@ -1267,6 +1267,7 @@ function saveGameCache(){ markStoreDirty('gameCache'); }
 function clearGameCache(){
   GAME_CACHE = { user: '', games: [], newestTs: 0 };
   GAME_SCAN = null;
+  if(typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && typeof GAME_REPLAY_CACHE.clear === 'function') GAME_REPLAY_CACHE.clear();
   saveGameCache();
 }
 function mergeGamesIntoCache(newGames, user){
@@ -1477,7 +1478,7 @@ let S={
   spotDrill:false, spotQueue:[], spotCur:null, spotCleared:0, spotTotal:0, spotAvail:0, spotScopeLabel:'', spotEndPly:0,
   runUndo:null, lastWrong:null, firstWrong:null, tacDiff:'', learnFocusNote:'',
   treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, treePreviewArrows:null, subtreeFilter:null,
-  planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
+  planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, uiPauseOverride:false, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
   runPreLive:[], runPreAllAuto:false, runNewAutoPks:new Set(), todayDay:'', todayBeforeS:new Map(), todayNewAutoPks:new Set(),
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
   activeGids:PROFILE_PRESETS.nara.slice(), focusGids:['sc','dr'],

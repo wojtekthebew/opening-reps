@@ -1944,6 +1944,7 @@ function computeReflexStats(now){
     if(!e || typeof e !== 'object') continue;
     if(e.st !== 'review' || e.q !== 'good' || e.flag || e.ovr || e.abandoned) continue;
     if(typeof e.maxSec !== 'number' || !Number.isFinite(e.maxSec) || e.maxSec <= 0) continue;
+    if(typeof e.sec === 'number' && Number.isFinite(e.sec) && e.sec <= 1 && e.maxSec <= 0.15) continue;
     const ts = (typeof e.ts === 'number' && Number.isFinite(e.ts)) ? e.ts : 0;
     clean.push({ ts, raw: e.maxSec, idx: i });
   }

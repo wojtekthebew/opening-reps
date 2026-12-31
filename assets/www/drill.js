@@ -313,11 +313,19 @@ function requestRestartLine(forceFull){
 
   if(isDirtyUnfinished){
     penalizeIfDirty();
-    S.forceFullOnce = true;
-    S._keepUngradedReplay = true;
+    if(S.graded){
+      S.forceFullOnce = true;
+      S._keepUngradedReplay = true;
+      setMsg('', '');
+      startLine(false);
+      setMsg('↺ Miss logged to FSRS — replaying from move 1 for practice (ungraded).', 'info');
+      render();
+      return;
+    }
+    if(useFull) S.forceFullOnce = true;
     setMsg('', '');
     startLine(false);
-    setMsg('↺ Miss logged to FSRS — replaying from move 1 for practice (ungraded).', 'info');
+    setMsg('Restarted line from move 1.', '');
     render();
     return;
   }
@@ -937,15 +945,23 @@ function pickLine(nowOpt){
 function isDrillUiPaused(){
   if(typeof document !== 'undefined' && document.visibilityState === 'hidden') return true;
   if(S && S.sandbox) return true;
-  if(typeof document !== 'undefined' && document.querySelector && document.querySelector('.drawer.open')) return true;
-  const ids = ['repModal','helpModal','profileModal','workoutSheet','promoModal','statsPanel','treePanel','filterPanel'];
-  for(let i = 0; i < ids.length; i++){
-    const el = (typeof $ === 'function') ? $(ids[i]) : null;
+  const hardIds = ['repModal','helpModal','profileModal','workoutSheet','promoModal','treePanel'];
+  for(let i = 0; i < hardIds.length; i++){
+    const el = (typeof $ === 'function') ? $(hardIds[i]) : null;
     if(el && el.style && el.style.display && el.style.display !== 'none') return true;
   }
+  const hasDrawer = !!(typeof document !== 'undefined' && document.querySelector && document.querySelector('.drawer.open'));
+  const softIds = ['statsPanel','filterPanel'];
+  let hasSoftPanel = false;
+  for(let i = 0; i < softIds.length; i++){
+    const el = (typeof $ === 'function') ? $(softIds[i]) : null;
+    if(el && el.style && el.style.display && el.style.display !== 'none'){ hasSoftPanel = true; break; }
+  }
+  if(hasDrawer || hasSoftPanel) return !(S && S.uiPauseOverride);
   return false;
 }
 function syncDrillPauseState(forcePause){
+  if(forcePause === true && S) S.uiPauseOverride = false;
   const paused = (forcePause === true) || isDrillUiPaused();
   const now = Date.now();
   if(paused){
@@ -1596,6 +1612,7 @@ function finish(){
       const priorClean = (REVLOG || []).filter(e =>
         e && e.id === S.line.id && !e.abandoned && !e.flag && e.ovr !== 'shaky' &&
         (e.q === 'good' || e.q === 'easy') && (e.mp || 0) === 0 && (e.sec || 0) > 0 &&
+        !(e.sec <= 1 && typeof e.maxSec === 'number' && e.maxSec <= 0.15) &&
         (curSkip > 0 ? e.sk === curSkip : !e.sk)
       );
       const priorCleanCnt = priorClean.length;
@@ -1848,6 +1865,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const canAutoSwitch = !S.workout && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
         (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
       if(canAutoSwitch){
+        S.altBranch=null;
         dismissPromoModal();
         S.token++;
         S.line=alt.line; S.ply=alt.nextPly-1; S.lastId=alt.line.id;
@@ -2543,7 +2561,7 @@ function buildPressureQueue(opts){
 }
 
 // ======================= TRAINING STUDIO WORKOUT ENGINE (PHASE 2: M3) =======================
-const PQ_OVERLAY_RE = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+const PQ_OVERLAY_RE = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
 const PQ_FALLBACK_STRUCTS = ['Carlsbad', 'IQP', 'Closed Center', 'Open Center', 'Maroczy Bind'];
 
 function parsePlanQuizTokens(line){

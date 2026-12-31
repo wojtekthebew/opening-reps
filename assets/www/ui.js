@@ -20,7 +20,7 @@ function clearTreePreviewState(){
 function renderPlanArrows(flip, overrideArrows){
   const svg=$('planSvg');
   if(!svg) return;
-  const re = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+  const re = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
   let tokens;
   let isDragPreview = false;
   if(overrideArrows !== undefined){
@@ -204,11 +204,26 @@ function buildWrongMovesHtml(line, r){
 function resetAllSrsData(){
   if(!confirm('Reset all SRS progress?')) return;
   if(typeof exitWorkout==='function') exitWorkout(true);
-  ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[]; DAILY_STAT.snap=null;
+  if(typeof cancelBlitzRun==='function') cancelBlitzRun();
+  if(S.mode==='blitz'){
+    S.mode='drill';
+    if(document.querySelectorAll) document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
+    if($('blitzHud')) $('blitzHud').style.display='none';
+    if($('blitzOver')) $('blitzOver').style.display='none';
+  }
+  ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[];
+  DAILY_STAT.snap=null; DAILY_STAT.bypassDay=''; DAILY_STAT.streak=0; DAILY_STAT.lastGoalDay=''; DAILY_STAT.bonusDay=''; DAILY_STAT.bonusNew=0; DAILY_STAT.done=0; DAILY_STAT.avgSec=50;
   if(typeof defaultWorkoutRec==='function') WORKOUT_REC = defaultWorkoutRec();
   S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.lastFinish=null; S.runUndo=null;
+  S.uiPauseOverride=false;
   S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
+  if($('statsPanel')) $('statsPanel').style.display='none';
+  if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+  if($('treePanel') && $('treePanel').style.display!=='none'){
+    if(window.__closeTree) window.__closeTree();
+    else { $('treePanel').style.display='none'; clearTreePreviewState(); }
+  }
   if(typeof clearMisclickUndo==='function') clearMisclickUndo(true);
   if(typeof disarmRestartConfirm==='function') disarmRestartConfirm(true);
   if(typeof DIRTY_STORE!=='undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
@@ -217,6 +232,7 @@ function resetAllSrsData(){
   try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
   save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
   if(typeof saveWorkoutRec==='function') saveWorkoutRec();
+  if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   if(GAME_SCAN && typeof refreshLiveScanResolution==='function') refreshLiveScanResolution(GAME_SCAN);
   if(GAME_SCAN && $('gmOut') && $('gmOut').style.display !== 'none') renderGameScan();
   buildTabs(); buildSel(); startLine(true);
@@ -543,6 +559,8 @@ function render(){
       ab.innerHTML=`<button id="switchBranchBtn">Switch to "${escHtml(S.altBranch.line.n)}"</button>`;
       $('switchBranchBtn').onclick=()=>{
         const b=S.altBranch; if(!b || !b.line) return; S.altBranch=null;
+        const expPk = (b.line.keys && b.nextPly > 0) ? b.line.keys[b.nextPly - 1] : '';
+        if(expPk && typeof posKey === 'function' && S.pos && expPk !== posKey(S.pos)){ render(); return; }
         if(typeof dismissPromoModal==='function') dismissPromoModal();
         if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         S.token = (S.token || 0) + 1;
@@ -669,7 +687,9 @@ function render(){
     idea.style.display='block';
     const p=S.line.p;
     const fen = toFEN(S.pos, S.ply);
-    const licUrl = 'https://lichess.org/analysis/standard/'+fen.replace(/ /g,'_')+'?color='+(S.line.side==='w'?'white':'black');
+    const licUrl = (typeof buildLichessAnalysisUrl === 'function')
+      ? buildLichessAnalysisUrl(fen, S.line.side)
+      : ('https://lichess.org/analysis/standard/'+fen.replace(/ /g,'_')+'?color='+(S.line.side==='w'?'white':'black'));
     const curNote = NOTES[S.line.id] || '';
     const head = `<div class="idea-head">
       <div class="idea-tags">
@@ -1889,6 +1909,8 @@ function switchProfile(pid){
     if(window.__syncFilterBtn) window.__syncFilterBtn();
     else if($('filterTogBtn')) $('filterTogBtn').classList.remove('on');
   }
+  if($('repModal')) $('repModal').style.display='none';
+  if(typeof REP_UI !== 'undefined' && REP_UI){ REP_UI.open = false; REP_UI.isNewProfile = false; }
   if($('helpModal')) $('helpModal').style.display='none';
   if($('workoutSheet')) $('workoutSheet').style.display='none';
   if(typeof dismissPromoModal==='function') dismissPromoModal();
@@ -1897,7 +1919,9 @@ function switchProfile(pid){
     document.querySelectorAll('.drawer.open').forEach(d=>d.classList.remove('open'));
     document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(x=>x.classList.remove('on'));
   }
+  S.uiPauseOverride = false;
   if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+  if(typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && typeof GAME_REPLAY_CACHE.clear === 'function') GAME_REPLAY_CACHE.clear();
   clearTreePreviewState(); S.tacDiff=''; S.startReason=''; S.lastFinish=null; S.sessionStats={done:0,lockedIn:0,goalToasted:false}; S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear(); sessionSec=0; sessionLastActiveAt=Date.now(); sessionDayKey=localDayKey(); GAME_SCAN=null;
   loadPrefsForProfile();
   loadStorage();
@@ -2328,6 +2352,7 @@ function wireWorkoutFinishHandlers(idea){
 $('board').addEventListener('pointerdown', e=>{
   if(isTreeOpen()) return;
   if(e.button && e.button !== 0) return;
+  if(S) S.uiPauseOverride = true;
   if(typeof syncDrillPauseState === 'function') syncDrillPauseState(false);
   if(S.restartArmedUntil) disarmRestartConfirm(false);
   const sqEl = e.target.closest('.sq');
@@ -2416,8 +2441,9 @@ $('board').addEventListener('pointerup', e=>{
 });
 $('board').addEventListener('pointercancel', cleanupDrag);
 $('board').addEventListener('lostpointercapture', cleanupDrag);
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden') cleanupDrag(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden'){ if(S) S.uiPauseOverride = false; cleanupDrag(); } });
 window.addEventListener('blur', ()=>{ cleanupDrag(); if(typeof syncDrillPauseState === 'function') syncDrillPauseState(true); });
+window.addEventListener('focus', ()=>{ if(typeof syncDrillPauseState === 'function') syncDrillPauseState(); });
 
 
 $('q').addEventListener('input',renderResults);
@@ -2802,9 +2828,11 @@ $('aiApplyBtn').addEventListener('click',async()=>{
       syncSrsOnLineMoveChange(u.id, oldL ? oldL.m : '', u.m || '', !!u.resetSrs);
     }
     if(u.t && PROFILE_TIERS[u.id] && !swappedToAlt.has(u.id)){ delete PROFILE_TIERS[u.id]; tierCh=true; }
+    const cleanU = Object.assign({}, u);
+    delete cleanU.resetSrs;
     const inAdd=PATCHES.added.find(x=>x.id===u.id);
-    if(inAdd) Object.assign(inAdd, u);
-    else PATCHES.updated[u.id]=Object.assign({}, PATCHES.updated[u.id]||{}, u);
+    if(inAdd) Object.assign(inAdd, cleanU);
+    else PATCHES.updated[u.id]=Object.assign({}, PATCHES.updated[u.id]||{}, cleanU);
   });
   add.forEach(a=>{
     if(!a || typeof a.id !== 'string') return;
@@ -3266,8 +3294,8 @@ if($('repModal')) $('repModal').onclick = e=>{ if(e.target===$('repModal')) clos
 
 window.__handleAndroidBack = function(){
   if($('promoModal') && $('promoModal').style.display!=='none'){ if(typeof dismissPromoModal==='function') dismissPromoModal(); else if($('promoModal').remove) $('promoModal').remove(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
-  if($('repModal') && $('repModal').style.display!=='none'){ closeRepAndRefresh(); return true; }
   if($('workoutSheet') && $('workoutSheet').style.display!=='none'){ closeWorkoutSheet(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
+  if($('repModal') && $('repModal').style.display!=='none'){ closeRepAndRefresh(); return true; }
   if($('profileModal') && $('profileModal').style.display!=='none'){
     if(!SHOW_FIRST_LAUNCH){ $('profileModal').style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); }
     return true;
@@ -3319,6 +3347,7 @@ updateBackupStatus();
     const open = panel.style.display === 'none';
     panel.style.display = open ? 'block' : 'none';
     if(open){
+      if(S) S.uiPauseOverride = false;
       if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree();
       if($('statsPanel')) $('statsPanel').style.display='none';
       if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
@@ -3420,7 +3449,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     S.treePath = validPath;
     const curSide = node.lines.length ? node.lines[0].side : 'w';
     S.treePreviewSide = (isMixed && S.treeSide !== 'all') ? S.treeSide : curSide;
-    const reOv = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+    const reOv = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
     const sameUnansDrill = (S.mode === 'drill' || S.mode === 'blitz') && !S.done && !S.graded && S.line && node.lines.length === 1 && node.lines[0].id === S.line.id;
     if(S.showArrows && !S.workout && !sameUnansDrill && node.lines.length === 1 && validPath.length === node.lines[0].moves.length && node.lines[0].p && Array.isArray(node.lines[0].p.a)){
       const arrows = node.lines[0].p.a.filter(tok => typeof tok === 'string' && reOv.test(tok));
@@ -4080,7 +4109,7 @@ function buildStatsWorkoutPbHtml(){
       if(st.tier==='fixed') return '<span class="pe-b fixed">✓ Fixed</span>';
       if(st.tier==='fresh') return '<span class="pe-b fresh">'+fmtRelDate(st.latest)+'</span>';
       if(st.tier==='cooling') return '<span class="pe-b cooling">'+fmtRelDate(st.latest)+'</span>';
-      return '<span class="pe-b old">'+fmtRelDate(st.latest)+' · old</span>';
+      return '<span class="pe-b old">'+escHtml(st.label)+'</span>';
     };
     const mHtml = mistakes.length ? mistakes.slice(0, 25).map((m, idx)=>{
       const mn = Math.floor(m.ply/2)+1;
@@ -4249,6 +4278,7 @@ function buildStatsWorkoutPbHtml(){
     panel.style.display = open ? 'block' : 'none';
     btn.classList.toggle('on', open);
     if(open){
+      if(S) S.uiPauseOverride = false;
       if($('treePanel') && $('treePanel').style.display!=='none' && window.__closeTree) window.__closeTree();
       if($('filterPanel')){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); }
       renderStatsPanel();
