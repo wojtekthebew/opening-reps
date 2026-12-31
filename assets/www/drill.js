@@ -848,15 +848,23 @@ function pickNewLine(newPool, isMixed, now){
     color = wGids.length ? 'w' : 'b';
   }
   const colorGids = color === 'w' ? wGids : bGids;
-  const focusSet = new Set(Array.isArray(S.focusGids) ? S.focusGids : []);
-  const focused = colorGids.filter(g => focusSet.has(g));
-  const other = colorGids.filter(g => !focusSet.has(g));
+  const urgentColorGids = colorGids.filter(g => {
+    const sc = scoreCache.get(byGid.get(g)[0].id);
+    return !!(sc && sc.urgent);
+  });
   let poolGids;
-  if(focused.length && other.length){
-    const st = (nr.focusStreak && nr.focusStreak[color]) || 0;
-    poolGids = (st < 2) ? focused : other;
+  if(urgentColorGids.length){
+    poolGids = urgentColorGids;
   } else {
-    poolGids = focused.length ? focused : other;
+    const focusSet = new Set(Array.isArray(S.focusGids) ? S.focusGids : []);
+    const focused = colorGids.filter(g => focusSet.has(g));
+    const other = colorGids.filter(g => !focusSet.has(g));
+    if(focused.length && other.length){
+      const st = (nr.focusStreak && nr.focusStreak[color]) || 0;
+      poolGids = (st < 2) ? focused : other;
+    } else {
+      poolGids = focused.length ? focused : other;
+    }
   }
   const recNew = nr.recentNewGids || [];
   const recAny = S.recentGids || [];
@@ -864,6 +872,12 @@ function pickNewLine(newPool, isMixed, now){
   const grps = typeof allGroups === 'function' ? allGroups() : (typeof DATA !== 'undefined' ? DATA : []);
   for(let i = 0; i < grps.length; i++) orderMap.set(grps[i].id, i);
   const rankedGids = poolGids.slice().sort((ga, gb) => {
+    const ua = scoreCache.get(byGid.get(ga)[0].id);
+    const ub = scoreCache.get(byGid.get(gb)[0].id);
+    if(ua.urgent !== ub.urgent) return ua.urgent ? -1 : 1;
+    if(ua.urgent && ub.urgent && Math.abs(ub.hitScore - ua.hitScore) > 1e-6){
+      return ub.hitScore - ua.hitScore;
+    }
     const ra = recNew.indexOf(ga), rb = recNew.indexOf(gb);
     if(ra !== rb){
       if(ra === -1) return -1;
@@ -875,12 +889,6 @@ function pickNewLine(newPool, isMixed, now){
       if(sa === -1) return -1;
       if(sb === -1) return 1;
       return sb - sa;
-    }
-    const ua = scoreCache.get(byGid.get(ga)[0].id);
-    const ub = scoreCache.get(byGid.get(gb)[0].id);
-    if(ua.urgent !== ub.urgent) return ua.urgent ? -1 : 1;
-    if(ua.urgent && ub.urgent && Math.abs(ub.hitScore - ua.hitScore) > 1e-6){
-      return ub.hitScore - ua.hitScore;
     }
     const oa = orderMap.has(ga) ? orderMap.get(ga) : 9999;
     const ob = orderMap.has(gb) ? orderMap.get(gb) : 9999;
@@ -1014,7 +1022,7 @@ function pickLine(nowOpt){
   const localEffCap = tabLocalNewCap(S.tab, now);
   const newCap = snap ? Math.min(localEffCap, snap.newAllow) : localEffCap;
   const budgetOk = !isDueTab || !overBudget();
-  if(newPool.length>0 && getNewToday()<newCap && budgetOk){
+  if(newPool.length>0 && getNewToday(now)<newCap && budgetOk){
     const isMixed = !!(TABS[S.tab] && (TABS[S.tab].isDueTab || S.tab === TABS.length - 1));
     return pickNewLine(newPool, isMixed, now);
   }
@@ -1037,8 +1045,16 @@ function pickLine(nowOpt){
   const unlockedAll=learned.filter(l=>!isLockedLearnCooldown(l) && !isRolledOutLearn(l));
   const allowedOther=otherLearned.filter(l=>!isRolledOutLearn(l));
   const allowedAll=learned.filter(l=>!isRolledOutLearn(l));
-  const otherAny=practiceBase.filter(l=>l.id!==S.lastId && !isRolledOutLearn(l));
-  const pool=unlockedOther.length ? unlockedOther : (unlockedAll.length ? unlockedAll : (allowedOther.length ? allowedOther : (allowedAll.length ? allowedAll : (otherAny.length ? otherAny : lines))));
+  const newCapBlocked = getNewToday(now) >= newCap || !budgetOk;
+  const otherAny=practiceBase.filter(l=>l.id!==S.lastId && !isRolledOutLearn(l) && (!newCapBlocked || !isNew(l)));
+  const pool=unlockedOther.length ? unlockedOther
+    : (unlockedAll.length ? unlockedAll
+      : (allowedOther.length ? allowedOther
+        : (allowedAll.length ? allowedAll
+          : (otherLearned.length ? otherLearned
+            : (learned.length ? learned
+              : (otherAny.length ? otherAny : (newCapBlocked ? [] : lines)))))));
+  if(!pool.length) return null;
   const w=pool.map(l=>{
     const r=recOf(l);
     const curS = Math.max(0.5, r.S || r.ivl || 1);
@@ -1144,7 +1160,7 @@ function captureRunPreSnapshots(line, now, minPly, opts){
   }
 }
 
-function startLine(fresh){
+function startLine(fresh, opts){
   if(S.workout){ exitWorkout(true); }
   dismissPromoModal();
   if(typeof cleanupDrag === 'function') cleanupDrag();
@@ -1152,6 +1168,7 @@ function startLine(fresh){
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
   exitSandbox(true);
+  if(!(opts && opts.keepLesson)) S.lesson = null;
   if(S.spotDrill){
     if((fresh || !S.spotCur) && !S.spotQueue.length){
       const avail = S.spotAvail;
@@ -1868,7 +1885,10 @@ function altLine(m){
   const arr = ACTIVE_POS_INDEX[S.line.side].get(pk) || [];
   const entry = arr.find(e => e.move.from===m.from && e.move.to===m.to && (e.move.promo||'')===(m.promo||''));
   if(!entry) return null;
-  const globalMix = TABS[S.tab] && (TABS[S.tab].isDueTab || S.tab===TABS.length-1);
+  const curTab = TABS[S.tab];
+  const isDueTab = !!(curTab && curTab.isDueTab);
+  const isMixTab = !!(curTab && S.tab === TABS.length - 1 && !curTab.gid && !curTab.isDueTab);
+  const globalMix = isDueTab || isMixTab;
   const cands = entry.lines.filter(x => x.l && x.l.id !== S.line.id && tierOf(x.l)!=='off' && x.nextPly <= x.l.moves.length);
   if(!cands.length) return null;
   let pick = null;
@@ -1876,8 +1896,14 @@ function altLine(m){
     pick = cands.find(x => x.l.gid===S.line.gid && passF(x.l) && tierOf(x.l)==='core')
       || cands.find(x => x.l.gid===S.line.gid && passF(x.l))
       || cands.find(x => x.l.gid===S.line.gid);
+  } else if(isDueTab){
+    pick = cands.find(x => isQueueLine(x.l) && passStruct(x.l))
+      || cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core' && passF(x.l))
+      || cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core')
+      || cands.find(x => isActiveLine(x.l));
   } else {
-    pick = cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core' && passF(x.l))
+    pick = cands.find(x => isActiveLine(x.l) && passStruct(x.l) && (S.filt !== 'core' || isQueueLine(x.l)))
+      || cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core' && passF(x.l))
       || cands.find(x => isActiveLine(x.l) && tierOf(x.l)==='core')
       || cands.find(x => isActiveLine(x.l));
   }
@@ -1996,10 +2022,18 @@ function attemptMove(fromSq, toSq, chosenPromo){
         S.selSq=-1; render();
         return;
       }
+      const curTabSw = TABS[S.tab];
+      const isDueTabSw = !!(curTabSw && curTabSw.isDueTab);
+      const isMixTabSw = !!(curTabSw && S.tab === TABS.length - 1 && !curTabSw.gid && !curTabSw.isDueTab);
+      const altScopeOk = isDueTabSw
+        ? (isQueueLine(alt.line) && passStruct(alt.line))
+        : (isMixTabSw
+          ? (passStruct(alt.line) && (S.filt !== 'core' || isQueueLine(alt.line)))
+          : passF(alt.line));
       const altRec = recOf(alt.line);
       const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
       const canAutoSwitch = !S.workout && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
+        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && altScopeOk && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
       if(canAutoSwitch){
         S.altBranch=null;
         dismissPromoModal();
@@ -2018,14 +2052,22 @@ function attemptMove(fromSq, toSq, chosenPromo){
             Object.keys(S.plyFailCnt||{}).forEach(k=>{ if(+k < alt.nextPly-1) nf[k] = S.plyFailCnt[k]; });
             Object.keys(S.plyHintLevel||{}).forEach(k=>{ if(+k < alt.nextPly-1) nh[k] = S.plyHintLevel[k]; });
             S.plyFailCnt = nf; S.plyHintLevel = nh;
-            S.moveTimes = (S.moveTimes||[]).filter(t=>t.ply < alt.nextPly-1);
-            S.plyTimeRecorded = new Set([...(S.plyTimeRecorded||[])].filter(p=>p < alt.nextPly-1));
+            S.moveTimes = (S.moveTimes||[]).filter(t=>t.ply <= alt.nextPly-1).map(t => (t.ply === alt.nextPly-1 ? { ...t, san: (alt.line && alt.line.sans && alt.line.sans[t.ply]) || t.san } : t));
+            S.plyTimeRecorded = new Set([...(S.plyTimeRecorded||[])].filter(p=>p <= alt.nextPly-1));
             S.lineHighlights = (S.lineHighlights||[]).filter(h=>h && typeof h.ply === 'number' && h.ply < alt.nextPly-1);
           }
           S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
         captureRunPreSnapshots(S.line, Date.now(), alt.transposed ? (alt.nextPly - 1) : S.autoTo, { preserveSharedPreAuto: !alt.transposed, sharedBeforePly: alt.nextPly - 1 });
-        S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), addedTodayAuto:new Set(), stExisted:!!ST[S.line.id] };
+        const prevUndo = (!alt.transposed && S.runUndo) ? S.runUndo : null;
+        S.runUndo={
+          lineId:S.line.id,
+          posM: prevUndo && prevUndo.posM instanceof Map ? prevUndo.posM : new Map(),
+          posErr: prevUndo && prevUndo.posErr instanceof Map ? prevUndo.posErr : new Map(),
+          pm: new Map(),
+          addedTodayAuto: prevUndo && prevUndo.addedTodayAuto instanceof Set ? prevUndo.addedTodayAuto : new Set(),
+          stExisted:!!ST[S.line.id]
+        };
         S.lastWrong=null; S.tacDiff='';
         if(alt.transposed || (S.firstWrong && S.firstWrong.ply >= alt.nextPly - 1)) S.firstWrong=null;
         setMsg('✅ '+alt.line.sans[S.ply]+tagTr+alt.line.n+'")','ok');

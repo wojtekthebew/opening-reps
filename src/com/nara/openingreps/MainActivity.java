@@ -32,9 +32,12 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -871,15 +874,27 @@ public class MainActivity extends Activity {
     static final class SnapshotKvSummary {
         final boolean valid;
         final int kvCount;
+        final Set<String> allStKeys;
+        final Set<String> nonEmptyStKeys;
         final boolean hasAnyStKey;
         final boolean hasNonEmptySt;
 
-        SnapshotKvSummary(boolean valid, int kvCount, boolean hasAnyStKey, boolean hasNonEmptySt) {
+        SnapshotKvSummary(boolean valid, int kvCount, Set<String> allStKeys, Set<String> nonEmptyStKeys) {
             this.valid = valid;
             this.kvCount = kvCount;
-            this.hasAnyStKey = hasAnyStKey;
-            this.hasNonEmptySt = hasNonEmptySt;
+            this.allStKeys = (allStKeys != null) ? allStKeys : Collections.<String>emptySet();
+            this.nonEmptyStKeys = (nonEmptyStKeys != null) ? nonEmptyStKeys : Collections.<String>emptySet();
+            this.hasAnyStKey = !this.allStKeys.isEmpty();
+            this.hasNonEmptySt = !this.nonEmptyStKeys.isEmpty();
         }
+    }
+
+    private static boolean isStrictStKey(String k) {
+        if (k == null || !k.startsWith("reps.p.") || !k.endsWith(".st") || k.length() <= 10) {
+            return false;
+        }
+        String pid = k.substring(7, k.length() - 3);
+        return !pid.isEmpty() && pid.indexOf('.') < 0;
     }
 
     private static boolean isNonEmptyJsonObject(String raw) {
@@ -899,20 +914,20 @@ public class MainActivity extends Activity {
 
         SnapshotKvSummary inspect() {
             skipWs();
-            if (pos >= len || s.charAt(pos) != '{') return new SnapshotKvSummary(false, 0, false, false);
+            if (pos >= len || s.charAt(pos) != '{') return new SnapshotKvSummary(false, 0, null, null);
             pos++;
             skipWs();
             if (pos < len && s.charAt(pos) == '}') {
                 pos++;
-                return new SnapshotKvSummary(true, 0, false, false);
+                return new SnapshotKvSummary(true, 0, null, null);
             }
             SnapshotKvSummary lastKv = null;
             while (pos < len) {
                 skipWs();
                 String key = readJsonString();
-                if (key == null) return new SnapshotKvSummary(false, 0, false, false);
+                if (key == null) return new SnapshotKvSummary(false, 0, null, null);
                 skipWs();
-                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, false, false);
+                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, null, null);
                 pos++;
                 skipWs();
                 if ("kv".equals(key)) {
@@ -921,68 +936,68 @@ public class MainActivity extends Activity {
                         if (!sub.valid) return sub;
                         lastKv = sub;
                     } else {
-                        if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, false, false);
-                        lastKv = new SnapshotKvSummary(true, 0, false, false);
+                        if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, null, null);
+                        lastKv = new SnapshotKvSummary(true, 0, null, null);
                     }
                 } else {
-                    if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, false, false);
+                    if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, null, null);
                 }
                 skipWs();
-                if (pos >= len) return new SnapshotKvSummary(false, 0, false, false);
+                if (pos >= len) return new SnapshotKvSummary(false, 0, null, null);
                 char next = s.charAt(pos);
                 if (next == '}') {
                     pos++;
-                    return lastKv != null ? lastKv : new SnapshotKvSummary(true, 0, false, false);
+                    return lastKv != null ? lastKv : new SnapshotKvSummary(true, 0, null, null);
                 }
-                if (next != ',') return new SnapshotKvSummary(false, 0, false, false);
+                if (next != ',') return new SnapshotKvSummary(false, 0, null, null);
                 pos++;
             }
-            return new SnapshotKvSummary(false, 0, false, false);
+            return new SnapshotKvSummary(false, 0, null, null);
         }
 
         private SnapshotKvSummary inspectKvObject() {
             pos++; // '{'
             skipWs();
             int kvCount = 0;
-            boolean hasAnyStKey = false;
-            boolean hasNonEmptySt = false;
+            Set<String> allStKeys = new HashSet<String>();
+            Set<String> nonEmptyStKeys = new HashSet<String>();
             if (pos < len && s.charAt(pos) == '}') {
                 pos++;
-                return new SnapshotKvSummary(true, 0, false, false);
+                return new SnapshotKvSummary(true, 0, allStKeys, nonEmptyStKeys);
             }
             while (pos < len) {
                 skipWs();
                 String k = readJsonString();
-                if (k == null) return new SnapshotKvSummary(false, 0, false, false);
+                if (k == null) return new SnapshotKvSummary(false, 0, null, null);
                 skipWs();
-                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, false, false);
+                if (pos >= len || s.charAt(pos) != ':') return new SnapshotKvSummary(false, 0, null, null);
                 pos++;
                 skipWs();
                 kvCount++;
-                boolean isStKey = k.startsWith("reps.p.") && k.endsWith(".st");
+                boolean isStKey = isStrictStKey(k);
                 if (pos < len && s.charAt(pos) == '"') {
                     String val = readJsonString();
-                    if (val == null) return new SnapshotKvSummary(false, 0, false, false);
+                    if (val == null) return new SnapshotKvSummary(false, 0, null, null);
                     if (isStKey) {
-                        hasAnyStKey = true;
+                        allStKeys.add(k);
                         if (isNonEmptyJsonObject(val)) {
-                            hasNonEmptySt = true;
+                            nonEmptyStKeys.add(k);
                         }
                     }
                 } else {
-                    if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, false, false);
+                    if (!skipJsonValue()) return new SnapshotKvSummary(false, 0, null, null);
                 }
                 skipWs();
-                if (pos >= len) return new SnapshotKvSummary(false, 0, false, false);
+                if (pos >= len) return new SnapshotKvSummary(false, 0, null, null);
                 char next = s.charAt(pos);
                 if (next == '}') {
                     pos++;
-                    return new SnapshotKvSummary(true, kvCount, hasAnyStKey, hasNonEmptySt);
+                    return new SnapshotKvSummary(true, kvCount, allStKeys, nonEmptyStKeys);
                 }
-                if (next != ',') return new SnapshotKvSummary(false, 0, false, false);
+                if (next != ',') return new SnapshotKvSummary(false, 0, null, null);
                 pos++;
             }
-            return new SnapshotKvSummary(false, 0, false, false);
+            return new SnapshotKvSummary(false, 0, null, null);
         }
 
         private void skipWs() {
@@ -1068,10 +1083,16 @@ public class MainActivity extends Activity {
         if (existingJson == null || existingJson.isEmpty() || !isValidJsonObject(existingJson)) return false;
         if (newJson == null || newJson.isEmpty() || !isValidJsonObject(newJson)) return true;
         SnapshotKvSummary existingSummary = new SnapshotKvInspector(existingJson).inspect();
-        if (!existingSummary.valid || !existingSummary.hasNonEmptySt) return false;
+        if (!existingSummary.valid || existingSummary.nonEmptyStKeys.isEmpty()) return false;
         SnapshotKvSummary nextSummary = new SnapshotKvInspector(newJson).inspect();
-        if (!nextSummary.valid) return true;
-        return nextSummary.kvCount == 0 || !nextSummary.hasAnyStKey;
+        if (!nextSummary.valid || nextSummary.kvCount == 0) return true;
+        for (String stKey : existingSummary.nonEmptyStKeys) {
+            if (!nextSummary.allStKeys.contains(stKey)) return true;
+        }
+        if (existingSummary.nonEmptyStKeys.size() > 1 && nextSummary.nonEmptyStKeys.isEmpty()) {
+            return true;
+        }
+        return false;
     }
 
     static String writeSnapshotAtomicallyLocked(File target, String currentCached, String newPayload, boolean force, AtomicFileOps ops) {

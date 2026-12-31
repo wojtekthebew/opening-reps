@@ -233,6 +233,8 @@ function resetAllSrsData(){
   try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
   save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
   if(typeof saveWorkoutRec==='function') saveWorkoutRec();
+  if(typeof flushDirtyStorageNow==='function') flushDirtyStorageNow();
+  if(typeof flushNativeMirrorNow==='function') flushNativeMirrorNow(true);
   if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   if(GAME_SCAN && typeof refreshLiveScanResolution==='function') refreshLiveScanResolution(GAME_SCAN);
   if(GAME_SCAN && $('gmOut') && $('gmOut').style.display !== 'none') renderGameScan();
@@ -390,6 +392,9 @@ function render(){
     }
     const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
     const tacTxt = (tacAllowed && typeof S.tacDiff === 'string') ? S.tacDiff : '';
+    if(!noteTxt && !tacTxt && !S.sandbox && S.mode === 'learn' && !(S.workout && !S.workout.over) && !(S.lesson && !S.lesson.revealed) && S.ply <= (S.line.bp || 2) && S.line.i){
+      noteTxt = 'Line goal: ' + S.line.i;
+    }
     mnBox.textContent = '';
     if(noteTxt || tacTxt){
       mnBox.style.display = 'block';
@@ -727,7 +732,7 @@ function render(){
           <div class="bp-item"><span class="bp-lbl rte">♞ Piece Routes &amp; Targets</span>${escHtml(p.r)}</div>
           <div class="bp-item"><span class="bp-lbl wat">⚠️ Watch Out For</span>${escHtml(p.w)}</div>
         </div>
-        <div class="legend"><span>🟢 Pawn break</span><span>🔵 Piece route</span><span>🔴 Target square</span></div>` : '') +
+        <div class="legend"><span>🟢 Pawn break</span><span>🔵 Piece route</span><span>🔴 Target square</span></div>` : (S.planOpen ? `<div class="recap" style="color:var(--mute)">No structure blueprint recorded yet - see the recap above.</div>` : '')) +
         `<div class="scratch-box">
           <div class="scratch-hd"><span>📝 My Scratchpad (saved offline)</span><span id="scratchSaved" style="color:var(--ok)"></span></div>
           <textarea id="scratchTa" placeholder="Jot mnemonics, traps to remember, or 'check with Stockfish later'..."></textarea>
@@ -978,7 +983,12 @@ function updateBackupStatus(){
   const el = $('bakStatus');
   if(!el) return;
   let ts = 0;
-  try{ ts = +(localStorage.getItem(lastBakKey()) || 0); }catch(e){}
+  if(typeof pendingLastBakByProfile !== 'undefined' && pendingLastBakByProfile && pendingLastBakByProfile.has(PROFILE_ID)){
+    ts = +(pendingLastBakByProfile.get(PROFILE_ID) || 0);
+  }
+  if(!ts){
+    try{ ts = +(localStorage.getItem(lastBakKey()) || 0); }catch(e){}
+  }
   const span = el.querySelector('span');
   if(!ts){
     el.classList.add('warn');
@@ -1087,10 +1097,14 @@ function renderActiveMixChips(){
         return escHtml(c.a.group)+' ('+mv+' '+escHtml(c.sanA)+') vs '+escHtml(c.b.group)+' ('+mv+' '+escHtml(c.sanB)+')';
       }).join(' · ')+(conflicts.length>3?' (+'+(conflicts.length-3)+' more)':'')+'</div>'
     : '';
+  const naraMeta = (typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && PROFILE_PRESET_META.nara) || null;
+  const yattaMeta = (typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && PROFILE_PRESET_META.yatta) || null;
+  const naraLbl = (naraMeta && (naraMeta.label || naraMeta.shortLabel)) || '♞ Nara (Scotch+Dragon)';
+  const yattaLbl = (yattaMeta && (yattaMeta.label || yattaMeta.shortLabel)) || '🐉 Yatta (Italian+Dragon)';
   box.innerHTML = `<div class="act-mix-hd"><span>Active Openings (${escHtml(currentProfile().name)})</span><span>${S.activeGids.length}/${allG.length}</span></div>` +
     `<div class="act-presets">` +
-      `<button class="act-pre" data-pre="nara">♞ Nara (Scotch+Dragon)</button>` +
-      `<button class="act-pre" data-pre="yatta">🐉 Yatta (Italian+Dragon)</button>` +
+      `<button class="act-pre" data-pre="nara">${escHtml(naraLbl)}</button>` +
+      `<button class="act-pre" data-pre="yatta">${escHtml(yattaLbl)}</button>` +
       `<button class="act-pre" data-pre="all">All</button>` +
       `<button class="act-pre" id="mixCustomizeBtn" style="color:var(--acc);border-color:rgba(227,168,87,.5)">✏️ Pick Core &amp; Sidelines</button>` +
     `</div>` + warnHtml +
@@ -1104,7 +1118,15 @@ function renderActiveMixChips(){
   const applyChange = () => {
     penalizeIfDirty();
     S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
-    savePrefs(); rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+    S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
+    if(typeof clearTreePreviewState === 'function') clearTreePreviewState();
+    savePrefs(); rebuildRepertoire();
+    if(GAME_SCAN && typeof recomputeGameScan === 'function') recomputeGameScan();
+    refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
+    if($('treePanel') && $('treePanel').style.display !== 'none' && typeof renderTreePanel === 'function'){
+      renderTreePanel();
+      if(window.__syncTreeBoard) window.__syncTreeBoard();
+    }
     if($('gmOut') && $('gmOut').style.display !== 'none') refreshGameScanAfterChange();
     if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
   };
@@ -1118,9 +1140,17 @@ function renderActiveMixChips(){
   box.querySelectorAll('[data-pre]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.pre;
-      if(k==='nara'){ S.focusGids = ['sc','dr']; applyPreset(PROFILE_PRESETS.nara); }
-      else if(k==='yatta'){ S.focusGids = []; applyPreset(PROFILE_PRESETS.yatta); }
-      else applyPreset(allG.map(g=>g.id));
+      const validGids = new Set(allG.map(g=>g.id));
+      if(k==='nara' || k==='yatta'){
+        if(typeof applyProfilePreset === 'function'){
+          if(applyProfilePreset(k, { resetTiers: 'ask', validGids })) applyChange();
+        } else {
+          S.focusGids = k==='nara' ? ['sc','dr'] : [];
+          applyPreset(PROFILE_PRESETS[k]);
+        }
+      } else {
+        applyPreset(allG.map(g=>g.id));
+      }
     };
   });
   box.querySelectorAll('[data-act-gid]').forEach(b=>{
@@ -1142,11 +1172,18 @@ function renderActiveMixChips(){
     PATCHES.groups = PATCHES.groups || [];
     PATCHES.groups.push({id:slug, name, side, lines:[]});
     if(!S.activeGids.includes(slug)) S.activeGids.push(slug);
+    S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
+    if(typeof clearTreePreviewState === 'function') clearTreePreviewState();
     savePatches(); savePrefs(); rebuildRepertoire();
+    if(GAME_SCAN && typeof recomputeGameScan === 'function') recomputeGameScan();
     if(typeof refreshPgnGrp==='function') refreshPgnGrp();
     if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
     renderActiveMixChips(); S.tab = tabIndexForGid(slug);
     buildTabs(); buildStructSel(); buildSel();
+    if($('treePanel') && $('treePanel').style.display !== 'none' && typeof renderTreePanel === 'function'){
+      renderTreePanel();
+      if(window.__syncTreeBoard) window.__syncTreeBoard();
+    }
     setMsg(`✅ Added opening tab "${name}"`,'ok'); startLine(true);
   };
 }
@@ -1806,7 +1843,10 @@ function renderProfileModal(welcome){
   $('profCloseBtn').style.display = welcome ? 'none' : '';
   list.innerHTML = PROFILES.list.map(p=>{
     const on = !welcome && p.id === PROFILE_ID;
-    const desc = p.preset==='nara' ? 'Scotch + Sicilian Dragon' : (p.preset==='yatta' ? 'Italian + Sicilian Dragon + Scandi/French/Alapin' : 'Custom repertoire');
+    const pKeyMeta = p.preset || p.id;
+    const hasPresetMeta = typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && typeof hasOwn === 'function' && hasOwn(PROFILE_PRESET_META, pKeyMeta);
+    const meta = (hasPresetMeta && typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta(pKeyMeta) : null;
+    const desc = (meta && meta.desc) ? meta.desc : (p.preset==='nara' ? 'Scotch + Sicilian Dragon + active mix' : (p.preset==='yatta' ? 'Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro' : 'Custom repertoire'));
     return '<button class="prof-card'+(on?' on':'')+'" data-pid="'+escHtml(p.id)+'">' +
       '<span class="p-ico">'+escHtml(p.icon||'♟')+'</span>' +
       '<div class="p-meta"><div class="p-name">'+escHtml(p.name)+'</div><div class="p-desc">'+escHtml(desc)+' · '+escHtml(profileStatsSummary(p.id))+'</div></div>' +
@@ -1856,12 +1896,27 @@ function flushSwitch(){
 }
 function switchProfile(pid){
   if(!PROFILES.list.some(p=>p.id===pid)) return false;
-  if(pid===PROFILE_ID) return guardSameProfileSwitch();
-  if(!flushSwitch()) return false;
-  penalizeIfDirty();
-  if(!flushSwitch()) return false;
-  exitSandbox(true); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
-  PROFILE_ID = pid; PROFILES.active = pid; saveProfiles();
+  if(SHOW_FIRST_LAUNCH){
+    if(pid===PROFILE_ID){
+      SHOW_FIRST_LAUNCH = false;
+      saveProfiles(); savePrefs();
+      if(typeof seedPosM==='function') seedPosM();
+      saveDailyStat();
+      return true;
+    }
+    SHOW_FIRST_LAUNCH = false;
+    if(typeof cancelDiskSaveTimer==='function') cancelDiskSaveTimer();
+    exitSandbox(true); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+    PROFILE_ID = pid; PROFILES.active = pid; saveProfiles();
+  } else {
+    if(pid===PROFILE_ID) return guardSameProfileSwitch();
+    if(!flushSwitch()) return false;
+    penalizeIfDirty();
+    if(!flushSwitch()) return false;
+    if(typeof cancelDiskSaveTimer==='function') cancelDiskSaveTimer();
+    exitSandbox(true); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+    PROFILE_ID = pid; PROFILES.active = pid; saveProfiles();
+  }
   if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.has('profiles')){
     showToast('Warning: could not persist active profile switch');
   }
@@ -1884,7 +1939,7 @@ function switchProfile(pid){
     if(S.blitz.usedIds && typeof S.blitz.usedIds.clear==='function') S.blitz.usedIds.clear();
     else S.blitz.usedIds=new Set();
   }
-  S.tab=0; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.treeView='tree'; S.treeContrast=null; S.lesson=null; S.subtreeFilter=null;
+  S.tab=0; S.lastId=null; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.treeView='tree'; S.treeContrast=null; S.lesson=null; S.subtreeFilter=null;
   if($('q')) $('q').value='';
   if($('results')){ $('results').style.display='none'; $('results').innerHTML=''; }
   RES=[];
@@ -3226,12 +3281,13 @@ $('clearPatchBtn').addEventListener('click',async()=>{
   S.retryQ=[]; S.retryQueuedAt={}; S.retryPly={}; S.retryLeft={};
   if(S.spotOnly && S.spotOnly.clear) S.spotOnly.clear();
   if(typeof clearSubtreeFilter==='function') clearSubtreeFilter(); else S.subtreeFilter=null;
-  S.treePath=[]; clearTreePreviewState();
+  S.treePath=[]; S.treeView='tree'; S.treeContrast=null; S.lesson=null; clearTreePreviewState();
   PATCHES={added:[],updated:{},removed:[],groups:[]}; savePatches();
   const validGids = new Set(DATA.map(g=>g.id));
   S.activeGids = S.activeGids.filter(id=>validGids.has(id));
   if(Array.isArray(S.focusGids)) S.focusGids = S.focusGids.filter(id=>validGids.has(id));
-  const presetKey = (currentProfile() && currentProfile().preset) || 'nara';
+  const prof = currentProfile();
+  const presetKey = (prof && (prof.preset || prof.id)) || 'nara';
   if(!S.activeGids.length) S.activeGids = (PROFILE_PRESETS[presetKey] || PROFILE_PRESETS.nara).filter(id=>validGids.has(id));
   if(!S.activeGids.length && DATA.length) S.activeGids = [DATA[0].id];
   savePrefs();
@@ -3347,7 +3403,7 @@ migrateSt18();
 migrateSt23();
 rebuildRepertoire();
 migratePosKeysForLegalEp();
-seedPosM();
+if(!SHOW_FIRST_LAUNCH) seedPosM();
 function refreshPgnGrp(){ const el=$('pgnGrp'); if(!el) return; const cur=el.value; el.innerHTML = allGroups().map(g=>'<option value="'+escHtml(g.id)+'">'+(g.side==='w'?'♙ ':'♟ ')+escHtml(g.name)+'</option>').join(''); if(cur) el.value=cur; } refreshPgnGrp();
 
 refreshPgnExpScope();
@@ -4251,25 +4307,25 @@ function buildStatsWorkoutPbHtml(){
         '<div class="set-row"><div><div class="set-lbl">Spar Difficulty (Stockfish)</div><div class="set-sub">Sandbox analysis always stays full strength</div></div>' +
           '<select id="setSpar">'+Object.entries(SPAR_LEVELS).map(([k,v])=>'<option value="'+escHtml(k)+'" '+(S.sparDiff===k?'selected':'')+'>'+escHtml(v.label)+'</option>').join('')+'</select></div>' +
         '<div class="set-row"><div><div class="set-lbl">Hide Line Name in Drill</div><div class="set-sub">Avoids spoiling the tactic before you play</div></div>' +
-          '<button id="setHide">'+((S.hideName)?'ON':'OFF')+'</button></div>' +
+          '<button id="setHide" type="button" aria-pressed="'+(S.hideName?'true':'false')+'">'+((S.hideName)?'ON':'OFF')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Auto-Next on Clean Lines</div><div class="set-sub">Advances automatically after known clean lines</div></div>' +
-          '<button id="setAutoNext">'+((S.autoNext)?'ON':'OFF')+'</button></div>' +
+          '<button id="setAutoNext" type="button" aria-pressed="'+(S.autoNext?'true':'false')+'">'+((S.autoNext)?'ON':'OFF')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Show Plan Card After Line</div><div class="set-sub">Always visible vs one tap to expand</div></div>' +
-          '<button id="stPlans">'+(S.showPlans?'Shown':'Collapsed')+'</button></div>' +
+          '<button id="stPlans" type="button" aria-pressed="'+(S.showPlans?'true':'false')+'">'+(S.showPlans?'Shown':'Collapsed')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Target Retention (FSRS)</div><div class="set-sub">Controls spacing between reviews (90% balanced)</div></div>' +
           '<select id="setFsrsRet">'+[[0.85,'85% · Light'],[0.90,'90% · Balanced'],[0.93,'93% · Sharp']].map(([v,lbl])=>'<option value="'+v+'" '+(Math.abs(ankiCfg().fsrsRet-v)<0.01?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
         '<div class="set-row"><div><div class="set-lbl">Lock-In Step</div><div class="set-sub">Short-term lock-in check (full pass from move 1)</div></div>' +
           '<select id="setAnkiSteps">'+[['10','10m'],['15','15m'],['1,10','1m, 10m']].map(([v,lbl])=>'<option value="'+v+'" '+((ankiCfg().learnSteps.join(',')===v)?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
         '<div class="set-row"><div><div class="set-lbl">Hesitation Nudge (≥12s)</div><div class="set-sub">Softly downgrade mature clean lines after a long freeze</div></div>' +
-          '<button id="setHesNudge">'+(ankiCfg().hesitationNudge?'ON':'Display Only')+'</button></div>' +
+          '<button id="setHesNudge" type="button" aria-pressed="'+(ankiCfg().hesitationNudge?'true':'false')+'">'+(ankiCfg().hesitationNudge?'ON':'Display Only')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Load-balance review dates</div><div class="set-sub">Spread due dates across quieter nearby days</div></div>' +
           '<button id="setLoadBalance" type="button" aria-pressed="'+(ankiCfg().loadBalance?'true':'false')+'">'+(ankiCfg().loadBalance?'ON':'OFF')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Haptics (vibration)</div><div class="set-sub">Subtle tap feedback independent of sound mute</div></div>' +
           '<button id="setHaptics" type="button" aria-pressed="'+(S.haptics!==false?'true':'false')+'">'+(S.haptics!==false?'ON':'OFF')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Core &amp; Sidelines</div><div class="set-sub">Pick openings &amp; individual lines for '+escHtml(currentProfile().name)+'</div></div>' +
           '<button id="setCustomizeBtn">✏️ Customize</button></div>' +
-        '<div class="set-row"><div><div class="set-lbl">Advanced Tools</div><div class="set-sub">Show PGN Study &amp; Share/Backup drawers</div></div>' +
-          '<button id="setAdvTools">'+(S.advTools?'ON':'OFF')+'</button></div>';
+        '<div class="set-row"><div><div class="set-lbl">Advanced Tools</div><div class="set-sub">Show or hide PGN Study</div></div>' +
+          '<button id="setAdvTools" type="button" aria-pressed="'+(S.advTools?'true':'false')+'">'+(S.advTools?'ON':'OFF')+'</button></div>';
       const refocusSettings = id => {
         const stTop = panel.scrollTop || 0;
         renderStatsPanel();
@@ -4629,7 +4685,18 @@ renderActiveMixChips();
   const modal=$('profileModal');
   if($('profileBtn')) $('profileBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; renderProfileModal(false); modal.style.display='flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   if($('profCloseBtn')) $('profCloseBtn').onclick=()=>{ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
-  if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; modal.style.display='none'; openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{
+    if(SHOW_FIRST_LAUNCH){
+      SHOW_FIRST_LAUNCH = false;
+      saveProfiles(); savePrefs();
+      if(typeof seedPosM==='function') seedPosM();
+      saveDailyStat();
+    }
+    if(S) S.uiPauseOverride = false;
+    modal.style.display='none';
+    openRepCustomizer(false);
+    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+  };
   if(modal) modal.onclick=e=>{ if(e.target===modal && !SHOW_FIRST_LAUNCH){ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   if($('addProfBtn')) $('addProfBtn').onclick=()=>{
     const name=($('newProfName').value||'').trim();

@@ -3850,7 +3850,7 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
             const bad = [];
             const sel = isWide
                 ? '.iconBtn,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,#drillBtns button,#workoutBtn,.prof-pill,.tab,.tb-tabs button'
-                : '#drillBtns button';
+                : '#drillBtns button,.tb-tabs button';
             const minWSel = '.iconBtn,.ctl-row .pillTog';
             document.querySelectorAll(sel).forEach(el => {
                 const cs = getComputedStyle(el);
@@ -4369,6 +4369,330 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
     context.close()
 
 
+def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None):
+    print("\n=== Chrome E2E Yatta Cold-Start, p-less/c-less UI & Cross-Profile REPS_V4 ===")
+    errors = []
+    bad_http = []
+    console_errs = []
+    req_failed = []
+    lichess_api_reqs = []
+    dialog_mode = ["accept"]
+    context = browser.new_context(viewport={"width": 360, "height": 800}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("dialog", lambda d: d.accept() if dialog_mode[0] == "accept" else d.dismiss())
+
+    def check(name, cond, detail=""):
+        if cond:
+            print(f"  PASS: {name}" + (f" ({detail})" if detail else ""))
+        else:
+            msg = f"FAIL [yatta-coldstart] {name}: {detail}"
+            if failures is not None:
+                print(f"  {msg}")
+                failures.append(msg)
+            else:
+                context.close()
+                raise AssertionError(msg)
+
+    page.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+
+    before_pick = page.evaluate(
+        """() => {
+            const m = document.getElementById('profileModal');
+            const yCard = document.querySelector('#profList [data-pid="yatta"]');
+            return {
+                modalVisible: !!(m && m.style.display !== 'none'),
+                naraKeys: Object.keys(localStorage).filter(k => k.startsWith('reps.p.nara.')),
+                yattaDesc: yCard ? (yCard.textContent || '') : ''
+            };
+        }"""
+    )
+    check(
+        "Cold-start before Yatta pick has 0 reps.p.nara.* keys and unified Yatta desc",
+        before_pick["modalVisible"]
+        and len(before_pick["naraKeys"]) == 0
+        and "Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro" in before_pick["yattaDesc"],
+        str(before_pick),
+    )
+
+    page.click('#profList [data-pid="yatta"]')
+    page.wait_for_timeout(200)
+    after_pick = page.evaluate(
+        """() => {
+            const bakBtn = document.querySelector('.tb-tabs button[data-dr="bak"]');
+            const pgnBtn = document.querySelector('.tb-tabs button[data-dr="pgn"]');
+            const bakCs = bakBtn ? getComputedStyle(bakBtn) : null;
+            const pgnCs = pgnBtn ? getComputedStyle(pgnBtn) : null;
+            const bakH = bakBtn ? bakBtn.getBoundingClientRect().height : 0;
+            return {
+                pid: PROFILE_ID,
+                naraKeys: Object.keys(localStorage).filter(k => k.startsWith('reps.p.nara.')),
+                advTools: S.advTools,
+                focusGids: S.focusGids,
+                bakVisible: !!(bakCs && bakCs.display !== 'none' && bakCs.visibility !== 'hidden'),
+                bakH,
+                pgnHidden: !!(pgnCs && pgnCs.display === 'none'),
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    check(
+        "Cold-start Yatta pick leaves 0 reps.p.nara.* keys, advTools=false, focusGids=[], bak visible >=44px, pgn hidden",
+        after_pick["pid"] == "yatta"
+        and len(after_pick["naraKeys"]) == 0
+        and after_pick["advTools"] is False
+        and after_pick["focusGids"] == []
+        and after_pick["bakVisible"]
+        and after_pick["bakH"] >= 43.5
+        and after_pick["pgnHidden"]
+        and after_pick["sw"] <= after_pick["iw"] + 1,
+        str(after_pick),
+    )
+
+    page.click('.tb-tabs button[data-dr="bak"]')
+    page.wait_for_timeout(120)
+    bak_opened = page.evaluate("() => document.getElementById('dr-bak').classList.contains('open')")
+    page.click('.tb-tabs button[data-dr="bak"]')
+    page.wait_for_timeout(80)
+    check("Yatta Share & Backup drawer opens cleanly", bak_opened, f"open={bak_opened}")
+
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    after_reload = page.evaluate(
+        """() => {
+            const m = document.getElementById('profileModal');
+            return {
+                pid: PROFILE_ID,
+                modalHidden: !!(m && m.style.display === 'none'),
+                advTools: S.advTools,
+                focusGids: S.focusGids,
+                naraKeys: Object.keys(localStorage).filter(k => k.startsWith('reps.p.nara.')),
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    check(
+        "Reload after cold-start stays on Yatta with 0 reps.p.nara.* keys and 0 overflow",
+        after_reload["pid"] == "yatta"
+        and after_reload["modalHidden"]
+        and after_reload["advTools"] is False
+        and after_reload["focusGids"] == []
+        and len(after_reload["naraKeys"]) == 0
+        and after_reload["sw"] <= after_reload["iw"] + 1,
+        str(after_reload),
+    )
+
+    # Yatta p-less (si) Contrast check (0 false 'Diff struct')
+    page.click("#treeTogBtn")
+    page.wait_for_timeout(120)
+    si_cmp = page.evaluate(
+        """() => {
+            const siTab = TABS.findIndex(t => t.gid === 'si');
+            if (siTab < 0) return { ok: false, reason: 'no si tab' };
+            S.tab = siTab; S.filt = 'all'; S.struct = 'all';
+            S.treeView = 'tree'; S.treeContrast = null;
+            S.treePath = ['e4', 'c5', 'c3', 'Nf6', 'e5', 'Nd5', 'd4', 'cxd4', 'Nf3'];
+            window.renderTreePanel();
+            const cmpBtn = document.getElementById('trCompareBtn');
+            if (!cmpBtn) return { ok: false, reason: 'no #trCompareBtn' };
+            cmpBtn.click();
+            let p = startPos();
+            ['e4', 'c5', 'c3', 'Nf6', 'e5', 'Nd5', 'd4', 'cxd4', 'Nf3'].forEach(s => { p = makeMove(p, parseSAN(p, s)); });
+            const nc6Mk = moveKeyOf(parseSAN(p, 'Nc6'));
+            const d3Mk = moveKeyOf(parseSAN(p, 'd3'));
+            if (!S.treeContrast) return { ok: false, reason: 'no treeContrast' };
+            S.treeContrast.moveKeyA = nc6Mk;
+            S.treeContrast.moveKeyB = d3Mk;
+            window.renderTreePanel();
+            const tp = document.getElementById('treePanel');
+            const txt = tp ? (tp.textContent || '') : '';
+            const hasDiffStruct = txt.includes('Diff struct');
+            return {
+                ok: !hasDiffStruct && S.treeView === 'contrast' && tp.querySelectorAll('.tr-cmp-card').length === 2,
+                hasDiffStruct,
+                view: S.treeView,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#treeTogBtn")
+    page.wait_for_timeout(80)
+    check(
+        "Yatta p-less (si) Contrast shows 0 false 'Diff struct' badges",
+        si_cmp.get("ok") is True and si_cmp.get("sw", 9999) <= si_cmp.get("iw", 0) + 1,
+        str(si_cmp),
+    )
+
+    # Yatta c-less (it) novice 'Line goal:' fallback & p-less expanded plan notice
+    novice_res = page.evaluate(
+        """() => {
+            const itLine = ALL.find(l => l.gid === 'it' && !l.c && l.i);
+            const siNoP = ALL.find(l => l.gid === 'si' && !l.p);
+            if (!itLine || !siNoP) return { ok: false };
+            S.sandbox = false; S.workout = null; S.lesson = null; S.tacDiff = ''; S.done = false;
+            S.mode = 'learn'; S.line = itLine; S.ply = 0; S.pos = startPos(); S.intro = false;
+            render();
+            const mn = document.getElementById('mvNoteBox');
+            const learnVisible = !!(mn && mn.style.display !== 'none');
+            const learnTxt = mn ? (mn.textContent || '') : '';
+            S.mode = 'drill'; S.intro = true; S.ply = 0; S.pos = startPos();
+            render();
+            const introVisible = !!(mn && mn.style.display !== 'none');
+            const introTxt = mn ? (mn.textContent || '') : '';
+            S.mode = 'learn'; S.line = siNoP; S.ply = 0; S.pos = startPos(); S.intro = false; S.planOpen = true;
+            render();
+            const ideaTxt = document.getElementById('idea') ? (document.getElementById('idea').textContent || '') : '';
+            return {
+                ok: learnVisible && learnTxt.includes('Line goal: ' + itLine.i)
+                    && !introVisible
+                    && ideaTxt.includes('No structure blueprint recorded yet - see the recap above.'),
+                learnVisible, introVisible,
+                learnHasGoal: learnTxt.includes('Line goal:'),
+                introHasGoal: introTxt.includes('Line goal:'),
+                hasPlanFallback: ideaTxt.includes('No structure blueprint recorded yet - see the recap above.')
+            };
+        }"""
+    )
+    check("Novice 'Line goal:' fallback on c-less Italian & p-less plan card notice", novice_res.get("ok") is True, str(novice_res))
+
+    # #statsPanel By Structure & Settings aria-pressed + #setAdvTools subtitle
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(120)
+    st_yatta = page.evaluate(
+        """() => {
+            const p = document.getElementById('statsPanel');
+            const stBtn = p ? p.querySelector('[data-st-gview="struct"]') : null;
+            if (stBtn) stBtn.click();
+            const structTxt = p ? (p.textContent || '') : '';
+            const structBad = /\\b(undefined|NaN|Infinity)\\b/.test(structTxt);
+            const structRows = p ? p.querySelectorAll('[data-st-struct]').length : 0;
+            const structOvf = p ? (p.scrollWidth <= p.clientWidth + 2) : false;
+            const setTab = p ? p.querySelector('[data-stab="settings"]') : null;
+            if (setTab) setTab.click();
+            const ids = ['setHide', 'setAutoNext', 'stPlans', 'setHesNudge', 'setAdvTools'];
+            const ariaOk = ids.every(id => {
+                const el = document.getElementById(id);
+                return !!(el && el.getAttribute('type') === 'button' && (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-pressed') === 'false'));
+            });
+            const advSubOk = !!(p && (p.textContent || '').includes('Show or hide PGN Study'));
+            return {
+                structRows, structBad, structOvf, ariaOk, advSubOk,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(80)
+    check(
+        "Yatta #statsPanel By Structure renders cleanly and Settings toggles expose aria-pressed",
+        st_yatta["structRows"] >= 1
+        and not st_yatta["structBad"]
+        and st_yatta["structOvf"]
+        and st_yatta["ariaOk"]
+        and st_yatta["advSubOk"]
+        and st_yatta["sw"] <= st_yatta["iw"] + 1,
+        str(st_yatta),
+    )
+
+    # Cross-profile REPS_V4 import: nara -> yatta cancel vs confirm
+    xp_setup = page.evaluate(
+        """() => {
+            const now = Date.now();
+            const scL = ALL.find(l => l.gid === 'sc');
+            const itL = ALL.find(l => l.gid === 'it');
+            ST = { [itL.id]: { reps: 2, ivl: 3, S: 3, D: 5, ease: 2.5, due: now + 3*DAY, lastRev: now - 1000, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 } };
+            PROFILE_TIERS = { [itL.id]: 'extra' };
+            S.activeGids = ['it','dr','qg','si','sd','fr','cw'];
+            S.focusGids = [];
+            S.advTools = false;
+            save(); saveProfileTiers(); savePrefs();
+            const naraPayload = {
+                v: 4,
+                profile: { id: 'nara', name: 'Nara', icon: '♞', preset: 'nara' },
+                ts: now,
+                st: { [scL.id]: { reps: 6, ivl: 20, S: 20, D: 4.5, ease: 2.5, due: now + 20*DAY, lastRev: now - 500, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 } },
+                tiers: { [scL.id]: 'trap' },
+                prefs: { activeGids: ['sc','dr'], focusGids: ['sc','dr'], advTools: true }
+            };
+            const code = 'REPS_V4:' + btoa(unescape(encodeURIComponent(JSON.stringify(naraPayload))));
+            return { code, scId: scL.id, itId: itL.id };
+        }"""
+    )
+    dialog_mode[0] = "dismiss"
+    cancel_res = page.evaluate(
+        """async ({ code, scId, itId }) => {
+            const ok = await applySavePayload(code);
+            return {
+                ok,
+                hasSc: !!(ST && ST[scId]),
+                hasIt: !!(ST && ST[itId]),
+                activeGids: S.activeGids.slice(),
+                focusGids: S.focusGids.slice(),
+                advTools: S.advTools,
+                tiers: Object.assign({}, PROFILE_TIERS)
+            };
+        }""",
+        xp_setup,
+    )
+    dialog_mode[0] = "accept"
+    confirm_res = page.evaluate(
+        """async ({ code, scId, itId }) => {
+            const ok = await applySavePayload(code);
+            return {
+                ok,
+                hasSc: !!(ST && ST[scId]),
+                hasIt: !!(ST && ST[itId]),
+                activeGids: S.activeGids.slice(),
+                focusGids: S.focusGids.slice(),
+                advTools: S.advTools,
+                tiers: Object.assign({}, PROFILE_TIERS)
+            };
+        }""",
+        xp_setup,
+    )
+    check(
+        "Cross-profile REPS_V4 nara->yatta cancel leaves Yatta untouched",
+        cancel_res["ok"] is False
+        and not cancel_res["hasSc"]
+        and cancel_res["hasIt"]
+        and cancel_res["activeGids"] == ["it", "dr", "qg", "si", "sd", "fr", "cw"]
+        and cancel_res["focusGids"] == []
+        and cancel_res["advTools"] is False
+        and cancel_res["tiers"].get(xp_setup["itId"]) == "extra",
+        str(cancel_res),
+    )
+    check(
+        "Cross-profile REPS_V4 nara->yatta confirm preserves Yatta activeGids/focusGids/advTools/PROFILE_TIERS",
+        confirm_res["ok"] is True
+        and confirm_res["hasSc"]
+        and confirm_res["hasIt"]
+        and confirm_res["activeGids"] == ["it", "dr", "qg", "si", "sd", "fr", "cw"]
+        and confirm_res["focusGids"] == []
+        and confirm_res["advTools"] is False
+        and confirm_res["tiers"].get(xp_setup["itId"]) == "extra"
+        and xp_setup["scId"] not in confirm_res["tiers"],
+        str(confirm_res),
+    )
+
+    check("Yatta suite zero lichess.org/api requests", len(lichess_api_reqs) == 0, str(lichess_api_reqs))
+    check("Yatta suite zero pageerror", len(errors) == 0, str(errors))
+    check("Yatta suite zero HTTP >=400", len(bad_http) == 0, str(bad_http))
+    check("Yatta suite zero local requestfailed", len(req_failed) == 0, str(req_failed))
+    check("Yatta suite zero console.error", len(console_errs) == 0, str(console_errs))
+    context.close()
+
+
 def main():
     backup_raw = Path(BACKUP_PATH).read_text(encoding="utf-8") if os.path.exists(BACKUP_PATH) else ""
     if backup_raw:
@@ -4401,6 +4725,7 @@ def main():
                 for cw, ch in coarse_viewports:
                     run_coarse_tablet_check(browser, base_url, cw, ch, failures)
                 run_reps_v4_roundtrip_check(browser, base_url, failures)
+                run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures)
             finally:
                 browser.close()
     finally:

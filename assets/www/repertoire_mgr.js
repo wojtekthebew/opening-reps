@@ -12,7 +12,7 @@ function hasUnsafeKeyDeep(val, seen){
   const keys = Object.getOwnPropertyNames(val);
   for(let i = 0; i < keys.length; i++){
     const k = keys[i];
-    if(k === '__proto__' || k === 'constructor' || k === 'prototype') return true;
+    if(typeof UNSAFE_MAP_KEYS !== 'undefined' && UNSAFE_MAP_KEYS ? UNSAFE_MAP_KEYS.has(k) : (k === '__proto__' || k === 'constructor' || k === 'prototype')) return true;
     if(hasUnsafeKeyDeep(val[k], seen)) return true;
   }
   return false;
@@ -85,8 +85,17 @@ function rebuildRepertoire(){
   ALL_POS_INDEX={w:new Map(), b:new Map()};
   ACTIVE_POS_INDEX={w:new Map(), b:new Map()};
   POS_INDEX=ACTIVE_POS_INDEX;
+  const srcGroups = DATA.concat(Array.isArray(PATCHES.groups) ? PATCHES.groups : []);
+  RUNTIME_GROUPS = srcGroups.map(g => ({
+    id: g.id,
+    name: g.name,
+    side: (g.side === 'b' ? 'b' : 'w'),
+    k: g.k || '',
+    lines: Array.isArray(g.lines) ? g.lines : [],
+    ok: []
+  }));
   const eff=getEffectiveData();
-  const allG=allGroups();
+  const allG=RUNTIME_GROUPS;
   const addedSet=new Set((PATCHES.added||[]).map(x=>x.id));
 
   eff.forEach((eg, idx)=>{
@@ -566,8 +575,13 @@ async function importRepertoirePack(raw){
       if(typeof l.m !== 'string' || !l.m.trim()) throw new Error('Missing line moves (m) for: '+l.id);
       if(l.k!==undefined && !validKinds.has(l.k)) throw new Error('Invalid kind k="'+l.k+'" for: '+l.id);
       if(l.t!==undefined && !validTiers.has(l.t)) throw new Error('Invalid tier t="'+l.t+'" for: '+l.id);
+      if(l.k==='p' && l.t==='core') throw new Error('Trap/blunder line (k="p") cannot have tier t="core" for: '+l.id);
+      if(l.i!==undefined && typeof l.i!=='string') throw new Error('Invalid note (i) (must be a string) for: '+l.id);
       if(l.p!==undefined){
         if(!l.p || typeof l.p !== 'object' || Array.isArray(l.p) || hasUnsafeKeyDeep(l.p)) throw new Error('Invalid plan object (p) for: '+l.id);
+        ['st','g','b','r','w'].forEach(fk=>{
+          if(l.p[fk]!==undefined && typeof l.p[fk]!=='string') throw new Error('Invalid plan field p.'+fk+' (must be a string) for: '+l.id);
+        });
         if(l.p.a!==undefined){
           if(!Array.isArray(l.p.a)) throw new Error('Invalid plan overlays (p.a must be an array) for: '+l.id);
           l.p.a.forEach(tok=>{
@@ -635,7 +649,7 @@ async function importRepertoirePack(raw){
       } else {
         const ex = exEntry.l;
         const movedGroup = exEntry.g.id !== ig.id;
-        if(movedGroup || ex.m!==safeIl.m || ex.n!==safeIl.n || (ex.i||'')!==(safeIl.i||'') || (ex.k||'')!==(safeIl.k||'') || (ex.t||'')!==(safeIl.t||'') || JSON.stringify(ex.p||{})!==JSON.stringify(safeIl.p||{}) || JSON.stringify(ex.c||{})!==JSON.stringify(safeIl.c||{})){
+        if(movedGroup || ex.m!==safeIl.m || ex.n!==safeIl.n || (ex.i||'')!==(safeIl.i||'') || (ex.k||'')!==(safeIl.k||'') || (ex.t||'')!==(safeIl.t||'') || canonicalJson(ex.p||{})!==canonicalJson(safeIl.p||{}) || canonicalJson(ex.c||{})!==canonicalJson(safeIl.c||{})){
           if(safeIl.m && ex.m !== safeIl.m) syncSrsOnLineMoveChange(il.id, ex.m, safeIl.m, false);
           if(safeIl.t && PROFILE_TIERS[il.id]){ delete PROFILE_TIERS[il.id]; tierCh=true; }
           const baseHit = baseById.get(il.id);
@@ -786,6 +800,7 @@ function validateAIPatch(raw){
       if(remSet.has(u.id)) errs.push(`Update #${idx+1}: id "${u.id}" also appears in remove`);
       if(u.n!==undefined && (typeof u.n!=='string' || !u.n.trim())) errs.push(`Update #${idx+1}: invalid name (n) (must be a non-empty string)`);
       if(u.m!==undefined && (typeof u.m!=='string' || !u.m.trim())) errs.push(`Update #${idx+1}: invalid moves (m) (must be a non-empty string)`);
+      if(u.i!==undefined && typeof u.i!=='string') errs.push(`Update #${idx+1}: invalid note (i) (must be a string)`);
       if(u.k!==undefined && !['','g','p'].includes(u.k)) errs.push(`Update #${idx+1}: invalid kind k="${String(u.k)}" (use "", "g", or "p")`);
       if(u.t!==undefined && !['core','extra','trap','alt'].includes(u.t)) errs.push(`Update #${idx+1}: invalid tier t="${String(u.t)}" (use core, extra, trap, alt)`);
       checkPlanObj(u.p, `Update #${idx+1}`);
@@ -793,6 +808,7 @@ function validateAIPatch(raw){
       const entry = byId.get(u.id);
       const merged = {...entry.l, ...u};
       if(u.t==='core' && merged.k==='p') errs.push(`Update #${idx+1}: trap/blunder line (k="p") cannot have tier t="core"`);
+      else if(u.k==='p' && u.t===undefined){ u.t = 'trap'; merged.t = 'trap'; }
       delete u._conflict; delete u._res;
       if((u.m || u.t || u.k !== undefined) && typeof merged.m === 'string' && merged.m.trim()){
         const c=compile(merged);
@@ -827,6 +843,7 @@ function validateAIPatch(raw){
     const hasName = typeof a.n === 'string' && a.n.trim().length > 0;
     const hasMoves = typeof a.m === 'string' && a.m.trim().length > 0;
     if(!hasName || !hasMoves) errs.push(`Add #${idx+1}: missing or invalid name (n) or moves (m)`);
+    if(a.i!==undefined && typeof a.i!=='string') errs.push(`Add #${idx+1}: invalid note (i) (must be a string)`);
     if(a.k!==undefined && !['','g','p'].includes(a.k)) errs.push(`Add #${idx+1}: invalid kind k="${String(a.k)}" (use "", "g", or "p")`);
     if(a.t!==undefined && !['core','extra','trap','alt'].includes(a.t)) errs.push(`Add #${idx+1}: invalid tier t="${String(a.t)}" (use core, extra, trap, alt)`);
     if(a.t==='core' && a.k==='p') errs.push(`Add #${idx+1}: trap/blunder line (k="p") cannot have tier t="core"`);
@@ -836,6 +853,7 @@ function validateAIPatch(raw){
       if(seenAddIds.has(a.id)) errs.push(`Add #${idx+1}: duplicate id "${a.id}"`);
       seenAddIds.add(a.id);
       if(remSet.has(a.id)) errs.push(`Add #${idx+1}: id "${a.id}" also appears in remove`);
+      else if(seenUpdIds.has(a.id)) errs.push(`Add #${idx+1}: id "${a.id}" also appears in update`);
       else if(byId.has(a.id)) warns.push(`Add "${a.id}" already exists — will overwrite it.`);
     }
     checkPlanObj(a.p, `Add #${idx+1}`);
@@ -1749,15 +1767,21 @@ function analyzeGames(rawOrGames, user, filterOpt){
 }
 
 function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
-  if(!pk || !(gameLastTs > 0)) return false;
+  if(!isSafeMapKey(pk) || !(gameLastTs > 0)) return false;
   let latestDrillErr = 0;
-  const pe = (typeof POS_ERR !== 'undefined' && POS_ERR) ? POS_ERR[pk] : null;
-  if(pe && pe.moves){
-    Object.values(pe.moves).forEach(mv => { if(mv && (mv.last || 0) > latestDrillErr) latestDrillErr = mv.last; });
+  const pe = (typeof POS_ERR !== 'undefined' && isPlainObj(POS_ERR) && hasOwn(POS_ERR, pk)) ? POS_ERR[pk] : null;
+  if(pe && isPlainObj(pe.moves)){
+    Object.keys(pe.moves).forEach(mk => {
+      if(!isSafeMapKey(mk)) return;
+      const mv = pe.moves[mk];
+      if(isPlainObj(mv) && typeof mv.last === 'number' && Number.isFinite(mv.last) && mv.last > latestDrillErr){
+        latestDrillErr = mv.last;
+      }
+    });
   }
-  const pm = (typeof POS_M !== 'undefined' && POS_M) ? POS_M[pk] : null;
+  const pm = (typeof POS_M !== 'undefined' && isPlainObj(POS_M) && hasOwn(POS_M, pk)) ? POS_M[pk] : null;
   let mvOk = true;
-  if(pm && typeof pm === 'object' && pm.mv && Array.isArray(lines) && lines.length > 0 && typeof moveKeyOf === 'function'){
+  if(isPlainObj(pm) && pm.mv && Array.isArray(lines) && lines.length > 0 && typeof moveKeyOf === 'function'){
     const expMvs = [];
     lines.forEach(l => {
       if(!l || !Array.isArray(l.keys) || !Array.isArray(l.moves)) return;
@@ -1769,12 +1793,22 @@ function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
     });
     if(expMvs.length > 0 && !expMvs.includes(pm.mv)) mvOk = false;
   }
-  const posProved = !!(pm && typeof pm === 'object' && mvOk && (pm.last || 0) > gameLastTs && (pm.ok || 0) >= 1 && !(pm.bad && pm.bad >= pm.last) && latestDrillErr < pm.last);
+  const pmLast = (isPlainObj(pm) && typeof pm.last === 'number' && Number.isFinite(pm.last)) ? pm.last : 0;
+  const pmBad = (isPlainObj(pm) && typeof pm.bad === 'number' && Number.isFinite(pm.bad)) ? pm.bad : 0;
+  const pmOk = (isPlainObj(pm) && typeof pm.ok === 'number' && Number.isFinite(pm.ok)) ? pm.ok : 0;
+  const pmFailedAfterGame = isPlainObj(pm) && pmBad > gameLastTs && pmBad >= pmLast;
+  const pmMismatchAfterGame = isPlainObj(pm) && !mvOk && pmLast > gameLastTs;
+  const posProved = !!(isPlainObj(pm) && mvOk && pmLast > gameLastTs && pmOk >= 1 && !(pmBad && pmBad >= pmLast) && latestDrillErr < pmLast);
   if(posProved) return true;
-  if(Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && ST){
+  if(Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && isPlainObj(ST)){
     return lines.some(l => {
-      const r = l && ST[l.id];
-      return !!(r && (r.lastRev || 0) > gameLastTs && (r.s || 0) >= 1 && latestDrillErr < r.lastRev);
+      if(!l || !isSafeMapKey(l.id) || !hasOwn(ST, l.id)) return false;
+      const r = ST[l.id];
+      const lr = (isPlainObj(r) && typeof r.lastRev === 'number' && Number.isFinite(r.lastRev)) ? r.lastRev : 0;
+      if(!lr || lr <= gameLastTs || (r.s || 0) < 1 || latestDrillErr >= lr) return false;
+      if(pmFailedAfterGame && pmBad >= lr) return false;
+      if(pmMismatchAfterGame && pmLast >= lr) return false;
+      return true;
     });
   }
   return false;
@@ -2173,20 +2207,36 @@ function renderRepCustomizer(){
   const sideCnt = actLines.filter(l => { const t=tierOf(l); return t==='extra'||t==='alt'; }).length;
   const offCnt = actLines.filter(l => tierOf(l)==='off').length;
   $('repSummary').textContent = S.activeGids.length+'/'+allG.length+' openings active · '+coreCnt+' Core · '+sideCnt+' Sidelines'+(offCnt?' · '+offCnt+' skipped':'');
+  const nMeta = (typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta('nara') : { shortLabel: '♞ Nara' };
+  const yMeta = (typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta('yatta') : { shortLabel: '🐉 Yatta' };
   $('repPresets').innerHTML =
-    '<button data-rp="nara">♞ Nara</button>' +
-    '<button data-rp="yatta">🐉 Yatta</button>' +
+    '<button data-rp="nara">' + escHtml(nMeta.shortLabel) + '</button>' +
+    '<button data-rp="yatta">' + escHtml(yMeta.shortLabel) + '</button>' +
     '<button data-rp="core_only">Essentials (Core only)</button>' +
     '<button data-rp="reset">Reset overrides</button>';
   $('repPresets').querySelectorAll('[data-rp]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.rp;
-      if(k==='nara'){ S.activeGids = PROFILE_PRESETS.nara.slice(); S.focusGids = ['sc','dr']; PROFILE_TIERS = {}; }
-      else if(k==='yatta'){ S.activeGids = PROFILE_PRESETS.yatta.slice(); S.focusGids = []; PROFILE_TIERS = {}; }
-      else if(k==='core_only'){
-        ALL.forEach(l => { const bt = l.t||(l.k==='p'?'trap':'core'); if(bt!=='core') PROFILE_TIERS[l.id] = 'off'; else delete PROFILE_TIERS[l.id]; });
-      } else if(k==='reset'){ PROFILE_TIERS = {}; }
-      saveProfileTiers(); savePrefs(); rebuildRepertoire(); if(typeof renderActiveMixChips==='function') renderActiveMixChips(); renderRepCustomizer();
+      if(k==='nara' || k==='yatta'){
+        if(!applyProfilePreset(k, { resetTiers: 'preset', confirmOnTiers: true })) return;
+      } else if(k==='core_only'){
+        ALL.forEach(l => {
+          const bt = l.t||(l.k==='p'?'trap':'core');
+          if(bt!=='core') PROFILE_TIERS[l.id] = 'off';
+          else if(hasOwn(PROFILE_TIERS, l.id)){
+            const prevTier = PROFILE_TIERS[l.id];
+            delete PROFILE_TIERS[l.id];
+            if(l.keys && l.moves && findCoreConflictRaw(l.side, l.keys, l.moves, l.id, isActiveLine(l) ? undefined : { sameGidOnly: l.gid })){
+              PROFILE_TIERS[l.id] = prevTier;
+            }
+          }
+        });
+        saveProfileTiers(); savePrefs();
+      } else if(k==='reset'){
+        PROFILE_TIERS = {};
+        saveProfileTiers(); savePrefs();
+      }
+      rebuildRepertoire(); if(typeof renderActiveMixChips==='function') renderActiveMixChips(); renderRepCustomizer();
     };
   });
 
@@ -2402,7 +2452,7 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
     if(!mk || !userMk) continue;
 
     const t = tierOf(l);
-    const hasP = isPlainObj(l.p);
+    const hasP = isPlainObj(l.p) && Object.keys(l.p).length > 0;
     const hasC = hasNonEmptyC(l.c);
     const arrows = cleanArrows(l);
     const st = (hasP && typeof l.p.st === 'string') ? l.p.st.trim() : '';
@@ -2509,7 +2559,7 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
         }
       }
     }
-    const plan = r.hasP
+    const plan = (r.hasP && ['g','b','r','w'].some(fk => typeof line.p[fk] === 'string' && line.p[fk].trim()))
       ? {
           g: typeof line.p.g === 'string' ? line.p.g : '',
           b: typeof line.p.b === 'string' ? line.p.b : '',
@@ -2517,7 +2567,7 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
           w: typeof line.p.w === 'string' ? line.p.w : ''
         }
       : null;
-    const fallbackNote = (!r.hasP && typeof line.i === 'string') ? line.i : '';
+    const fallbackNote = (!plan && typeof line.i === 'string') ? line.i : '';
     return {
       mk: bucket.mk,
       oppSan: r.oppSan,
@@ -2566,7 +2616,7 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
     a: sideA,
     b: sideB,
     replyDiffers: sideA.userMk !== sideB.userMk,
-    structDiffers: (sideA.st || '') !== (sideB.st || ''),
+    structDiffers: !!(sideA.st && sideB.st && sideA.st !== sideB.st),
     arrows: { shared, onlyA, onlyB }
   };
 }

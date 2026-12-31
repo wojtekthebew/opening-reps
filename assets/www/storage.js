@@ -61,6 +61,45 @@ const PROFILE_PRESETS = {
   nara:  ['sc','dr','qg','si','fr','sd','pi','nc','ak','ow','pe','ph','ot','cw'],
   yatta: ['it','dr','qg','si','sd','fr','cw']
 };
+const PROFILE_PRESET_META = {
+  nara:  { label: '♞ Nara (Scotch+Dragon)', shortLabel: '♞ Nara', desc: 'Scotch + Sicilian Dragon + active mix', activeGids: PROFILE_PRESETS.nara, focusGids: ['sc','dr'], defaultAdvTools: true },
+  yatta: { label: '🐉 Yatta (7-opening mix)', shortLabel: '🐉 Yatta', desc: 'Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro', activeGids: PROFILE_PRESETS.yatta, focusGids: [], defaultAdvTools: false }
+};
+function getProfilePresetMeta(keyOrProf){
+  const key = (keyOrProf && typeof keyOrProf === 'object') ? (keyOrProf.preset || keyOrProf.id) : keyOrProf;
+  return (typeof key === 'string' && hasOwn(PROFILE_PRESET_META, key)) ? PROFILE_PRESET_META[key] : PROFILE_PRESET_META.nara;
+}
+function applyProfilePreset(key, opts){
+  const o = isPlainObj(opts) ? opts : {};
+  const meta = getProfilePresetMeta(key);
+  const grps = allGroups();
+  const validSet = (o.validGids && typeof o.validGids.has === 'function')
+    ? o.validGids
+    : new Set(grps.map(g => g.id));
+  const resetTiers = o.resetTiers || 'keep';
+  const hasTierOverrides = Object.keys(PROFILE_TIERS || {}).length > 0;
+  let clearTiers = false;
+  if(resetTiers === 'ask'){
+    if(hasTierOverrides && typeof confirm === 'function' && confirm('Reset custom Core/Sideline line overrides for this preset?')){
+      clearTiers = true;
+    }
+  } else if(resetTiers === 'preset'){
+    if(o.confirmOnTiers && hasTierOverrides && typeof confirm === 'function' && !confirm('Reset custom Core/Sideline line overrides for this preset?')){
+      return false;
+    }
+    clearTiers = hasTierOverrides;
+  }
+  if(clearTiers){
+    PROFILE_TIERS = {};
+    saveProfileTiers();
+  }
+  let nextActive = Array.isArray(meta.activeGids) ? meta.activeGids.filter(id => validSet.has(id)) : [];
+  if(!nextActive.length && grps.length && grps[0] && grps[0].id) nextActive = [grps[0].id];
+  S.activeGids = nextActive;
+  S.focusGids = Array.isArray(meta.focusGids) ? meta.focusGids.slice() : [];
+  savePrefs();
+  return true;
+}
 const DEFAULT_PROFILES = {
   active: 'nara',
   list: [
@@ -301,7 +340,14 @@ function sanitizePatchesObj(raw){
     raw.groups.forEach(g => {
       if(isPlainObj(g) && isSafeMapKey(g.id) && (g.side === 'w' || g.side === 'b') && Array.isArray(g.lines)){
         const cg = clonePlainObj(g);
-        cg.lines = g.lines.filter(l => isPlainObj(l) && isSafeMapKey(l.id)).map(clonePlainObj);
+        delete cg.ok;
+        delete cg.peers;
+        cg.lines = g.lines.filter(l => isPlainObj(l) && isSafeMapKey(l.id)).map(l => {
+          const cl = clonePlainObj(l);
+          delete cl.ok;
+          delete cl.peers;
+          return cl;
+        });
         out.groups.push(cg);
       }
     });
@@ -479,7 +525,7 @@ function initProfiles(){
   } else {
     SHOW_FIRST_LAUNCH = true;
   }
-  saveProfiles();
+  if(!SHOW_FIRST_LAUNCH) saveProfiles();
 }
 (function hydrateAndroidOriginAndSnapshot(){
   if(!window.AndroidBridge || location.protocol === 'file:') return;
@@ -514,18 +560,22 @@ function initProfiles(){
     if(localStorage.getItem('__v29_origin_migrated') !== '1' &&
        typeof window.AndroidBridge.readLegacyOriginDump === 'function'){
       const rawDump = window.AndroidBridge.readLegacyOriginDump();
+      let anyCopyFailed = false;
       if(rawDump && rawDump.length > 2){
         const dump = JSON.parse(rawDump);
         if(isPlainObj(dump)){
           Object.keys(dump).forEach(k => {
             if(!isSafeMapKey(k) || k.endsWith('.gameCache')) return;
+            if(!(k === PROFILES_KEY || k.startsWith('reps.p.'))) return;
             if(dump[k] != null && localStorage.getItem(k) === null){
-              try{ localStorage.setItem(k, String(dump[k])); }catch(e){}
+              try{ localStorage.setItem(k, String(dump[k])); }catch(e){ anyCopyFailed = true; }
             }
           });
         }
       }
-      localStorage.setItem('__v29_origin_migrated', '1');
+      if(!anyCopyFailed){
+        try{ localStorage.setItem('__v29_origin_migrated', '1'); }catch(e){}
+      }
     }
   }catch(e){}
   try{
@@ -534,17 +584,54 @@ function initProfiles(){
       const k = localStorage.key(i);
       if(k !== null) lsKeys.push(k);
     }
+    const isStrictStKey = k => k.startsWith('reps.p.') && k.endsWith('.st') && k.length > 10 && k.slice(7, -3).indexOf('.') === -1;
+    const isNonEmptyJsonObjStr = v => {
+      if(v == null) return false;
+      try{
+        const p = JSON.parse(String(v));
+        return isPlainObj(p) && Object.keys(p).length > 0;
+      }catch(e){ return false; }
+    };
+    const lsKeySet = new Set(lsKeys);
     const hasProfilesKey = !!localStorage.getItem(PROFILES_KEY);
-    const hasAnyStKey = lsKeys.some(k => k.startsWith('reps.p.') && k.endsWith('.st'));
-    if((!hasProfilesKey || !hasAnyStKey) && typeof window.AndroidBridge.readAtomicSnapshot === 'function'){
+    const hasAnyStKey = lsKeys.some(isStrictStKey);
+    let missingProfileSt = false;
+    if(hasProfilesKey){
+      try{
+        const profParsed = JSON.parse(localStorage.getItem(PROFILES_KEY) || 'null');
+        if(isPlainObj(profParsed) && Array.isArray(profParsed.list) && profParsed.list.length){
+          missingProfileSt = profParsed.list.some(p => p && typeof p.id === 'string' && p.id && !lsKeySet.has('reps.p.' + p.id + '.st'));
+        } else {
+          missingProfileSt = !hasAnyStKey;
+        }
+      }catch(e){
+        missingProfileSt = !hasAnyStKey;
+      }
+    }
+    if((!hasProfilesKey || !hasAnyStKey || missingProfileSt) && typeof window.AndroidBridge.readAtomicSnapshot === 'function'){
       const rawSnap = window.AndroidBridge.readAtomicSnapshot();
       if(rawSnap && rawSnap.length > 2){
         const snap = JSON.parse(rawSnap);
         if(isPlainObj(snap) && isPlainObj(snap.kv)){
           const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && !k.endsWith('.gameCache') && (k === PROFILES_KEY || k.startsWith('reps.p.')));
-          const snapHasStKey = snapKeys.some(k => k.endsWith('.st') && snap.kv[k] != null && String(snap.kv[k]).trim().length > 2);
-          if(!hasProfilesKey || snapHasStKey){
-            snapKeys.forEach(k => {
+          const snapHasNonEmptySt = snapKeys.some(k => isStrictStKey(k) && isNonEmptyJsonObjStr(snap.kv[k]));
+          const missingNonEmptyStKeys = snapKeys.filter(k => isStrictStKey(k) && !lsKeySet.has(k) && isNonEmptyJsonObjStr(snap.kv[k]));
+          const shouldRestore = !hasProfilesKey || (!hasAnyStKey && snapHasNonEmptySt) || (missingProfileSt && missingNonEmptyStKeys.length > 0);
+          if(shouldRestore){
+            let allowedKeys = snapKeys;
+            if(hasProfilesKey && hasAnyStKey && missingProfileSt){
+              const missingPids = new Set(missingNonEmptyStKeys.map(k => k.slice(7, -3)));
+              allowedKeys = snapKeys.filter(k => {
+                if(k === PROFILES_KEY) return true;
+                if(!k.startsWith('reps.p.')) return false;
+                const rest = k.slice(7);
+                const dot = rest.indexOf('.');
+                return dot > 0 && missingPids.has(rest.slice(0, dot));
+              });
+            }
+            const priorityKeys = allowedKeys.filter(k => k === PROFILES_KEY || isStrictStKey(k));
+            const restKeys = allowedKeys.filter(k => k !== PROFILES_KEY && !isStrictStKey(k));
+            priorityKeys.concat(restKeys).forEach(k => {
               if(snap.kv[k] != null && localStorage.getItem(k) === null){
                 try{ localStorage.setItem(k, String(snap.kv[k])); }catch(e){}
               }
@@ -588,7 +675,27 @@ let REVLOG=[];
 const ANKI_DEFAULTS={learnSteps:[10], relearnSteps:[10], gradIvl:1, easyIvl:4, lapseMult:0.5, maxIvl:180, leechAt:8, fsrsRet:0.90, hesitationNudge:true, loadBalance:false};
 const GM_FILTER_DEFAULTS={speeds:['blitz','rapid','classical'], ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false};
 const VALID_GM_SPEEDS=['bullet','blitz','rapid','classical'];
-function allGroups(){ return DATA.concat(PATCHES.groups||[]); }
+let RUNTIME_GROUPS = [];
+function cloneGroupWrapper(g){
+  return {
+    id: g.id,
+    name: g.name,
+    side: (g.side === 'b' ? 'b' : 'w'),
+    k: g.k || '',
+    lines: Array.isArray(g.lines) ? g.lines : [],
+    ok: []
+  };
+}
+function allGroups(){
+  const src = DATA.concat(Array.isArray(PATCHES.groups) ? PATCHES.groups : []);
+  if(RUNTIME_GROUPS.length === src.length && RUNTIME_GROUPS.every((rg, i) => {
+    const g = src[i];
+    return !!(rg && g && rg.id === g.id && rg.name === g.name && rg.side === (g.side === 'b' ? 'b' : 'w') && rg.k === (g.k || '') && Array.isArray(g.lines) && rg.lines === g.lines);
+  })){
+    return RUNTIME_GROUPS;
+  }
+  return src.map(cloneGroupWrapper);
+}
 let DISK_MODE=false, diskTimer=null;
 
 const VALID_ST_STATES = ['new', 'learning', 'review', 'relearning'];
@@ -711,7 +818,7 @@ function mergeMaps(base, inc){
           merged.m17 = cur.m17;
         }
       }
-      if(isPartialOrLegacy){
+      if(isPartialOrLegacy && merged.state === 'review'){
         if(!hasOwn(v, 'extPending') && cur.extPending){
           merged.extPending = cur.extPending;
         }
@@ -790,7 +897,22 @@ function reconcilePatchesAgainstData(){
   PATCHES.removed = nextRem;
   const baseGids = new Set(DATA.map(g=>g.id));
   const origGrp = Array.isArray(PATCHES.groups) ? PATCHES.groups : [];
-  const nextGrp = origGrp.filter(g=>isPlainObj(g) && isSafeMapKey(g.id) && Array.isArray(g.lines) && !baseGids.has(g.id));
+  const nextGrp = [];
+  origGrp.forEach(g => {
+    if(!isPlainObj(g) || !isSafeMapKey(g.id) || (g.side !== 'w' && g.side !== 'b') || !Array.isArray(g.lines) || baseGids.has(g.id)){
+      changed = true;
+      return;
+    }
+    if(hasOwn(g, 'ok') || hasOwn(g, 'peers')){
+      const cg = clonePlainObj(g);
+      delete cg.ok;
+      delete cg.peers;
+      nextGrp.push(cg);
+      changed = true;
+    } else {
+      nextGrp.push(g);
+    }
+  });
   if(nextGrp.length !== origGrp.length || !Array.isArray(PATCHES.groups)) changed = true;
   PATCHES.groups = nextGrp;
   if(changed) savePatches();
@@ -807,10 +929,38 @@ function sanitizeDailyStat(raw){
   if(c.bonusNew !== undefined && finiteNonNeg(c.bonusNew) === null) delete c.bonusNew;
   if(c.avgSec !== undefined && finiteNonNeg(c.avgSec) === null) delete c.avgSec;
   if(c.snap !== null && c.snap !== undefined){
-    const okSnap = isPlainObj(c.snap) && c.snap.v === 6 && Array.isArray(c.snap.ids) &&
-      (c.snap.revIds === undefined || Array.isArray(c.snap.revIds)) &&
-      (c.snap.newIds === undefined || Array.isArray(c.snap.newIds));
-    if(!okSnap) delete c.snap;
+    const s = c.snap;
+    const okSnap = isPlainObj(s) && s.v === 6 && Array.isArray(s.ids) &&
+      (s.revIds === undefined || Array.isArray(s.revIds)) &&
+      (s.newIds === undefined || Array.isArray(s.newIds));
+    if(!okSnap){
+      delete c.snap;
+    } else {
+      const cleanIdList = arr => {
+        if(!Array.isArray(arr)) return [];
+        const seen = new Set(), outIds = [];
+        for(let i = 0; i < arr.length; i++){
+          const id = arr[i];
+          if(isSafeMapKey(id) && !seen.has(id)){ seen.add(id); outIds.push(id); }
+        }
+        return outIds;
+      };
+      const ids = cleanIdList(s.ids);
+      const idSet = new Set(ids);
+      const revIds = cleanIdList(s.revIds);
+      const newIds = cleanIdList(s.newIds).filter(id => !idSet.has(id));
+      const na = finiteNonNeg(s.newAllow), ro = finiteNonNeg(s.rolled), rr = finiteNonNeg(s.rolledRev), rl = finiteNonNeg(s.rolledLearn);
+      c.snap = {
+        v: 6,
+        ids,
+        revIds,
+        newIds,
+        newAllow: na !== null ? na : 0,
+        rolled: ro !== null ? ro : 0,
+        rolledRev: rr !== null ? rr : 0,
+        rolledLearn: rl !== null ? rl : 0
+      };
+    }
   }
   Object.assign(out, c);
   if(out.avgSec && out.avgSec < 30) out.avgSec = 50;
@@ -837,15 +987,14 @@ function parsePrefsObj(pr){
     const anki = Object.assign({}, ANKI_DEFAULTS, clonePlainObj(pr.anki));
     anki.learnSteps = sanitizeStepArr(anki.learnSteps, ANKI_DEFAULTS.learnSteps);
     anki.relearnSteps = sanitizeStepArr(anki.relearnSteps, ANKI_DEFAULTS.relearnSteps);
-    if(![0.85, 0.90, 0.93].includes(+anki.fsrsRet)) anki.fsrsRet = ANKI_DEFAULTS.fsrsRet;
-    else anki.fsrsRet = +anki.fsrsRet;
+    if(typeof anki.fsrsRet !== 'number' || !Number.isFinite(anki.fsrsRet) || ![0.85, 0.90, 0.93].includes(anki.fsrsRet)) anki.fsrsRet = ANKI_DEFAULTS.fsrsRet;
     if(typeof anki.hesitationNudge !== 'boolean') anki.hesitationNudge = true;
     if(typeof anki.loadBalance !== 'boolean') anki.loadBalance = false;
     out.anki = anki;
   }
   if(['beginner','casual','club','strong','master'].includes(pr.sparDiff)) out.sparDiff = pr.sparDiff;
   if(typeof pr.budgetMin==='number' && Number.isFinite(pr.budgetMin) && pr.budgetMin>=5) out.budgetMin = pr.budgetMin;
-  if([0,15,20,25,35,50].includes(+pr.maxRevDay)) out.maxRevDay = +pr.maxRevDay;
+  if(typeof pr.maxRevDay==='number' && Number.isFinite(pr.maxRevDay) && [0,15,20,25,35,50].includes(pr.maxRevDay)) out.maxRevDay = pr.maxRevDay;
   if(pr.pgnFmt === 'tree' || pr.pgnFmt === 'flat') out.pgnFmt = pr.pgnFmt;
   if(Array.isArray(pr.activeGids)){
     const ag = pr.activeGids.filter(x => typeof x === 'string' && x);
@@ -919,7 +1068,7 @@ function loadPrefsForProfile(){
       v20Migrated = true;
     }
     S._clearSnapOnLoad = v20Migrated;
-    savePrefs();
+    if(!SHOW_FIRST_LAUNCH) savePrefs();
   }
 }
 
@@ -1026,15 +1175,24 @@ function loadStorage(){
   if(typeof migrateSt23 === 'function') migrateSt23();
 }
 
+function cancelDiskSaveTimer(){
+  if(diskTimer){ clearTimeout(diskTimer); diskTimer = null; }
+}
+
 function scheduleDiskSave(){
   if(!DISK_MODE) return;
-  clearTimeout(diskTimer);
+  cancelDiskSaveTimer();
+  const reqPid = PROFILE_ID;
+  const reqProfile = currentProfile();
+  const bodyStr = JSON.stringify({v:4, profile:reqProfile, ts:Date.now(), st:ST, notes:NOTES, blitz:BLITZ_REC});
   diskTimer=setTimeout(async()=>{
+    diskTimer = null;
+    if(!DISK_MODE) return;
     try{
-      await fetch('/api/progress', {
+      await fetch('/api/progress?profile=' + encodeURIComponent(reqPid), {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({v:4, profile:currentProfile(), ts:Date.now(), st:ST, notes:NOTES, blitz:BLITZ_REC})
+        body:bodyStr
       });
     }catch(e){}
   }, 250);
@@ -1043,9 +1201,13 @@ function scheduleDiskSave(){
 async function persistRepertoireToDisk(){
   if(!DISK_MODE) return false;
   const reqPid = PROFILE_ID;
+  const multiProf = !!(typeof PROFILES !== 'undefined' && PROFILES && Array.isArray(PROFILES.list) && PROFILES.list.length > 1);
+  const keepGroups = (multiProf && Array.isArray(PATCHES.groups) && PATCHES.groups.length) ? PATCHES.groups.slice() : [];
   try{
-    const eff=getEffectiveData();
-    const res=await fetch('/api/repertoire', {
+    const effAll = getEffectiveData();
+    const keepGidSet = new Set(keepGroups.map(g => g.id));
+    const eff = keepGidSet.size ? effAll.filter(g => !keepGidSet.has(g.id)) : effAll;
+    const res=await fetch('/api/repertoire?profile=' + encodeURIComponent(reqPid), {
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify(eff)
@@ -1055,7 +1217,7 @@ async function persistRepertoireToDisk(){
     if(PROFILE_ID !== reqPid) return false;
     if(j && j.ok){
       window.DATA = eff;
-      PATCHES = {added:[], updated:{}, removed:[], groups:[]};
+      PATCHES = {added:[], updated:{}, removed:[], groups:keepGroups};
       savePatches();
       rebuildRepertoire();
       return true;
@@ -1075,11 +1237,12 @@ async function initDiskSync(){
     DISK_MODE=true;
     const badge=$('diskBadge');
     if(badge){ badge.style.display='inline-flex'; badge.classList.add('on'); badge.textContent='💾 Disk Sync'; }
-    const res=await fetch('/api/progress', {cache:'no-store'});
+    const res=await fetch('/api/progress?profile=' + encodeURIComponent(reqPid), {cache:'no-store'});
     if(PROFILE_ID !== reqPid) return;
     if(res.ok){
       const disk=await res.json();
       if(PROFILE_ID !== reqPid) return;
+      if(isPlainObj(disk) && isPlainObj(disk.profile) && typeof disk.profile.id === 'string' && disk.profile.id && disk.profile.id !== PROFILE_ID) return;
       if(isPlainObj(disk) && isPlainObj(disk.st) && Object.keys(disk.st).length){
         ST=mergeMaps(ST, migrateMap(disk.st));
         migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
@@ -1113,6 +1276,19 @@ function buildNativeSnapshotPayload(){
     }
   }
   return JSON.stringify({v:29, ts:Date.now(), kv});
+}
+
+function flushNativeMirrorNow(force){
+  if(atomicMirrorTimer){ clearTimeout(atomicMirrorTimer); atomicMirrorTimer = 0; }
+  if(location.protocol === 'file:' || !window.AndroidBridge) return;
+  try{
+    const payload = buildNativeSnapshotPayload();
+    if(force === true && typeof window.AndroidBridge.writeAtomicSnapshotForce === 'function'){
+      window.AndroidBridge.writeAtomicSnapshotForce(payload);
+    } else if(typeof window.AndroidBridge.writeAtomicSnapshot === 'function'){
+      window.AndroidBridge.writeAtomicSnapshot(payload);
+    }
+  }catch(e){}
 }
 
 function scheduleNativeMirror(){
@@ -1405,12 +1581,13 @@ function getNewToday(nowOpt){
   if(pDay && pDay.date === dk) return pDay.count || 0;
   try{ const o=JSON.parse(localStorage.getItem(pKey('newDay'))||'{}'); return (isPlainObj(o) && o.date===dk)?(finiteNonNeg(o.count)||0):0; }catch(e){ return 0; }
 }
-function bumpNewToday(lineId){
+function bumpNewToday(lineId, nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
   const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
   if(lineObj && typeof isQueueLine === 'function' && !isQueueLine(lineObj)) return;
   const isQ = !!(lineObj && typeof isQueueLine === 'function' && isQueueLine(lineObj));
-  const sn = (isQ && typeof ensureDailySnap === 'function') ? ensureDailySnap() : null;
-  const d = localDayKey(), c = getNewToday() + 1;
+  const sn = (isQ && typeof ensureDailySnap === 'function') ? ensureDailySnap(now) : null;
+  const d = localDayKey(new Date(now)), c = getNewToday(now) + 1;
   const nextDay = { date: d, count: c };
   const k = pKey('newDay'), val = JSON.stringify(nextDay), pid = PROFILE_ID;
   try{
@@ -1560,6 +1737,16 @@ async function applySavePayload(raw){
   else obj=JSON.parse(str);
   if(obj && obj.type==='nara-repertoire-pack') return importRepertoirePack(str);
   if(!isPlainObj(obj) || !isPlainObj(obj.st)) throw new Error('Invalid progress format');
+  const incPid = (isPlainObj(obj.profile) && typeof obj.profile.id === 'string') ? obj.profile.id : '';
+  const incName = (isPlainObj(obj.profile) && typeof obj.profile.name === 'string' && obj.profile.name.trim()) ? obj.profile.name.trim() : incPid;
+  const isCrossProfile = !!(incPid && incPid !== PROFILE_ID);
+  if(isCrossProfile){
+    const curProf = currentProfile();
+    const curName = (curProf && curProf.name) ? curProf.name : PROFILE_ID;
+    if(!confirm('This backup is from profile "' + incName + '" (' + incPid + '), but active profile is "' + curName + '" (' + PROFILE_ID + '). Import anyway? (Your active openings, tiers, and profile preferences will be kept.)')){
+      return false;
+    }
+  }
   const incoming=migrateMap(obj.st);
   const existingCnt=Object.keys(ST).length;
   const incCnt=Object.keys(incoming).length;
@@ -1602,12 +1789,14 @@ async function applySavePayload(raw){
   let updateTiers = false, nextTiers = PROFILE_TIERS;
   let updateNotes = false, nextNotes = NOTES;
   if(replacing){
-    nextTiers = isPlainObj(obj.tiers) ? sanitizeTiersMap(obj.tiers) : {};
-    updateTiers = true;
+    if(!isCrossProfile){
+      nextTiers = isPlainObj(obj.tiers) ? sanitizeTiersMap(obj.tiers) : {};
+      updateTiers = true;
+    }
     nextNotes = isPlainObj(obj.notes) ? sanitizeStringMap(obj.notes) : {};
     updateNotes = true;
   } else {
-    if(isPlainObj(obj.tiers)){
+    if(!isCrossProfile && isPlainObj(obj.tiers)){
       nextTiers = Object.assign(sanitizeTiersMap(PROFILE_TIERS), sanitizeTiersMap(obj.tiers));
       updateTiers = true;
     }
@@ -1734,17 +1923,28 @@ async function applySavePayload(raw){
   let updatePrefs = false, nextPrefs = null;
   if(isPlainObj(obj.prefs)){
     nextPrefs = parsePrefsObj(obj.prefs);
+    if(isCrossProfile){
+      delete nextPrefs.activeGids;
+      delete nextPrefs.focusGids;
+      delete nextPrefs.advTools;
+      delete nextPrefs.theme;
+    }
     updatePrefs = Object.keys(nextPrefs).length > 0;
   }
   const prevActiveGidsStr = JSON.stringify(Array.isArray(S.activeGids) ? S.activeGids : []);
   let updatePatches = false, nextPatches = PATCHES;
-  let nextActiveGids = (updatePrefs && hasOwn(nextPrefs, 'activeGids'))
+  let nextActiveGids = (!isCrossProfile && updatePrefs && hasOwn(nextPrefs, 'activeGids'))
     ? nextPrefs.activeGids.slice()
     : (Array.isArray(S.activeGids) ? S.activeGids.slice() : []);
   if(replacing){
     nextPatches = isPlainObj(obj.patches)
       ? sanitizePatchesObj(obj.patches)
       : {groups:[], added:[], updated:{}, removed:[]};
+    if(!isCrossProfile && !(updatePrefs && hasOwn(nextPrefs, 'activeGids')) && nextPatches.groups.length){
+      nextPatches.groups.forEach(g => {
+        if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
+      });
+    }
     updatePatches = true;
   } else if(isPlainObj(obj.patches)){
     const baseP = sanitizePatchesObj(PATCHES);
@@ -1752,7 +1952,7 @@ async function applySavePayload(raw){
     incP.groups.forEach(g=>{
       if(!baseP.groups.some(x=>x.id===g.id)){
         baseP.groups.push(g);
-        if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
+        if(!isCrossProfile && !nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
       }
     });
     const incAddedIds = new Set(incP.added.map(a=>a.id));
@@ -1793,7 +1993,18 @@ async function applySavePayload(raw){
   if(updatePrefs){
     applyParsedPrefs(nextPrefs);
     if(typeof applyTheme === 'function') applyTheme(S.theme);
+    if(typeof applyAdvToolsUI === 'function') applyAdvToolsUI();
   }
+  const fallbackActiveForProfile = (validIds) => {
+    const meta = getProfilePresetMeta(currentProfile());
+    const presetActive = Array.isArray(meta.activeGids) ? meta.activeGids.filter(id => validIds.has(id)) : [];
+    if(presetActive.length) return presetActive;
+    const grps = allGroups();
+    return grps.length ? [grps[0].id] : [];
+  };
+  const pruneFocus = (validIds) => {
+    S.focusGids = (Array.isArray(S.focusGids) ? S.focusGids : []).filter(id => validIds.has(id));
+  };
   if(replacing){
     S.retryQ = [];
     S.retryQueuedAt = {};
@@ -1810,6 +2021,8 @@ async function applySavePayload(raw){
     S.spotCur = null;
     S.lastFinish = null;
     S.runUndo = null;
+    S.treePath = [];
+    S.subtreeFilter = null;
     S.treeView = 'tree';
     S.treeContrast = null;
     S.lesson = null;
@@ -1822,15 +2035,17 @@ async function applySavePayload(raw){
     if(replacing){
       reconcilePatchesAgainstData(); savePatches();
       const validIds = new Set(allGroups().map(g=>g.id));
-      S.activeGids = nextActiveGids.filter(id=>validIds.has(id));
-      if(!S.activeGids.length) S.activeGids = [allGroups()[0].id];
+      const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
+      S.activeGids = cleanActive.length ? cleanActive : fallbackActiveForProfile(validIds);
+      pruneFocus(validIds);
       savePrefs();
       rebuildRepertoire();
       didRebuild = true;
     } else {
       const validIds = new Set(allGroups().map(g=>g.id));
       const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
-      S.activeGids = cleanActive.length ? cleanActive : [allGroups()[0].id];
+      S.activeGids = cleanActive.length ? cleanActive : fallbackActiveForProfile(validIds);
+      pruneFocus(validIds);
       savePrefs();
       reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
       didRebuild = true;
@@ -1844,10 +2059,11 @@ async function applySavePayload(raw){
     await persistRepertoireToDisk();
     if(PROFILE_ID !== reqPid) return false;
   } else {
-    if(updatePrefs){
+    if(updatePrefs || replacing){
       const validIds = new Set(allGroups().map(g=>g.id));
       const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
-      S.activeGids = cleanActive.length ? cleanActive : [allGroups()[0].id];
+      S.activeGids = cleanActive.length ? cleanActive : fallbackActiveForProfile(validIds);
+      pruneFocus(validIds);
       savePrefs();
       if(JSON.stringify(S.activeGids) !== prevActiveGidsStr){
         rebuildRepertoire();
@@ -1869,6 +2085,10 @@ async function applySavePayload(raw){
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();
   renderActiveMixChips();
   save(); buildTabs(); buildStructSel(); buildSel(); startLine(true); flushDirtyStorageNow();
+  if(replacing && typeof renderTreePanel === 'function'){
+    const tp = (typeof $ === 'function') ? $('treePanel') : null;
+    if(tp && tp.style && tp.style.display && tp.style.display !== 'none') renderTreePanel();
+  }
   return true;
 }
 

@@ -676,7 +676,7 @@ test('penalizeIfDirty runs on switchProfile, closeRepCustomizer, mix toggle, and
   const repMgrSrc = fs.readFileSync(path.join(WWW, 'repertoire_mgr.js'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
   assert(/function closeRepCustomizer\(\)\{[\s\S]{0,160}penalizeIfDirty\(\)/.test(repMgrSrc), 'closeRepCustomizer must call penalizeIfDirty');
-  assert(/function switchProfile\(pid\)\{[\s\S]{0,220}penalizeIfDirty\(\)/.test(uiSrc), 'switchProfile must call penalizeIfDirty');
+  assert(/function switchProfile\(pid\)\{[\s\S]{0,700}penalizeIfDirty\(\)/.test(uiSrc), 'switchProfile must call penalizeIfDirty');
   assert(/applyChange[\s\S]{0,200}penalizeIfDirty\(\)/.test(uiSrc), 'renderActiveMixChips applyChange must call penalizeIfDirty');
   assert(/querySelectorAll\('\[data-st-gid\]'\)[\s\S]{0,500}el\.onclick\s*=\s*\(\)\s*=>\s*\{\s*penalizeIfDirty\(\)/.test(uiSrc), 'statsPanel gid click must call penalizeIfDirty');
 
@@ -935,164 +935,161 @@ test('PGN tree export includes all 21 groups with () variations and no truncatio
 
 console.log('\n=== 4. 10-Day / 250-Rep Simulation ===');
 
-test('10-day real lifecycle sim (intro -> warm-up -> +10m lock-in -> review -> partial -> again -> reload) has 0 issues', () => {
-  const day0 = new Date(2026, 11, 1, 10, 0, 0).getTime();
-  const env = createAppEnv({ now: day0 });
-  const result = env.eval(`(() => {
+test('10-day real lifecycle sim for nara & yatta (03:55->04:05 rollover, DST, cap-6, newCap=0 practice-ahead) has 0 issues', () => {
+  const runTenDaySim = (profileId, day0) => {
     const issues = [];
-    const q = ALL.filter(isQueueLine);
-    // Seed 20 review cards due across Days 0..9 + leave rest new
-    q.slice(0, 20).forEach((l, i) => {
-      ST[l.id] = {
-        reps: 3, ivl: 2 + (i % 5), ease: 2.5,
-        due: snapToStudyDay(Date.now() - (i < 6 ? 2 : 0) * DAY, Math.max(1, i % 4)),
-        lapses: 0, s: 2, state: 'review', step: 0, seen: 1,
-        S: 2 + (i % 5), D: 5, lastRev: Date.now() - (3 + (i % 5)) * DAY
-      };
-    });
-    let totalReps = 0;
-    let lockedNew = 0;
-    for (let day = 0; day < 10; day++) {
-      const startOfDay = ${day0} + day * DAY;
-      window.setNowForSim && window.setNowForSim(startOfDay);
-      // Use direct explicit now parameter via Date override outside? Instead advance inside JS by passing explicit times to core functions and checking invariants via DAILY_STAT.snap
-      DAILY_STAT.snap = null;
-      S.tab = 0;
-      const nowBase = startOfDay;
-      // Simulate up to 30 reps per day across morning + evening
-      for (let rep = 0; rep < 30; rep++) {
-        const now = nowBase + rep * 4 * MIN;
-        const dp = dailyProgress(now);
-        if (dp.done > dp.target) issues.push('day ' + day + ' rep ' + rep + ': done ' + dp.done + ' > target ' + dp.target);
-        if (dp.left < 0) issues.push('day ' + day + ' rep ' + rep + ': negative left ' + dp.left);
-
-        const picked = pickLine(now);
-        if (!picked) {
-          // If still due learning/new lines in snap wait on timer, that's fine
-          break;
-        }
-        const rBefore = recOf(picked);
-        if (isNew(picked)) {
-          // Passive intro + warm-up
-          bumpNewToday(picked.id);
-          ST[picked.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: now, warmupPending: 1 };
-          // Immediate warm-up check (1m later)
-          gradeAnki(picked, 'good', { now: now + MIN });
-          // Lock-in must be reachable on Due Now later same day (newIds!)
-          const sn = DAILY_STAT.snap;
-          if (!sn || (!(sn.newIds||[]).includes(picked.id) && !(sn.ids||[]).includes(picked.id))) {
-            issues.push('day ' + day + ': new line ' + picked.id + ' dropped out of snap after intro!');
-          }
-          const tLock = now + 12*MIN;
-          const rLock = gradeAnki(picked, 'good', { now: tLock });
-          if (ST[picked.id].state !== 'review' || rLock.warmup) {
-            issues.push('day ' + day + ': new line ' + picked.id + ' failed to graduate at +12m!');
-          }
-          lockedNew++;
-        } else if (isLearning(rBefore)) {
-          const g = (totalReps % 7 === 0) ? 'again' : 'good';
-          gradeAnki(picked, g, { now });
-        } else {
-          const roll = totalReps % 10;
-          const g = roll === 0 ? 'again' : (roll === 3 ? 'partial' : (roll === 5 ? 'hard' : 'good'));
-          gradeAnki(picked, g, { now });
-        }
-        // Validate numeric sanity of ST[picked.id]
-        const rec = ST[picked.id];
-        for (const f of ['S', 'D', 'ivl', 'due']) {
-          if (rec[f] !== undefined && !isFinite(rec[f])) {
-            issues.push('day ' + day + ' ' + picked.id + ': non-finite ' + f + '=' + rec[f]);
-          }
-        }
-        if (rep % 6 === 5) refreshDailySnap(); // mid-day reload / tier rebuild
-        totalReps++;
+    let totalReps = 0, lockedNew = 0;
+    const env = createAppEnv({
+      now: day0,
+      storage: {
+        'reps.profiles.v1': JSON.stringify({
+          active: profileId,
+          list: [
+            { id: 'nara', name: 'Nara', icon: '♞', preset: 'nara' },
+            { id: 'yatta', name: 'Yatta', icon: '🐉', preset: 'yatta' }
+          ]
+        })
       }
-      // End-of-day check: verify no negative left or done > target
-      const dpEnd = dailyProgress(startOfDay + 8 * 3600000);
-      if (dpEnd.done > dpEnd.target) issues.push('day ' + day + ' end: done > target');
-      if (dpEnd.left < 0) issues.push('day ' + day + ' end: left < 0');
-    }
-    return { totalReps, lockedNew, issues };
-  })()`);
-  // Note: inside the eval above, Date.now() stayed at day0 because FakeDate needs external advancement for localDayKey()!
-  // Let's run a second proper clock-advancing loop using env.setNow() so localDayKey() actually rolls over all 10 days!
-  const issues = [];
-  let totalReps = 0, lockedNew = 0;
-  const env2 = createAppEnv({ now: day0 });
-  env2.eval(`(() => {
-    const q = ALL.filter(isQueueLine);
-    q.slice(0, 15).forEach((l, i) => {
-      ST[l.id] = {
-        reps: 3, ivl: 2 + (i % 4), ease: 2.5,
-        due: snapToStudyDay(Date.now() - (i < 5 ? 1 : 0) * DAY, Math.max(0, i % 4)),
-        lapses: 0, s: 2, state: 'review', step: 0, seen: 1,
-        S: 2 + (i % 4), D: 5, lastRev: Date.now() - (3 + (i % 4)) * DAY
-      };
     });
-    DAILY_STAT.snap = null;
-  })()`);
+    env.eval(`(() => {
+      const q = ALL.filter(isQueueLine);
+      q.slice(0, 15).forEach((l, i) => {
+        ST[l.id] = {
+          reps: 3, ivl: 2 + (i % 4), ease: 2.5,
+          due: snapToStudyDay(Date.now() - (i < 5 ? 1 : 0) * DAY, Math.max(0, i % 4)),
+          lapses: 0, s: 2, state: 'review', step: 0, seen: 1,
+          S: 2 + (i % 4), D: 5, lastRev: Date.now() - (3 + (i % 4)) * DAY
+        };
+      });
+      DAILY_STAT.snap = null;
+    })()`);
 
-  for (let day = 0; day < 10; day++) {
-    const dayStart = day0 + day * 86400000;
-    env2.setNow(dayStart);
-    env2.eval(`DAILY_STAT.snap = null; S.tab = 0; ensureDailySnap();`);
-    for (let rep = 0; rep < 28; rep++) {
-      const now = dayStart + rep * 15 * 60000;
-      env2.setNow(now);
-      const stepRes = env2.eval(`(() => {
-        const errs = [];
-        const now = Date.now();
-        const dp = dailyProgress(now);
-        if (dp.done > dp.target) errs.push('done ' + dp.done + ' > target ' + dp.target);
-        if (dp.left < 0) errs.push('left ' + dp.left + ' < 0');
-        const picked = pickLine(now);
-        if (!picked) return { done: true, errs };
-        const wasNew = isNew(picked);
-        let grad = false;
-        if (wasNew) {
-          bumpNewToday(picked.id);
-          const sn = DAILY_STAT.snap;
-          if (!sn || (!(sn.newIds||[]).includes(picked.id) && !(sn.ids||[]).includes(picked.id))) {
-            errs.push('new line ' + picked.id + ' missing from snap right after bumpNewToday');
+    for (let day = 0; day < 10; day++) {
+      const dayStart = day0 + day * 86400000;
+      env.setNow(dayStart);
+      env.eval(`DAILY_STAT.snap = null; S.tab = 0; ensureDailySnap();`);
+      for (let rep = 0; rep < 28; rep++) {
+        const now = dayStart + rep * 15 * 60000;
+        env.setNow(now);
+        const stepRes = env.eval(`(() => {
+          const errs = [];
+          const now = Date.now();
+          const dp = dailyProgress(now);
+          if (dp.done > dp.target) errs.push('done ' + dp.done + ' > target ' + dp.target);
+          if (dp.left < 0) errs.push('left ' + dp.left + ' < 0');
+          const sn0 = DAILY_STAT.snap;
+          if (sn0) {
+            const idSet = new Set(sn0.ids || []);
+            if ((sn0.newIds || []).some(id => idSet.has(id))) errs.push('newIds overlaps ids');
           }
-          ST[picked.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: now, warmupPending: 1 };
-          // warm-up at +1m
-          gradeAnki(picked, 'good', { now: now + MIN });
-          // mid-wait refreshDailySnap()
-          refreshDailySnap();
-          const sn2 = DAILY_STAT.snap;
-          if (!sn2 || (!(sn2.newIds||[]).includes(picked.id) && !(sn2.ids||[]).includes(picked.id))) {
-            errs.push('new line ' + picked.id + ' lost during refreshDailySnap');
+          const picked = pickLine(now);
+          if (!picked) return { done: true, errs };
+          const wasNew = isNew(picked);
+          let grad = false;
+          if (wasNew) {
+            bumpNewToday(picked.id, now);
+            const sn = DAILY_STAT.snap;
+            if (!sn || (!(sn.newIds||[]).includes(picked.id) && !(sn.ids||[]).includes(picked.id))) {
+              errs.push('new line ' + picked.id + ' missing from snap right after bumpNewToday');
+            }
+            ST[picked.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: now + 10*MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 5, learnTs: now, warmupPending: 1 };
+            gradeAnki(picked, 'good', { now: now + MIN });
+            refreshDailySnap(now + MIN);
+            const sn2 = DAILY_STAT.snap;
+            if (!sn2 || (!(sn2.newIds||[]).includes(picked.id) && !(sn2.ids||[]).includes(picked.id))) {
+              errs.push('new line ' + picked.id + ' lost during refreshDailySnap');
+            }
+            const gRes = gradeAnki(picked, 'good', { now: now + 12*MIN });
+            if (ST[picked.id].state !== 'review' || gRes.warmup) errs.push('new line failed lock-in at +12m');
+            else grad = true;
+          } else if (isLearning(recOf(picked))) {
+            gradeAnki(picked, (Math.random() < 0.15) ? 'again' : 'good', { now });
+          } else {
+            const r = Math.random();
+            gradeAnki(picked, r < 0.12 ? 'again' : (r < 0.25 ? 'partial' : (r < 0.4 ? 'hard' : 'good')), { now });
           }
-          // graduate at +12m
-          const gRes = gradeAnki(picked, 'good', { now: now + 12*MIN });
-          if (ST[picked.id].state !== 'review' || gRes.warmup) errs.push('new line failed lock-in at +12m');
-          else grad = true;
-        } else if (isLearning(recOf(picked))) {
-          gradeAnki(picked, (Math.random() < 0.15) ? 'again' : 'good', { now });
-        } else {
-          const r = Math.random();
-          gradeAnki(picked, r < 0.12 ? 'again' : (r < 0.25 ? 'partial' : (r < 0.4 ? 'hard' : 'good')), { now });
-        }
-        const rec = ST[picked.id];
-        for (const f of ['S', 'D', 'ivl', 'due']) {
-          if (rec[f] !== undefined && !isFinite(rec[f])) errs.push('non-finite ' + f + ' on ' + picked.id);
-        }
-        if (rep_mod) refreshDailySnap();
-        return { done: false, errs, wasNew, grad };
-      })()`.replace('rep_mod', String(rep % 5 === 4)));
-      if (stepRes.errs.length) stepRes.errs.forEach(e => issues.push(`D${day} R${rep}: ${e}`));
-      if (stepRes.done) break;
-      totalReps++;
-      if (stepRes.grad) lockedNew++;
+          const rec = ST[picked.id];
+          for (const f of ['S', 'D', 'ivl', 'due']) {
+            if (rec[f] !== undefined && !isFinite(rec[f])) errs.push('non-finite ' + f + ' on ' + picked.id);
+          }
+          if (rep_mod) refreshDailySnap(now);
+          return { done: false, errs, wasNew, grad };
+        })()`.replace('rep_mod', String(rep % 5 === 4)));
+        if (stepRes.errs.length) stepRes.errs.forEach(e => issues.push(`${profileId} D${day} R${rep}: ${e}`));
+        if (stepRes.done) break;
+        totalReps++;
+        if (stepRes.grad) lockedNew++;
+      }
+
+      // 03:55 -> 04:05 rollover & warm-deferral check
+      const t355 = new Date(dayStart); t355.setHours(3, 55, 0, 0);
+      const t405 = new Date(dayStart); t405.setHours(4, 5, 0, 0);
+      const ms355 = t355.getTime(), ms405 = t405.getTime();
+      const rollRes = env.eval(`(() => {
+        const s355 = studyDayStart(${ms355});
+        const s405 = studyDayStart(${ms405});
+        const n355 = nextStudyDayStart(${ms355});
+        return s355 < s405 && n355 === s405 && Number.isFinite(snapToStudyDay(${ms355}, 1));
+      })()`);
+      if (!rollRes) issues.push(`${profileId} D${day}: 03:55->04:05 study-day rollover invariant failed`);
+
+      const endCheck = env.eval(`(() => { const d = dailyProgress(Date.now()); return { done: d.done, target: d.target, left: d.left }; })()`);
+      if (endCheck.done > endCheck.target) issues.push(`${profileId} D${day} end: done ${endCheck.done} > target ${endCheck.target}`);
+      if (endCheck.left < 0) issues.push(`${profileId} D${day} end: left ${endCheck.left} < 0`);
     }
-    const endCheck = env2.eval(`(() => { const d = dailyProgress(Date.now()); return { done: d.done, target: d.target, left: d.left }; })()`);
-    if (endCheck.done > endCheck.target) issues.push(`D${day} end: done ${endCheck.done} > target ${endCheck.target}`);
-    if (endCheck.left < 0) issues.push(`D${day} end: left ${endCheck.left} < 0`);
-  }
-  assert.strictEqual(issues.length, 0, 'Simulation issues:\n  ' + issues.join('\n  '));
-  assert(totalReps >= 40 && lockedNew >= 10, `expected substantial sim activity, got reps=${totalReps}, lockedNew=${lockedNew}`);
-  console.log(`    (10 days, ${totalReps} reps, ${lockedNew} new lines introduced & locked in, 0 issues)`);
+
+    // Cap-6 check (pending learning subtracts from cap 6) + newCap=0 practice-ahead check (no unseen isNew leaks) + DST span sanity
+    const extraRes = env.eval(`(() => {
+      const now = new Date(2026, 10, 1, 10, 0, 0).getTime();
+      const q = ALL.filter(isQueueLine);
+      ST = {};
+      for (let i = 0; i < 4; i++) {
+        ST[q[i].id] = { state: 'learning', step: 0, reps: 1, ivl: 10/1440, due: now + 8*MIN, lastRev: 0, learnTs: now, lapses: 0, s: 0, S: 0, D: 5, seen: 1 };
+      }
+      for (let i = 4; i < 10; i++) {
+        ST[q[i].id] = { state: 'learning', step: 0, reps: 1, ivl: 10/1440, due: now - 5*MIN, lastRev: 0, learnTs: now - 20*MIN, lapses: 0, s: 0, S: 0, D: 5, seen: 1 };
+      }
+      DAILY_STAT.day = localDayKey(new Date(now));
+      DAILY_STAT.snap = { v: 6, ids: q.slice(0, 4).map(l => l.id), revIds: [], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+      refreshDailySnap(now);
+      const learnInSnap = (DAILY_STAT.snap.ids || []).filter(id => {
+        const l = ALL.find(x => x.id === id);
+        return l && isNewLearning(recOf(l));
+      }).length;
+      const cap6Ok = learnInSnap <= 6;
+
+      // newCap=0 practice-ahead (all learned cards on cooldown): must NOT pick unseen isNew line
+      ST = {};
+      ST[q[0].id] = { state: 'learning', step: 0, reps: 1, ivl: 10/1440, due: now + 9*MIN, lastRev: 0, learnTs: now, lapses: 0, s: 0, S: 0, D: 5, seen: 1 };
+      setDailyNewCap(5);
+      DAILY_STAT.day = localDayKey(new Date(now));
+      DAILY_STAT.snap = { v: 6, ids: [], revIds: [], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+      localStorage.setItem(pKey('newDay'), JSON.stringify({ date: localDayKey(new Date(now)), count: 5 }));
+      S.tab = 0; S.sel = 'random'; S.lastId = null;
+      const paPicked = pickLine(now);
+      const paOk = !paPicked || !isNew(paPicked);
+
+      // DST span sanity (March 2026 & Nov 2026 snapToStudyDay finite and >= 3h ahead)
+      const tSpr = new Date(2026, 2, 8, 1, 30, 0).getTime();
+      const tFal = new Date(2026, 10, 1, 1, 30, 0).getTime();
+      const dstOk = snapToStudyDay(tSpr, 1) - tSpr >= 3 * 3600000 && snapToStudyDay(tFal, 1) - tFal >= 3 * 3600000;
+      return { cap6Ok, paOk, dstOk, learnInSnap };
+    })()`);
+    if (!extraRes.cap6Ok) issues.push(`${profileId}: cap-6 exceeded (learnInSnap=${extraRes.learnInSnap})`);
+    if (!extraRes.paOk) issues.push(`${profileId}: newCap=0 practice-ahead leaked unseen isNew line`);
+    if (!extraRes.dstOk) issues.push(`${profileId}: DST snapToStudyDay failed`);
+
+    return { totalReps, lockedNew, issues };
+  };
+
+  const day0 = new Date(2026, 11, 1, 10, 0, 0).getTime();
+  const rNara = runTenDaySim('nara', day0);
+  const rYatta = runTenDaySim('yatta', day0);
+  const allIssues = rNara.issues.concat(rYatta.issues);
+  assert.strictEqual(allIssues.length, 0, 'Simulation issues:\n  ' + allIssues.join('\n  '));
+  assert(rNara.totalReps >= 40 && rNara.lockedNew >= 10, `nara sim activity low: reps=${rNara.totalReps}, lockedNew=${rNara.lockedNew}`);
+  assert(rYatta.totalReps >= 40 && rYatta.lockedNew >= 10, `yatta sim activity low: reps=${rYatta.totalReps}, lockedNew=${rYatta.lockedNew}`);
+  console.log(`    (nara: ${rNara.totalReps} reps/${rNara.lockedNew} new; yatta: ${rYatta.totalReps} reps/${rYatta.lockedNew} new; 0 issues)`);
 });
 
 test('Snap disjointness: new Core line stays in newIds (never inflates target or double-counts)', () => {
@@ -3283,7 +3280,7 @@ test('Milestone 1 Iter 2 regressions: #switchBranchBtn, shared-prefix auto, tran
     uB.forEach((p, idx) => {
       POS_M[pairB.keys[p]] = { ok: idx === 0 ? 2 : 4, last: now - 2*DAY, bad: 0, S: idx === 0 ? 3.5 : 15, mv: moveKeyOf(pairB.moves[p]) };
     });
-    S.sel = 'random'; S.line = pairA; S.hideName = false; S.startMode = 'full'; S.forceFullOnce = true;
+    S.tab = TABS.length - 1; S.filt = 'all'; S.sel = 'random'; S.line = pairA; S.hideName = false; S.startMode = 'full'; S.forceFullOnce = true;
     startLine(false);
     while(S.ply < divPly){ play(S.line.moves[S.ply], userTurn()); }
     const sharedPlyAddedToRunSet = S.runNewAutoPks.has(pairB.keys[uB[0]]);
@@ -3292,6 +3289,7 @@ test('Milestone 1 Iter 2 regressions: #switchBranchBtn, shared-prefix auto, tran
     while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
     const cueSharedAuto = pickBreakthroughCue(S.lastFinish);
     const altSharedPreservesTier4 = sharedPlyAddedToRunSet && switchedToPairB && S.lastFinish.newlyAllAuto === true && !!cueSharedAuto && cueSharedAuto.tier === 4;
+    S.tab = 0; S.filt = 'core';
 
     // 2b. altLine transposition (transposed=true) does NOT fire Tier 1 for unplayed earlier ply lapse (P5.2)
     ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; GAME_SCAN = null;
@@ -3600,7 +3598,7 @@ test('Milestone 1 Iter 3 regressions: startLine auto-skip minPly, real same-ply 
         lapses: new Map([[phPly4Key, { key: phPly4Key, pk: phPly4Pk, side: 'w', lastTs: now - 5000, lines: [lPh], resolved: false }]]),
         hesitations: new Map(), lapsePks: new Set([phPly4Pk]), hesPks: new Set(), lapseByLineId: new Map()
       };
-      S.tab = 0; S.sel = 'random'; S.line = lSc; S.startMode = 'full'; S.forceFullOnce = true; S.hideName = true;
+      S.tab = TABS.length - 1; S.filt = 'all'; S.sel = 'random'; S.line = lSc; S.startMode = 'full'; S.forceFullOnce = true; S.hideName = true;
       startLine(false);
       while(S.ply < 6){ play(S.line.moves[S.ply], userTurn()); }
       const altSamePly = altLine(lPh.moves[6]);
@@ -3610,7 +3608,7 @@ test('Milestone 1 Iter 3 regressions: startLine auto-skip minPly, real same-ply 
       while(!S.done){ play(S.line.moves[S.ply], userTurn()); }
       const cueRealSamePly = pickBreakthroughCue(S.lastFinish);
       const realSamePlyNoTier1 = foundRealSamePlyPair && altFlagsTransposed && switchedPhCleanPreLive && (!cueRealSamePly || cueRealSamePly.tier !== 1);
-      S.activeGids = origGids; rebuildRepertoire(); buildTabs(); GAME_SCAN = null;
+      S.tab = 0; S.filt = 'core'; S.activeGids = origGids; rebuildRepertoire(); buildTabs(); GAME_SCAN = null;
 
       // 3a. Cold-reload computeDailyReceipt after real pre-day penalizeIfDirty() lapse on Deep card (S=45 -> easy S~10.2) matches live (0 Firm / 0 Deep)
       const tLine = ALL.filter(isQueueLine)[0];
@@ -4533,22 +4531,22 @@ test('Milestone 4: computeStructureStats, computeOpeningHorizon, corrupt/prototy
     // Corrupt entries: scoreN=0, -1, NaN, Infinity, true, '2'; scored=-1, NaN, true -> skipped!
     GAME_SCAN = {
       horizons: new Map([
-        ['h1', { struct: 'Gamma', scored: 1, scoreN: 1 }],
-        ['h2', { struct: 'Alpha', scored: 1.5, scoreN: 2 }],
-        ['h3', { struct: ' Alpha ', scored: 0.5, scoreN: 1 }],
-        ['h4', { struct: 'Beta', scored: 5, scoreN: 2 }],
-        ['h5', { struct: 'Tiny1', scored: 1, scoreN: 2 }],
-        ['h6', { struct: '', scored: 0, scoreN: 1 }],
-        ['h7', { struct: 'NoSuchTag', scored: 2, scoreN: 2 }],
-        ['hc1', { struct: 'Gamma', scored: 1, scoreN: 0 }],
-        ['hc2', { struct: 'Gamma', scored: 1, scoreN: -2 }],
-        ['hc3', { struct: 'Gamma', scored: 1, scoreN: NaN }],
-        ['hc4', { struct: 'Gamma', scored: 1, scoreN: Infinity }],
-        ['hc5', { struct: 'Gamma', scored: 1, scoreN: true }],
-        ['hc6', { struct: 'Gamma', scored: 1, scoreN: '3' }],
-        ['hc7', { struct: 'Gamma', scored: -1, scoreN: 3 }],
-        ['hc8', { struct: 'Gamma', scored: NaN, scoreN: 3 }],
-        ['hc9', { struct: 'Gamma', scored: true, scoreN: 3 }],
+        ['h1', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: 1 }],
+        ['h2', { lineId: 'a1', struct: 'Alpha', scored: 1.5, scoreN: 2 }],
+        ['h3', { lineId: 'a2', struct: ' Alpha ', scored: 0.5, scoreN: 1 }],
+        ['h4', { lineId: 'b1', struct: 'Beta', scored: 5, scoreN: 2 }],
+        ['h5', { lineId: 't1', struct: 'Tiny1', scored: 1, scoreN: 2 }],
+        ['h6', { lineId: 'u1', struct: '', scored: 0, scoreN: 1 }],
+        ['h7', { lineId: 'nosuch', struct: 'NoSuchTag', scored: 2, scoreN: 2 }],
+        ['hc1', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: 0 }],
+        ['hc2', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: -2 }],
+        ['hc3', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: NaN }],
+        ['hc4', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: Infinity }],
+        ['hc5', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: true }],
+        ['hc6', { lineId: 'g1', struct: 'Gamma', scored: 1, scoreN: '3' }],
+        ['hc7', { lineId: 'g1', struct: 'Gamma', scored: -1, scoreN: 3 }],
+        ['hc8', { lineId: 'g1', struct: 'Gamma', scored: NaN, scoreN: 3 }],
+        ['hc9', { lineId: 'g1', struct: 'Gamma', scored: true, scoreN: 3 }],
         ['hc10', null]
       ])
     };
@@ -4560,12 +4558,12 @@ test('Milestone 4: computeStructureStats, computeOpeningHorizon, corrupt/prototy
       stStats[3].tag === 'Other Plans' && stStats[3].isOther === true && stStats[3].total === 6 && stStats[3].mastered === 2 && stStats[3].pct === 33 && stStats[3].scoreN === 3 && stStats[3].otbPct === 33;
 
     // Omit Other Plans when otherTotal === 0 + iterable Array horizons support + zero scored (-0 guard)
-    GAME_SCAN = { horizons: [{ struct: 'Gamma', scored: 0, scoreN: 2 }] };
+    GAME_SCAN = { horizons: [{ lineId: 'g1', struct: 'Gamma', scored: 0, scoreN: 2 }] };
     const noOther = computeStructureStats([mkL('g1', 'Gamma'), mkL('g2', 'Gamma'), mkL('g3', 'Gamma')], now);
     const omitOtherOk = noOther.length === 1 && noOther[0].tag === 'Gamma' && noOther[0].otbPct === 0 && !Object.is(noOther[0].otbPct, -0);
 
     // Prototype-key safety in computeStructureStats
-    GAME_SCAN = { horizons: new Map([['p1', { struct: '__proto__', scored: 2, scoreN: 2 }]]) };
+    GAME_SCAN = { horizons: new Map([['p1', { lineId: '__proto__', struct: '__proto__', scored: 2, scoreN: 2 }]]) };
     const protoLines = [
       mkL('__proto__', '__proto__'), mkL('constructor', '__proto__'), mkL('toString', '__proto__'),
       mkL('hasOwnProperty', 'constructor'), mkL('valueOf', 'toString')
@@ -4683,7 +4681,7 @@ test('Milestone 4: computeStructureStats, computeOpeningHorizon, corrupt/prototy
     GAME_SCAN = {
       gidDepths: new Map([['sc', { sumPly: 13, count: 1 }]]), // 6.5m
       horizons: new Map([
-        ['h_sc1', { struct: 'Open Center', scored: 1.5, scoreN: 2 }]
+        ['h_sc1', { lineId: scCore[0].id, struct: 'Open Center', scored: 1.5, scoreN: 2 }]
       ])
     };
 
@@ -4753,8 +4751,8 @@ test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross
   const env = createAppEnv();
   // Create genuine cross-realm Maps (instanceof env.win.Map === false)
   env.win.__xrHorizons = vm.runInNewContext(`new Map([
-    ['x1', { struct: 'IQP', scored: 2, scoreN: 2 }],
-    ['x2', { struct: 'Rare', scored: 1, scoreN: 2 }]
+    ['x1', { lineId: 'a1', struct: 'IQP', scored: 2, scoreN: 2 }],
+    ['x2', { lineId: 'r1', struct: 'Rare', scored: 1, scoreN: 2 }]
   ])`);
   env.win.__xrGidDepths = vm.runInNewContext(`new Map([
     ['xr_grp', { sumPly: 21, count: 2 }]
@@ -4772,12 +4770,12 @@ test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross
     const linesRareOnly = [mkL('a1', 'IQP'), mkL('a2', 'IQP'), mkL('a3', 'IQP'), mkL('r1', 'Rare')];
     GAME_SCAN = {
       horizons: new Map([
-        ['c1', { struct: null, scored: 0, scoreN: 3 }],
-        ['c2', { struct: undefined, scored: 0, scoreN: 3 }],
-        ['c3', { struct: 123, scored: 0, scoreN: 3 }],
-        ['c4', { struct: {}, scored: 0, scoreN: 3 }],
-        ['u1', { struct: '', scored: 0, scoreN: 4 }],
-        ['u2', { struct: 'Other Plans', scored: 0, scoreN: 4 }]
+        ['c1', { lineId: 'r1', struct: null, scored: 0, scoreN: 3 }],
+        ['c2', { lineId: 'r1', struct: undefined, scored: 0, scoreN: 3 }],
+        ['c3', { lineId: 'r1', struct: 123, scored: 0, scoreN: 3 }],
+        ['c4', { lineId: 'r1', struct: {}, scored: 0, scoreN: 3 }],
+        ['u1', { lineId: 'u1', struct: '', scored: 0, scoreN: 4 }],
+        ['u2', { lineId: 'o1', struct: 'Other Plans', scored: 0, scoreN: 4 }]
       ])
     };
     const stNoLeak = computeStructureStats(linesRareOnly, now);
@@ -5252,7 +5250,11 @@ test('M5 Fix #1: DIRTY_STORE retains failed kinds, retries with bounded backoff,
 });
 
 test('M5 Fix #5: saveProfiles() queues profiles in DIRTY_STORE on setItem failure without AndroidBridge and retries on next flush', () => {
-  const env = createAppEnv();
+  const env = createAppEnv({
+    storage: {
+      'reps.profiles.v1': JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', icon: '♞', preset: 'nara' }] })
+    }
+  });
   env.flushAllTimers();
   const res = env.eval(`(() => {
     const noBridge = !window.AndroidBridge;
@@ -6273,6 +6275,7 @@ test('Iter 1 SRS-01, SRS-06 & UI-10: hasDirtyProfileStores, switchProfile quota 
     ];
     PROFILE_ID = 'nara';
     PROFILES.active = 'nara';
+    SHOW_FIRST_LAUNCH = false;
     saveProfiles();
     ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1 } };
     save();
@@ -6654,19 +6657,32 @@ public class SnapshotGuardDriver {
         File target = new File(dir, "reps_atomic_v29.json");
 
         String rich = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{\\\\\\"sc_3d6\\\\\\":{\\\\\\"reps\\\\\\":4}}\\"}}";
+        String richYatta = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.yatta.st\\":\\"{\\\\\\"it_main\\\\\\":{\\\\\\"reps\\\\\\":3}}\\"}}";
+        String richBoth = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{\\\\\\"sc_3d6\\\\\\":{\\\\\\"reps\\\\\\":4}}\\",\\"reps.p.yatta.st\\":\\"{\\\\\\"it_main\\\\\\":{\\\\\\"reps\\\\\\":3}}\\"}}";
+        String bothEmpty = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{}\\",\\"reps.p.yatta.st\\":\\"{}\\"}}";
+        String naraResetKeepYatta = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{}\\",\\"reps.p.yatta.st\\":\\"{\\\\\\"it_main\\\\\\":{\\\\\\"reps\\\\\\":3}}\\"}}";
         String emptyKv = "{\\"v\\":29,\\"kv\\":{}}";
         String noSt = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\"}}";
         String resetEmptySt = "{\\"v\\":29,\\"kv\\":{\\"reps.profiles.v1\\":\\"{}\\",\\"reps.p.nara.st\\":\\"{}\\"}}";
         String unicodeStKey = "{\\"v\\":29,\\"kv\\":{\\"reps.p.nara.\\\\u0073t\\":\\"{}\\"}}";
+        String malformedDotSt = "{\\"v\\":29,\\"kv\\":{\\"reps.p..st\\":\\"{}\\"}}";
 
         check(MainActivity.shouldRejectSnapshotOverwrite(rich, emptyKv, false), "must reject empty kv overwrite of non-empty .st");
         check(MainActivity.shouldRejectSnapshotOverwrite(rich, noSt, false), "must reject missing .st overwrite of non-empty .st");
         check(MainActivity.shouldRejectSnapshotOverwrite(rich, "", false), "must reject empty payload");
         check(MainActivity.shouldRejectSnapshotOverwrite(rich, "{bad", false), "must reject malformed payload");
+        check(MainActivity.shouldRejectSnapshotOverwrite(rich, malformedDotSt, false), "must ignore malformed reps.p..st key");
+        check(MainActivity.shouldRejectSnapshotOverwrite(richBoth, resetEmptySt, false), "must reject {nara:ne,yatta:ne} -> {nara:\\"{}\\"}");
+        check(MainActivity.shouldRejectSnapshotOverwrite(richBoth, rich, false), "must reject missing yatta.st overwrite");
+        check(MainActivity.shouldRejectSnapshotOverwrite(richYatta, resetEmptySt, false), "must reject {yatta:ne} -> {nara:\\"{}\\"}");
+        check(MainActivity.shouldRejectSnapshotOverwrite(richBoth, bothEmpty, false), "must reject wiping both non-empty profiles to {}");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(richBoth, naraResetKeepYatta, false), "must allow single-profile reset while keeping other profile");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(richBoth, emptyKv, true), "force=true must allow multi-profile overwrite");
         check(!MainActivity.shouldRejectSnapshotOverwrite(rich, emptyKv, true), "force=true must allow overwrite");
         check(!MainActivity.shouldRejectSnapshotOverwrite(rich, resetEmptySt, false), "explicit {} .st reset must be allowed");
         check(!MainActivity.shouldRejectSnapshotOverwrite(rich, unicodeStKey, false), "unicode-escaped .st key must be recognized");
         check(!MainActivity.shouldRejectSnapshotOverwrite(resetEmptySt, emptyKv, false), "empty .st may be overwritten");
+        check(!MainActivity.shouldRejectSnapshotOverwrite(malformedDotSt, emptyKv, false), "malformed reps.p..st must not count as non-empty .st");
 
         // Rejected overwrite keeps currentCached unchanged and does not touch disk
         String r1 = MainActivity.writeSnapshotAtomicallyLocked(target, rich, emptyKv, false, MainActivity.DEFAULT_FILE_OPS);
@@ -6913,7 +6929,7 @@ test('Iter 2 SRS-08: raw GAME_SCAN survives REPLACE (with/without patches), patc
       !!GAME_SCAN && GAME_SCAN.source === 'cache' && GAME_SCAN.lapses.size > 0 &&
       [...GAME_SCAN.lapses.values()].every(e => e.resolved === true);
 
-    // 7. REPLACE with only invalid activeGid falls back to [allGroups()[0].id] before recomputeGameScan(), reflected in scan classification
+    // 7. REPLACE with only invalid activeGid falls back to active profile preset (PROFILE_PRESETS.nara) before recomputeGameScan(), reflected in scan classification
     const firstGid = allGroups()[0].id;
     POS_M = {};
     ST = { [scLapLine.id]: { state:'review', reps:5, ivl:10, S:10, D:5, ease:2.5, due: now + DAY, lastRev: now - 3*DAY, lapses:0, s:3, seen:1 } };
@@ -6940,9 +6956,10 @@ test('Iter 2 SRS-08: raw GAME_SCAN survives REPLACE (with/without patches), patc
       rebuildRepertoire = origRebuild;
     }
     const replaceFallbackActiveOk = replaceFbOk && firstGid !== 'sc' && recompCountFb === 1 &&
-      JSON.stringify(rebuildGidsFb) === JSON.stringify([firstGid]) &&
-      JSON.stringify(recompGidsFb) === JSON.stringify([firstGid]) &&
-      !!GAME_SCAN && GAME_SCAN.source === 'cache' && GAME_SCAN.lapses.size === 0;
+      JSON.stringify(rebuildGidsFb) === JSON.stringify(PROFILE_PRESETS.nara) &&
+      JSON.stringify(recompGidsFb) === JSON.stringify(PROFILE_PRESETS.nara) &&
+      !!GAME_SCAN && GAME_SCAN.source === 'cache' && GAME_SCAN.lapses.size > 0 &&
+      [...GAME_SCAN.lapses.values()].every(e => e.resolved === true);
     GAME_CACHE = { user: '', games: [], newestTs: 0 };
     GAME_SCAN = null;
     PATCHES = { added: [], updated: {}, removed: [], groups: [] };
@@ -6973,8 +6990,8 @@ test('Iter 1 SRS-07: cross-profile async race guard in initDiskSync() & persistR
     hostname: 'localhost',
     fetch: (url) => {
       if (url === '/api/ping') return pingDef.promise;
-      if (url === '/api/progress') return progDef.promise;
-      if (url === '/api/repertoire') return repDef.promise;
+      if (String(url).startsWith('/api/progress')) return progDef.promise;
+      if (String(url).startsWith('/api/repertoire')) return repDef.promise;
       return Promise.resolve({ ok: false });
     }
   });
@@ -7354,6 +7371,7 @@ test('Iter 1 DRILL-01..05 & DRILL-11..14: ungradedReplay guard, intra-batch conf
     altLine = () => ({ line: ph3nc6, move: altMv, nextPly: divPly + 1, transposed: true });
     let drill11AutoOk = false;
     try {
+      S.tab = TABS.length - 1; S.filt = 'all';
       S.mode = 'drill'; S.sel = 'random'; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
       S.line = sc3d6; S.ply = divPly; S.pos = startPos();
       for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, sc3d6.moves[p]);
@@ -7361,6 +7379,7 @@ test('Iter 1 DRILL-01..05 & DRILL-11..14: ungradedReplay guard, intra-batch conf
       attemptMove(altMv.from, altMv.to, altMv.promo);
       drill11AutoOk = S.line.id === ph3nc6.id && S.misclickUsed === false && S.startReason === '' && S.spot === false;
     } finally {
+      S.tab = 0; S.filt = 'core';
       altLine = origAltLine;
     }
 
@@ -7805,6 +7824,7 @@ test('M1 bug-2: DIRTY_PENDING_BY_PROFILE retention, .gameCache snapshot excl., s
 
     const origSetItem = localStorage.setItem;
     PROFILE_ID = 'nara';
+    SHOW_FIRST_LAUNCH = false;
     ST = { [l0.id]: { reps: 2, ivl: 3, S: 3, D: 5, ease: 2.5, due: now + 3*DAY, lastRev: now - 1000, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 } };
     localStorage.setItem = () => { throw new Error('quota'); };
     save();
@@ -12813,12 +12833,14 @@ test('Commit B regressions: P0 altBranch/posKey, requestRestartLine, blur/focus,
     const lA = ALL.find(l => l.id === 'sc_3d6');
     const lC = ALL.find(l => l.id === 'tmp_alt_c');
     ST[lB.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.tab = TABS.length - 1; S.filt = 'all';
     S.mode = 'drill'; S.sel = 'random'; S.hideName = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
     S.line = lA; S.ply = divPly; S.pos = startPos();
     for (let p = 0; p < divPly; p++) S.pos = makeMove(S.pos, lA.moves[p]);
     S.altBranch = { line: lC, move: lC.moves[divPly], nextPly: divPly + 1, transposed: false };
     attemptMove(altMv.from, altMv.to, altMv.promo);
     const autoClearedAlt = S.line.id === lB.id && S.altBranch === null;
+    S.tab = 0; S.filt = 'core';
     // Direct stale posKey guard on #switchBranchBtn
     S.line = lA; S.pos = startPos(); S.ply = 0; S.done = false; S.graded = false; S.hideName = false;
     S.altBranch = { line: lB, move: altMv, nextPly: divPly + 1, transposed: false };
@@ -13566,12 +13588,12 @@ test('v36 Phase 1: Bet B Sibling Contrast + A0 Blockers + 5 Cherry-Picks', async
     resetDrillTransientState();
     const clearLessonOk = S.lesson === null;
 
-    // B-S1: check/mate crumb normalization round-trip (Qf3+ / Qxf7#)
+    // B-S1: check/mate crumb normalization round-trip (Qxe5+ / Qxf7#)
     PATCHES.groups.push({
       id: 'bs1_t', name: 'BS1', side: 'w',
       lines: [
         { id: 'bs1_m1', n: 'Mate', m: '1.e4 e5 2.Qh5 Nc6 3.Bc4 Nf6 4.Qxf7#', k: '', t: 'core', i: 'mate' },
-        { id: 'bs1_c1', n: 'Check', m: '1.e4 e5 2.Qh5 Nc6 3.Bc4 d6 4.Qf3', k: '', t: 'core', i: 'plain' }
+        { id: 'bs1_c1', n: 'Check', m: '1.e4 e5 2.Qh5 g6 3.Qxe5+', k: '', t: 'core', i: 'check' }
       ]
     });
     S.activeGids.push('bs1_t');
@@ -13580,7 +13602,11 @@ test('v36 Phase 1: Bet B Sibling Contrast + A0 Blockers + 5 Cherry-Picks', async
     S.filt = 'all'; S.struct = 'all';
     S.treePath = ['e4', 'e5', 'Qh5', 'Nc6', 'Bc4', 'Nf6', 'Qxf7'];
     window.renderTreePanel();
-    const bs1Ok = S.treePath.length === 7 && S.treePath[6] === 'Qxf7#';
+    const bs1MateOk = S.treePath.length === 7 && S.treePath[6] === 'Qxf7#';
+    S.treePath = ['e4', 'e5', 'Qh5', 'g6', 'Qxe5'];
+    window.renderTreePanel();
+    const bs1CheckOk = S.treePath.length === 5 && S.treePath[4] === 'Qxe5+';
+    const bs1Ok = bs1MateOk && bs1CheckOk;
     PATCHES.groups.pop();
     S.activeGids = S.activeGids.filter(id => id !== 'bs1_t');
     rebuildRepertoire(); buildTabs();
@@ -13656,8 +13682,13 @@ test('v36 Phase 1: Bet B Sibling Contrast + A0 Blockers + 5 Cherry-Picks', async
       ['lap_num', { gid: activeL.gid, resolved: false, count: 1, k: 4, book: ['d4'], played: 42, line: activeL }]
     ]);
     const coachTxt = buildCoachContextText(DATA.filter(g => g.id === activeL.gid));
-    const cp3Ok = typeof coachTxt === 'string' && coachTxt.includes('goodBad (2x)') && !coachTxt.includes('badNull') && !coachTxt.includes('badNeg');
-    const cp4Ok = typeof coachTxt === 'string' && !coachTxt.includes('9x at') && coachTxt.includes('2x at');
+    const cp3Ok = typeof coachTxt === 'string' && coachTxt.includes('goodBad (2x)') &&
+      !coachTxt.includes('badNull') && !coachTxt.includes('badNeg') &&
+      !coachTxt.includes('badNaN') && !coachTxt.includes('__proto__') &&
+      !coachTxt.includes('constructor') && !coachTxt.includes('toString');
+    const cp4Ok = typeof coachTxt === 'string' && !coachTxt.includes('9x at') &&
+      coachTxt.includes('2x at') && !coachTxt.includes('Nf3') &&
+      !coachTxt.includes('played 42') && !coachTxt.includes('played null');
 
     // CP5: GAME_REPLAY_CACHE LRU keeps hot entry across insert #301 while evicting oldest unaccessed entry
     GAME_REPLAY_CACHE.clear();
@@ -13679,6 +13710,344 @@ test('v36 Phase 1: Bet B Sibling Contrast + A0 Blockers + 5 Cherry-Picks', async
     return { cp2Ok, cp3Ok, cp4Ok, cp5Ok };
   })()`);
   Object.entries(cpRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Cherry-pick failed: ' + k));
+});
+
+test('Wave 1 P0/P1/CP-1..5 & Yatta: circular PATCHES.groups, scoped DISK_MODE, native hydration, SRS/drill/rep fixes, cold-start & cross-profile REPS_V4', async () => {
+  // 1. P0 ys-bug-1 #1: PATCHES.groups never gains circular .ok/.peers; encodeSave() / JSON.stringify(PATCHES) succeed
+  const env1 = createAppEnv();
+  const p01 = env1.eval(`(() => {
+    PATCHES.groups.push({ id: 'circ_g', name: 'Circ', side: 'w', ok: ['stale'], peers: ['stale'], lines: [{ id: 'circ_l1', n: 'L1', m: '1.e4 e5 2.Nf3', k: '', t: 'core', i: 'ok' }] });
+    reconcilePatchesAgainstData();
+    rebuildRepertoire();
+    const rawG = PATCHES.groups.find(g => g.id === 'circ_g');
+    const jsonOk = (() => { try { JSON.stringify(PATCHES); encodeSave(); return true; } catch(e) { return false; } })();
+    const noOkPeers = !!rawG && !Object.prototype.hasOwnProperty.call(rawG, 'ok') && !Object.prototype.hasOwnProperty.call(rawG, 'peers');
+    const san = sanitizePatchesObj({ groups: [{ id: 's_g', name: 'S', side: 'bad', ok: [1], lines: [] }, { id: 's_g2', name: 'S2', side: 'b', ok: [1], peers: [2], lines: [{ id: 'sl', n: 'SL', m: '1.e4', peers: [3] }] }] });
+    const sanOk = san.groups.length === 1 && san.groups[0].id === 's_g2' && !('ok' in san.groups[0]) && !('peers' in san.groups[0]) && !('peers' in san.groups[0].lines[0]);
+    const rtG = allGroups().find(g => g.id === 'circ_g');
+    const rtOk = !!rtG && Array.isArray(rtG.ok) && rtG.ok.length === 1 && rtG !== rawG;
+    return { jsonOk, noOkPeers, sanOk, rtOk };
+  })()`);
+  Object.entries(p01).forEach(([k, v]) => assert.strictEqual(v, true, 'ys-bug-1 #1 failed: ' + k));
+
+  // 2. P0 ys-bug-4 #1: DISK_MODE scopes GET/POST /api/progress?profile=, cancelDiskSaveTimer(), rejects mismatched disk.profile.id, keeps private PATCHES.groups out of global DATA
+  const diskCalls = [];
+  const envDisk = createAppEnv({
+    protocol: 'http:',
+    hostname: 'localhost',
+    fetch: async (url, opts) => {
+      const u = String(url);
+      diskCalls.push({ url: u, method: (opts && opts.method) || 'GET', body: opts && opts.body });
+      if (u === '/api/ping') return { ok: true, json: async () => ({ ok: true }) };
+      if (u.startsWith('/api/progress')) {
+        if ((opts && opts.method) === 'POST') return { ok: true, json: async () => ({ ok: true }) };
+        return { ok: true, json: async () => ({ profile: { id: 'nara' }, st: { sc_3d6: { state: 'review', reps: 5, ivl: 10, S: 10, D: 5, ease: 2.5, due: Date.now() + DAY, lastRev: Date.now() - DAY, lapses: 0, s: 2, seen: 1 } } }) };
+      }
+      if (u.startsWith('/api/repertoire')) return { ok: true, json: async () => ({ ok: true }) };
+      return { ok: false };
+    }
+  });
+  envDisk.eval(`PROFILE_ID = 'yatta'; ST = {};`);
+  await envDisk.eval(`initDiskSync()`);
+  const ignoredMismatch = envDisk.eval(`!ST.sc_3d6`);
+  assert.strictEqual(ignoredMismatch, true, 'ys-bug-4 #1: initDiskSync must ignore disk payload with mismatched profile.id');
+  assert(diskCalls.some(c => c.url === '/api/progress?profile=yatta' && c.method === 'GET'), 'ys-bug-4 #1: GET /api/progress must include ?profile=');
+  const cancelRes = envDisk.eval(`(() => {
+    DISK_MODE = true;
+    PROFILE_ID = 'yatta';
+    scheduleDiskSave();
+    const hadTimer = diskTimer !== null;
+    cancelDiskSaveTimer();
+    const cleared = diskTimer === null;
+    return { hadTimer, cleared };
+  })()`);
+  assert.strictEqual(cancelRes.hadTimer && cancelRes.cleared, true, 'cancelDiskSaveTimer must clear scheduled diskTimer');
+  const repKeep = await envDisk.eval(`(async () => {
+    DISK_MODE = true;
+    PROFILE_ID = 'yatta';
+    PATCHES = { added: [], updated: {}, removed: [], groups: [{ id: 'priv_g', name: 'Priv', side: 'w', lines: [{ id: 'priv_l', n: 'PL', m: '1.e4 e5 2.Nf3' }] }] };
+    const ok = await persistRepertoireToDisk();
+    return { ok, keptInPatches: PATCHES.groups.some(g => g.id === 'priv_g'), notInData: !window.DATA.some(g => g.id === 'priv_g') };
+  })()`);
+  assert.strictEqual(repKeep.ok && repKeep.keptInPatches && repKeep.notInData, true, 'ys-bug-4 #1: multi-profile persistRepertoireToDisk must not bake private PATCHES.groups into window.DATA');
+
+  // 3. P0 ys-bug-5 #1 + #7: flushNativeMirrorNow(force) + hydrateAndroidOriginAndSnapshot allowlist & per-profile restore
+  const lsMap = new Map([
+    ['reps.profiles.v1', JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', preset: 'nara' }, { id: 'yatta', name: 'Yatta', preset: 'yatta' }] })],
+    ['reps.p.nara.st', JSON.stringify({ sc_3d6: { state: 'review', reps: 3 } })]
+  ]);
+  const bridgeCalls = [];
+  const winNat = {
+    localStorage: {
+      getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+      setItem: (k, v) => {
+        if (k === 'reps.p.nara.notes') throw new Error('quota');
+        lsMap.set(String(k), String(v));
+      },
+      removeItem: k => lsMap.delete(k),
+      clear: () => lsMap.clear(),
+      key: i => [...lsMap.keys()][i] || null,
+      get length() { return lsMap.size; }
+    },
+    location: { protocol: 'https:', hostname: 'appassets.androidplatform.net', href: 'https://appassets.androidplatform.net/index.html' },
+    document: { hidden: false, head: makeEl('head', 'head'), body: makeEl('body', 'body'), documentElement: makeEl('html', 'html'), getElementById: () => makeEl('x'), createElement: t => makeEl('', t), addEventListener: () => {}, removeEventListener: () => {}, querySelector: () => null, querySelectorAll: () => [] },
+    navigator: { userAgent: 'NodeVM' },
+    addEventListener: () => {}, removeEventListener: () => {}, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    AndroidBridge: {
+      readLegacyOriginDump: () => JSON.stringify({ 'evil.key': 'bad', 'reps.p.nara.notes': 'n1', 'reps.p.nara.revlog': '[]' }),
+      readAtomicSnapshot: () => JSON.stringify({ v: 29, kv: { 'reps.profiles.v1': '{}', 'reps.p.yatta.st': JSON.stringify({ it_main: { state: 'review', reps: 2 } }), 'reps.p.yatta.notes': '{"y":1}', 'reps.p.nara.notes': '{"stale":1}' } }),
+      writeAtomicSnapshot: (p) => bridgeCalls.push(['normal', p]),
+      writeAtomicSnapshotForce: (p) => bridgeCalls.push(['force', p])
+    },
+    console, Math, Date, JSON, Object, Array, Set, Map, RegExp, Error, Number, String, Boolean, Promise, encodeURIComponent, decodeURIComponent, escape, unescape, btoa, atob
+  };
+  winNat.window = winNat; winNat.self = winNat;
+  const ctxNat = vm.createContext(winNat);
+  for (const f of ['repertoire.js', 'chess.js', 'storage.js']) {
+    vm.runInContext(fs.readFileSync(path.join(WWW, f), 'utf8'), ctxNat, { filename: f });
+  }
+  assert.strictEqual(lsMap.has('evil.key'), false, 'ys-bug-5 #7: legacy dump copy must allowlist reps.profiles.v1 / reps.p.*');
+  assert.strictEqual(lsMap.get('__v29_origin_migrated'), undefined, 'ys-bug-5 #7: copy failure must not set __v29_origin_migrated=1');
+  assert.strictEqual(lsMap.has('reps.p.yatta.st'), true, 'ys-bug-5 #1: missing yatta.st must hydrate from snapshot');
+  assert.strictEqual(lsMap.has('reps.p.nara.notes'), false, 'ys-bug-5 #1: selective yatta restore must not resurrect nara secondary keys');
+  vm.runInContext('flushNativeMirrorNow(true); flushNativeMirrorNow(false);', ctxNat);
+  assert.strictEqual(bridgeCalls.length === 2 && bridgeCalls[0][0] === 'force' && bridgeCalls[1][0] === 'normal', true, 'flushNativeMirrorNow must route force=true to writeAtomicSnapshotForce');
+
+  // 4. Cold-start SHOW_FIRST_LAUNCH (zero reps.profiles.v1 / reps.p.nara.* keys written even after timer flush, and switchProfile('yatta') leaves zero reps.p.nara.* keys)
+  const coldEnv = createAppEnv({ storage: {} });
+  coldEnv.flushAllTimers();
+  const coldRes = coldEnv.eval(`(() => {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    return {
+      showFirst: SHOW_FIRST_LAUNCH,
+      keys,
+      dirtyCount: DIRTY_STORE.size,
+      pendingCount: DIRTY_PENDING_BY_PROFILE.size,
+      posErrMigrated: POS_ERR._migrated,
+      metaYatta: getProfilePresetMeta('yatta'),
+      metaObj: getProfilePresetMeta({ id: 'custom', preset: 'yatta' }),
+      yattaFocus: getProfilePresetMeta('yatta').focusGids
+    };
+  })()`);
+  assert.strictEqual(coldRes.showFirst, true, 'cold start with empty storage must set SHOW_FIRST_LAUNCH=true');
+  assert.strictEqual(coldRes.keys.length, 0, 'cold start must write zero localStorage keys even after timer flush (got ' + coldRes.keys.join(',') + ')');
+  assert.strictEqual(coldRes.dirtyCount, 0, 'cold start must leave DIRTY_STORE empty');
+  assert.strictEqual(coldRes.pendingCount, 0, 'cold start must leave DIRTY_PENDING_BY_PROFILE empty');
+  assert.strictEqual(coldRes.posErrMigrated, 1, 'migrateLineWmToPosErr must still set POS_ERR._migrated=1 in memory');
+  assert.deepStrictEqual(Array.from(coldRes.yattaFocus), [], 'PROFILE_PRESET_META.yatta.focusGids must be []');
+  assert.strictEqual(coldRes.metaObj.defaultAdvTools, false, 'getProfilePresetMeta must resolve profile.preset');
+  const coldYattaOk = coldEnv.eval(`switchProfile('yatta')`);
+  coldEnv.flushAllTimers();
+  const coldYattaKeys = coldEnv.eval(`(() => {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    return { pid: PROFILE_ID, naraKeys: keys.filter(k => k.startsWith('reps.p.nara.')), dirty: DIRTY_STORE.size };
+  })()`);
+  assert.strictEqual(coldYattaOk && coldYattaKeys.pid === 'yatta' && coldYattaKeys.naraKeys.length === 0 && coldYattaKeys.dirty === 0, true, 'cold start switchProfile(yatta) must leave zero reps.p.nara.* keys');
+
+  // 5. SRS P1s + CP-1..CP-5
+  const envSrs = createAppEnv();
+  const srsRes = envSrs.eval(`(() => {
+    const now = new Date(2026, 11, 20, 10, 0, 0).getTime();
+    const l = ALL.find(isQueueLine);
+    // CP-1: future sameDayAnchor + !wasDue partialTs + isReviewWarm before awaitingPartialConfirm
+    ST[l.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now + 2 * DAY, lastRev: now - 2 * DAY, partialTs: now + 1000, prePartialD: 5, pendingS: 6, lapses: 0, s: 2, seen: 1 };
+    const rFut = gradeAnki(l, 'good', { now });
+    const cp1FutOk = rFut.sameDayRepeat === true && rFut.early === true;
+
+    ST[l.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - MIN, lastRev: now - 3 * DAY, partialTs: now - 2 * DAY, prePartialD: 5, pendingS: 7, learnTs: now - MIN, lapses: 0, s: 0, seen: 1 };
+    const rWarmP = gradeAnki(l, 'partial', { now });
+    const cp1WarmOk = rWarmP.warmup === true && ST[l.id].state === 'review' && ST[l.id].lapses === 0;
+
+    // CP-2: extPending completes while partialTs is set -> preserves partialTs/prePartialD/pendingS/lastRev/s and sets due=snapToStudyDay(partialTs,1)
+    const pTs = now - 2 * DAY;
+    ST[l.id] = { state: 'review', extPending: 1, extFromPly: 4, reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - MIN, lastRev: pTs - DAY, partialTs: pTs, prePartialD: 4.5, pendingS: 7.2, lapses: 0, s: 2, seen: 1 };
+    gradeAnki(l, 'good', { now });
+    const cp2ExtOk = !ST[l.id].extPending && ST[l.id].partialTs === pTs && ST[l.id].prePartialD === 4.5 && ST[l.id].pendingS === 7.2 && ST[l.id].due === snapToStudyDay(pTs, 1) && ST[l.id].s === 2;
+
+    // ys-bug-2 #2: seedPosM uses pre-today sentinel (never now)
+    POS_ERR = { 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq': { streak: 3, lastOk: 0, moves: {} } };
+    POS_M = { 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq': { ok: 3, last: 0, bad: 0, S: 6 } };
+    seedPosM();
+    const sToday = studyDayStart(Date.now());
+    const seedPreOk = POS_M['rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq'].last < sToday &&
+      POS_M['rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq'].last < sToday;
+
+    // ys-bug-2 #4: mergePosMInto strips mv on !c && aFailedLatest and handles both failedLatest
+    const mpOut = mergePosMInto(
+      { pkBoth: { ok: 2, last: 100, bad: 100, S: 0.4, mv: '12-28' } },
+      { pkNew: { ok: 2, last: 100, bad: 100, S: 1.0, mv: '12-28' }, pkBoth: { ok: 3, last: 100, bad: 100, S: 2.0, mv: '12-20' } }
+    );
+    const mpOk = !mpOut.pkNew.mv && mpOut.pkBoth.ok === 0 && mpOut.pkBoth.S === 0.5 && !mpOut.pkBoth.mv;
+
+    // CP-3: sanitizeDailyStat cleans snap v6 fields & disjointness
+    const ds = sanitizeDailyStat({ day: '2026-12-20', snap: { v: 6, ids: ['a', 'a', '__proto__'], revIds: ['b', 'b'], newIds: ['a', 'n1', 'n1', 'constructor'], newAllow: -5, rolled: 'x', rolledRev: 3, rolledLearn: NaN } });
+    const cp3SnapOk = JSON.stringify(ds.snap.ids) === '["a"]' && JSON.stringify(ds.snap.newIds) === '["n1"]' && ds.snap.newAllow === 0 && ds.snap.rolled === 0 && ds.snap.rolledRev === 3 && ds.snap.rolledLearn === 0;
+
+    // ys-bug-2 #6: 4 AM warm-deferral not counted done at 03:55
+    const t355 = new Date(2026, 11, 20, 3, 55, 0).getTime();
+    ST = { [l.id]: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: t355 + 5 * MIN, learnTs: t355, lapses: 0, s: 1, seen: 1 } };
+    DAILY_STAT = { day: localDayKey(new Date(t355)), streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, snap: { v: 6, ids: [l.id], revIds: [l.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 }, avgSec: 50 };
+    const dp355 = dailyProgress(t355);
+    const warm355Ok = dp355.done === 0 && dp355.left === 1;
+
+    // ys-bug-2 #8: computeStructureStats ignores horizon for line outside input set
+    const scLines = ALL.filter(x => x.gid === 'sc' && x.p && x.p.st);
+    const tag = scLines[0].p.st;
+    GAME_SCAN = { horizons: new Map([['h_ext', { lineId: 'nonexistent_line_id', struct: tag, scored: 0, scoreN: 5 }], ['h_ok', { lineId: scLines[0].id, struct: tag, scored: 2, scoreN: 2 }]]) };
+    const stStats = computeStructureStats(scLines, now);
+    const row = stStats.find(x => x.tag === tag);
+    const structOk = !!row && row.scoreN === 2 && row.otbPct === 100;
+
+    // ys-bug-2 #7: reviewPriority excludes terminal post-move key at l.keys[l.moves.length]
+    const termPk = l.keys[l.moves.length];
+    ST[l.id] = { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 6 * DAY, lapses: 0, s: 2, seen: 1 };
+    GAME_SCAN = { lapseByLineId: new Map(), lapsePks: new Set(), hubGapPks: new Map(), gaps: new Map() };
+    const basePri = reviewPriority(l, now);
+    GAME_SCAN = { lapseByLineId: new Map(), lapsePks: new Set([termPk]), hubGapPks: new Map([[termPk, 3]]), gaps: new Map() };
+    const termPri = reviewPriority(l, now);
+    const termOk = Math.abs(termPri - basePri) < 1e-9;
+
+    return { cp1FutOk, cp1WarmOk, cp2ExtOk, seedPreOk, mpOk, cp3SnapOk, warm355Ok, structOk, termOk };
+  })()`);
+  Object.entries(srsRes).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS P1/CP failed: ' + k));
+
+  // 6. Repertoire Manager P1s + ys-bug-4 #5, #8, #10 + Yatta pickNewLine/cross-profile REPS_V4
+  const envRep = createAppEnv();
+  const repRes = await envRep.eval(`(async () => {
+    const now = Date.now();
+    // ys-bug-1 #4 + #7: hasUnsafeKeyDeep, pack rejects k=p+t=core / non-string i / non-string p.st, validateAIPatch rejects update∩add & auto-coerces u.k=p
+    const unsafeOk = hasUnsafeKeyDeep({ a: { toString: 1 } }) === true;
+    const badPack1 = JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', name: 'Scotch', side: 'w', lines: [{ id: 'bp1', n: 'Bad', m: '1.e4 e5', k: 'p', t: 'core' }] }] });
+    const badPack2 = JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', name: 'Scotch', side: 'w', lines: [{ id: 'bp2', n: 'Bad', m: '1.e4 e5', i: 123 }] }] });
+    const badPack3 = JSON.stringify({ type: 'nara-repertoire-pack', groups: [{ id: 'sc', name: 'Scotch', side: 'w', lines: [{ id: 'bp3', n: 'Bad', m: '1.e4 e5', p: { st: 42 } }] }] });
+    let rej1 = false, rej2 = false, rej3 = false;
+    try { await importRepertoirePack(badPack1); } catch(e) { rej1 = true; }
+    try { await importRepertoirePack(badPack2); } catch(e) { rej2 = true; }
+    try { await importRepertoirePack(badPack3); } catch(e) { rej3 = true; }
+    const exId = ALL.find(l => l.gid === 'sc' && l.t === 'core').id;
+    const vUpdAdd = validateAIPatch(JSON.stringify({ update: [{ id: exId, n: 'Upd' }], add: [{ id: exId, gid: 'sc', n: 'Add', m: '1.e4 e5' }] }));
+    const updAddErr = vUpdAdd.errs.some(e => e.includes('update'));
+    const vCoerce = validateAIPatch(JSON.stringify({ update: [{ id: exId, k: 'p' }] }));
+    const coerceOk = !vCoerce.errs.length && vCoerce.patch.update[0].t === 'trap';
+
+    // ys-bug-1 #5: isLiveSpotResolvedAfter blocks ST.lastRev bypass on newer pm failure/mismatch
+    const scL = ALL.find(l => l.gid === 'sc' && l.keys && l.moves);
+    const pk0 = scL.keys[0];
+    POS_ERR = { [pk0]: { streak: 0, lastOk: 0, moves: { bad: { last: 'NaN' } } } };
+    POS_M = { [pk0]: { ok: 0, last: now - 1000, bad: now - 500, S: 0, mv: '0-1' } };
+    ST[scL.id] = { state: 'review', reps: 4, ivl: 6, S: 6, D: 5, due: now + DAY, lastRev: now - 600, s: 2, seen: 1 };
+    const spotBlocked = isLiveSpotResolvedAfter(pk0, now - 5000, [scL]) === false;
+
+    // ys-bug-4 #5: mergeMaps drops extPending when merged.state !== 'review'
+    const mm = mergeMaps(
+      { k1: { state: 'review', extPending: 1, extFromPly: 4, reps: 2, ivl: 3, lastRev: 100, modTs: 100 } },
+      { k1: { state: 'learning', reps: 3, ivl: 0.01, due: 200, modTs: 200 } }
+    );
+    const mmOk = !mm.k1.extPending && !mm.k1.extFromPly;
+
+    // ys-bug-4 #8: parsePrefsObj rejects non-number strings for maxRevDay & anki.fsrsRet
+    const pp = parsePrefsObj({ maxRevDay: '20', anki: { fsrsRet: '0.85' } });
+    const ppOk = pp.maxRevDay === undefined && pp.anki.fsrsRet === ANKI_DEFAULTS.fsrsRet;
+
+    // ys-bug-4 #10: buildSiblingContrast gives 0 false structDiffers on empty/missing p
+    PATCHES.groups.push({
+      id: 'pl_t', name: 'PLess', side: 'w',
+      lines: [
+        { id: 'pl_1', n: 'L1', m: '1.e4 e5 2.Nf3 Nc6 3.Bc4', k: '', t: 'core', i: 'goal1', p: {} },
+        { id: 'pl_2', n: 'L2', m: '1.e4 d5 2.exd5 Qxd5', k: '', t: 'core', i: 'goal2' }
+      ]
+    });
+    rebuildRepertoire();
+    const plG = allGroups().find(g => g.id === 'pl_t');
+    const cPl = buildSiblingContrast(plG.ok[0].keys[1], 'w', null, null, { lines: plG.ok });
+    const side1 = cPl && (cPl.a.line.id === 'pl_1' ? cPl.a : (cPl.b.line.id === 'pl_1' ? cPl.b : null));
+    const noFalseDiff = !!cPl && cPl.structDiffers === false && !!side1 && side1.plan === null && side1.fallbackNote === 'goal1';
+    PATCHES.groups.pop();
+    rebuildRepertoire();
+
+    // ys-bug-3 #10: startLine clears S.lesson unless keepLesson
+    S.lesson = { readOnly: true };
+    startLine(true);
+    const clearedLesson = S.lesson === null;
+
+    // ys-bug-3 #6: urgent unseen gid beats focusStreak and recNew/recAny inside active color pool (Yatta: it vs focused si)
+    S.activeGids = PROFILE_PRESETS.yatta.slice();
+    S.focusGids = ['si'];
+    S.newRot = { lastSide: 'b', focusStreak: { w: 0, b: 0 }, recentNewGids: ['it'], lastLineId: '' };
+    const itL = ALL.find(l => l.gid === 'it' && isQueueLine(l));
+    const siL = ALL.find(l => l.gid === 'si' && isQueueLine(l));
+    GAME_SCAN = { unseenByLineId: new Map([[itL.id, { urgent: true, score: 5.0 }]]) };
+    ST = {};
+    const pickedUrg = pickNewLine([siL, itL], true, now);
+    const urgOk = !!pickedUrg && pickedUrg.gid === 'it';
+
+    // ys-bug-3 #2: Due Now must NOT auto-switch into extra line ph_3nc6
+    S.activeGids = PROFILE_PRESETS.nara.slice();
+    S.focusGids = ['sc', 'dr'];
+    rebuildRepertoire(); buildTabs();
+    const lScD = ALL.find(l => l.id === 'sc_3d6');
+    const lPhD = ALL.find(l => l.id === 'ph_3nc6');
+    ST[lPhD.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.tab = 0; S.filt = 'core'; S.struct = 'all'; S.mode = 'drill'; S.sel = 'random'; S.hideName = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+    S.line = lScD; S.ply = 6; S.pos = startPos();
+    for (let p = 0; p < 6; p++) S.pos = makeMove(S.pos, lScD.moves[p]);
+    attemptMove(lPhD.moves[6].from, lPhD.moves[6].to, lPhD.moves[6].promo);
+    const dueBlocksExtraSwitch = S.line.id === lScD.id;
+
+    // ys-bug-3 #3: !alt.transposed auto-switch preserves runUndo.posM/posErr/addedTodayAuto & switching move think time
+    PATCHES.added.push({ id: 'br_sw_a', gid: 'sc', n: 'Sw A', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5 4.a3 Nf6', t: 'core' });
+    PATCHES.added.push({ id: 'br_sw_b', gid: 'sc', n: 'Sw B', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5 4.b4 Bxb4', t: 'extra' });
+    rebuildRepertoire(); buildTabs();
+    const swA = ALL.find(l => l.id === 'br_sw_a'), swB = ALL.find(l => l.id === 'br_sw_b');
+    ST[swB.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.tab = TABS.length - 1; S.filt = 'all'; S.struct = 'all'; S.mode = 'drill'; S.sel = 'random'; S.hideName = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+    S.line = swA; S.ply = 6; S.pos = startPos();
+    for (let p = 0; p < 6; p++) S.pos = makeMove(S.pos, swA.moves[p]);
+    S.moveT0 = now - 2500; S.movePausedMs = 0; S.moveHiddenAt = 0; S.moveTimes = []; S.plyTimeRecorded = new Set();
+    S.runUndo = { lineId: swA.id, posM: new Map([['k_keep', { ok: 1 }]]), posErr: new Map([['e_keep', { cnt: 1 }]]), pm: new Map([['pm_drop', 1]]), addedTodayAuto: new Set(['a_keep']), stExisted: true };
+    attemptMove(swB.moves[6].from, swB.moves[6].to, swB.moves[6].promo);
+    const mt6 = (S.moveTimes || []).find(t => t.ply === 6);
+    const branchUndoOk = S.line.id === swB.id && S.runUndo.posM.has('k_keep') && S.runUndo.posErr.has('e_keep') && S.runUndo.addedTodayAuto.has('a_keep') && !S.runUndo.pm.has('pm_drop') && !!mt6 && mt6.san === swB.sans[6] && S.plyTimeRecorded.has(6);
+    PATCHES.added = PATCHES.added.filter(x => x.id !== 'br_sw_a' && x.id !== 'br_sw_b');
+    rebuildRepertoire(); buildTabs();
+
+    // applyProfilePreset confirmOnTiers cancel/accept
+    PROFILE_TIERS = { it_main: 'extra' };
+    const origCPre = window.confirm;
+    window.confirm = () => false;
+    const preCanceled = applyProfilePreset('yatta', { resetTiers: 'preset', confirmOnTiers: true }) === false && PROFILE_TIERS.it_main === 'extra';
+    window.confirm = () => true;
+    const preAccepted = applyProfilePreset('yatta', { resetTiers: 'preset', confirmOnTiers: true }) === true && Object.keys(PROFILE_TIERS).length === 0 && S.focusGids.length === 0;
+    window.confirm = origCPre;
+    const presetOk = preCanceled && preAccepted;
+
+    // Cross-profile REPS_V4 import: cancel leaves untouched; confirm keeps activeGids/focusGids/tiers/advTools/theme
+    applyProfilePreset('nara', { resetTiers: 'keep' });
+    const naraRaw = encodeSave();
+    PROFILE_ID = 'yatta';
+    PROFILES.active = 'yatta';
+    S.activeGids = PROFILE_PRESETS.yatta.slice();
+    S.focusGids = [];
+    S.advTools = false;
+    S.theme = 2;
+    PROFILE_TIERS = { it_main: 'extra' };
+    ST = {};
+    const origC = window.confirm;
+    window.confirm = () => false;
+    const cancelImp = await applySavePayload(naraRaw);
+    window.confirm = () => true;
+    const okImp = await applySavePayload(naraRaw);
+    window.confirm = origC;
+    const crossOk = cancelImp === false && okImp === true &&
+      JSON.stringify(S.activeGids) === JSON.stringify(PROFILE_PRESETS.yatta) &&
+      S.focusGids.length === 0 && S.advTools === false && S.theme === 2 &&
+      PROFILE_TIERS.it_main === 'extra';
+
+    return { unsafeOk, rej1, rej2, rej3, updAddErr, coerceOk, spotBlocked, mmOk, ppOk, noFalseDiff, clearedLesson, urgOk, dueBlocksExtraSwitch, branchUndoOk, presetOk, crossOk };
+  })()`);
+  Object.entries(repRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Rep/Storage/Drill/Yatta check failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {
