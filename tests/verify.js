@@ -6637,7 +6637,7 @@ test('Iter 1 SRS-04 & SRS-05: partial-storage hydration & MainActivity JVM snaps
   assert(javaSrc.includes('"content".equals(lowerScheme) || "intent".equals(lowerScheme)') && javaSrc.includes('"javascript".equals(lowerScheme) || "data".equals(lowerScheme)'), 'handleExternalUri must block dangerous schemes');
 
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
-  assert(manifest.includes('android:versionCode="51"') && manifest.includes('android:versionName="1.35.0"'), 'AndroidManifest version must remain v35 (51 / 1.35.0)');
+  assert(manifest.includes('android:versionCode="52"') && manifest.includes('android:versionName="1.36.0"'), 'AndroidManifest version must remain v36 (52 / 1.36.0)');
   assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest must keep android:allowBackup="true"');
 
   // 3. Real JVM runner for shouldRejectSnapshotOverwrite() & writeSnapshotAtomicallyLocked()
@@ -11721,10 +11721,10 @@ test('M4 #statsPanel PB strip, 32-key <=2048B REPS_V4 exclusion & static Section
   assert.strictEqual(uiFetches.length, 1, 'Unexpected extra fetch() added to ui.js (only #gmFetchBtn allowed)');
 
   const storageSrc = fs.readFileSync(path.join(WWW, 'storage.js'), 'utf8');
-  assert.strictEqual(storageSrc.includes('v35:1'), true, 'v35:1 missing in storage.js');
+  assert.strictEqual(storageSrc.includes('v36:1'), true, 'v36:1 missing in storage.js');
   const manifestSrc = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
-  assert.strictEqual(manifestSrc.includes('android:versionCode="51"'), true, 'versionCode="51" missing');
-  assert.strictEqual(manifestSrc.includes('android:versionName="1.35.0"'), true, 'versionName="1.35.0" missing');
+  assert.strictEqual(manifestSrc.includes('android:versionCode="52"'), true, 'versionCode="52" missing');
+  assert.strictEqual(manifestSrc.includes('android:versionName="1.36.0"'), true, 'versionName="1.36.0" missing');
 
   const htmlSrc = fs.readFileSync(path.join(WWW, 'index.html'), 'utf8');
   const loadedScripts = [...htmlSrc.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => m[1]);

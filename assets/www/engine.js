@@ -1,4 +1,4 @@
-// ======================= OPENING REPS v35 — SANDBOX & OFFLINE STOCKFISH =======================
+// ======================= OPENING REPS v36 — SANDBOX & OFFLINE STOCKFISH =======================
 // ======================= SANDBOX HELPERS =======================
 function isSparEngineTurn(){
   if(!S.sandbox || !S.sbSpar) return false;
