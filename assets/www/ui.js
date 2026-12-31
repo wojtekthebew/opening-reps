@@ -216,6 +216,7 @@ function resetAllSrsData(){
   if(typeof defaultWorkoutRec==='function') WORKOUT_REC = defaultWorkoutRec();
   S.retryQ=[]; S.retryQueuedAt={}; S.runSeq=0; S.runsSinceRetry=0; S.learnStreak=0; S.lastNewByGid={}; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.lastFinish=null; S.runUndo=null;
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   S.uiPauseOverride=false;
   S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
   if($('statsPanel')) $('statsPanel').style.display='none';
@@ -387,7 +388,7 @@ function render(){
       else if(S.mode==='drill' && (S.intro || S.extIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
     }
-    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz') : S.mode === 'drill');
+    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
     const tacTxt = (tacAllowed && typeof S.tacDiff === 'string') ? S.tacDiff : '';
     mnBox.textContent = '';
     if(noteTxt || tacTxt){
@@ -1113,7 +1114,7 @@ function renderActiveMixChips(){
     if(!S.activeGids.length) S.activeGids = [allG[0].id];
     applyChange();
   };
-  if($('mixCustomizeBtn')) $('mixCustomizeBtn').onclick=()=>{ openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('mixCustomizeBtn')) $('mixCustomizeBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   box.querySelectorAll('[data-pre]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.pre;
@@ -1883,7 +1884,7 @@ function switchProfile(pid){
     if(S.blitz.usedIds && typeof S.blitz.usedIds.clear==='function') S.blitz.usedIds.clear();
     else S.blitz.usedIds=new Set();
   }
-  S.tab=0; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.subtreeFilter=null;
+  S.tab=0; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.altBranch=null; S.treePath=[]; S.treeSide='all'; S.treeView='tree'; S.treeContrast=null; S.lesson=null; S.subtreeFilter=null;
   if($('q')) $('q').value='';
   if($('results')){ $('results').style.display='none'; $('results').innerHTML=''; }
   RES=[];
@@ -2352,13 +2353,10 @@ function wireWorkoutFinishHandlers(idea){
 $('board').addEventListener('pointerdown', e=>{
   if(isTreeOpen()) return;
   if(e.button && e.button !== 0) return;
+  if(DRAG && e.pointerId !== DRAG.pointerId) return;
   if(S.restartArmedUntil) disarmRestartConfirm(false);
   const sqEl = e.target.closest('.sq');
   if(!sqEl) return;
-  if(S && !S.sandbox && userTurn()){
-    S.uiPauseOverride = true;
-    if(typeof syncDrillPauseState === 'function') syncDrillPauseState(false);
-  }
   const i = +sqEl.dataset.i;
   const shVirtual = !!(S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos && !S.workout.shadowRevealed);
   const pqArrow = !!(S.workout && S.workout.kind === 'planquiz' && S.workout.cur && S.workout.cur.pqMode === 'arrow' && !S.workout.over);
@@ -2368,6 +2366,10 @@ $('board').addEventListener('pointerdown', e=>{
   const canDragPiece = userTurn() && !isSparEngineTurn() && (
     pqArrow ? true : (shVirtual ? true : !!(p && colorOf(p) === turnSide))
   );
+  if(S && !S.sandbox && userTurn() && (canDragPiece || S.selSq >= 0)){
+    S.uiPauseOverride = true;
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState(false);
+  }
   const hideGhost = pqArrow || shVirtual;
 
   cleanupDrag();
@@ -2441,8 +2443,8 @@ $('board').addEventListener('pointerup', e=>{
   }
   onTap(d.fromSq);
 });
-$('board').addEventListener('pointercancel', cleanupDrag);
-$('board').addEventListener('lostpointercapture', cleanupDrag);
+$('board').addEventListener('pointercancel', e=>{ if(!DRAG || e.pointerId !== DRAG.pointerId) return; cleanupDrag(); });
+$('board').addEventListener('lostpointercapture', e=>{ if(!DRAG || e.pointerId !== DRAG.pointerId) return; cleanupDrag(); });
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'hidden'){ if(S) S.uiPauseOverride = false; cleanupDrag(); } });
 window.addEventListener('blur', ()=>{ cleanupDrag(); if(typeof syncDrillPauseState === 'function') syncDrillPauseState(true); });
 window.addEventListener('focus', ()=>{ if(typeof syncDrillPauseState === 'function') syncDrillPauseState(); });
@@ -2475,22 +2477,27 @@ $('tabs').addEventListener('click',e=>{
   const b=e.target.closest('.tab'); if(!b) return;
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
   S.tab=+b.dataset.t; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.subtreeFilter=null;
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 });
 $('lineSel').addEventListener('change',e=>{
   penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   if(window.__closeTree && $('treePanel') && $('treePanel').style.display!=='none') window.__closeTree();
   S._learnPinnedSel=false; S.sel=e.target.value; setMsg('',''); startLine(true);
 });
 $('structSel').addEventListener('change',e=>{
   penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
-  S.struct=e.target.value; S.sel='random'; S._learnPinnedSel=false; buildTabs(); buildSel(); setMsg('',''); startLine(true);
+  S.struct=e.target.value; S.sel='random'; S._learnPinnedSel=false;
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
+  buildTabs(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 });
 document.querySelectorAll('#modeSeg button').forEach(b=>b.addEventListener('click',()=>{
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
   S.isFromRetry=false;
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   S.mode=b.dataset.mode;
   let pickNew = (S.mode==='blitz');
   if(S.mode==='drill' && S._learnPinnedSel){
@@ -2503,10 +2510,13 @@ document.querySelectorAll('#modeSeg button').forEach(b=>b.addEventListener('clic
   });
   $('blitzOver').style.display='none';
   setMsg('',''); startLine(pickNew);
+  if($('treePanel') && $('treePanel').style.display!=='none' && typeof renderTreePanel==='function'){ renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 }));
 document.querySelectorAll('#filt button').forEach(b=>b.addEventListener('click',()=>{
   penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); S.filt=b.dataset.f; savePrefs();
-  S.sel='random'; S._learnPinnedSel=false; buildFilt(); buildStructSel(); buildTabs(); buildSel(); setMsg('',''); startLine(true);
+  S.sel='random'; S._learnPinnedSel=false;
+  S.treeView='tree'; S.treeContrast=null; S.lesson=null;
+  buildFilt(); buildStructSel(); buildTabs(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 }));
 $('startModeBtn').addEventListener('click',()=>{
@@ -2585,7 +2595,10 @@ function applyAdvToolsUI(){
       const dr=$('dr-'+b.dataset.dr); if(dr){ dr.classList.remove('open'); closedDr=true; }
     }
   });
-  if(closedDr && typeof syncDrillPauseState==='function') syncDrillPauseState(false);
+  if(closedDr){
+    if(S) S.uiPauseOverride = false;
+    if(typeof syncDrillPauseState==='function') syncDrillPauseState(false);
+  }
   if($('tbAdvBtn')){
     $('tbAdvBtn').classList.toggle('on', show);
     $('tbAdvBtn').textContent=show?'Hide Adv':'⋯ Advanced';
@@ -3287,7 +3300,6 @@ if($('quickBakBtn')) $('quickBakBtn').addEventListener('click',()=>{ $('exportJs
 
 const closeRepAndRefresh = () => {
   closeRepCustomizer();
-  if($('gmOut') && $('gmOut').style.display !== 'none' && typeof refreshGameScanAfterChange === 'function') refreshGameScanAfterChange();
   if(typeof syncDrillPauseState==='function') syncDrillPauseState();
 };
 if($('repCloseBtn')) $('repCloseBtn').onclick = closeRepAndRefresh;
@@ -3303,7 +3315,17 @@ window.__handleAndroidBack = function(){
     return true;
   }
   if($('helpModal') && $('helpModal').style.display!=='none'){ $('helpModal').style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
-  if($('treePanel') && $('treePanel').style.display!=='none'){ if(window.__closeTree) window.__closeTree(); else $('treePanel').style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
+  if($('treePanel') && $('treePanel').style.display!=='none'){
+    if(S.treeView === 'contrast'){
+      S.treeView = 'tree'; S.treeContrast = null; S.treePreviewArrows = null;
+      if(typeof renderTreePanel==='function') renderTreePanel();
+      if(window.__syncTreeBoard) window.__syncTreeBoard();
+      return true;
+    }
+    if(window.__closeTree) window.__closeTree(); else $('treePanel').style.display='none';
+    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+    return true;
+  }
   if($('statsPanel') && $('statsPanel').style.display!=='none'){ $('statsPanel').style.display='none'; if($('statsTogBtn')) $('statsTogBtn').classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
   if($('filterPanel') && $('filterPanel').style.display!=='none'){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); else if($('filterTogBtn')) $('filterTogBtn').classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
   const openDr = document.querySelector('.drawer.open');
@@ -3369,7 +3391,7 @@ updateBackupStatus();
 (function(){
   const btn=$('helpBtn'), modal=$('helpModal'), closeBtn=$('helpCloseBtn');
   if(!btn || !modal) return;
-  btn.onclick = () => { modal.style.display = 'flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  btn.onclick = () => { if(S) S.uiPauseOverride = false; modal.style.display = 'flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   if(closeBtn) closeBtn.onclick = () => { modal.style.display = 'none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   modal.onclick = (e) => { if(e.target === modal){ modal.style.display = 'none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
 })();
@@ -3395,6 +3417,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
 (function initBreadcrumbTree(){
   const btn = $('treeTogBtn'), panel = $('treePanel');
   if(!btn || !panel) return;
+  const normSan = s => String(s || '').replace(/[+#!?]/g, '');
 
   function buildTrie(lines){
     const root = { san:'', ply:0, children:new Map(), lines:[] };
@@ -3403,8 +3426,9 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       let cur = root;
       for(let i=0;i<l.sans.length;i++){
         const s = l.sans[i];
-        if(!cur.children.has(s)) cur.children.set(s, { san:s, ply:i+1, children:new Map(), lines:[] });
-        cur = cur.children.get(s);
+        const k = normSan(s);
+        if(!cur.children.has(k)) cur.children.set(k, { san:s, ply:i+1, children:new Map(), lines:[] });
+        cur = cur.children.get(k);
         cur.lines.push(l);
       }
     });
@@ -3426,6 +3450,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
   }
   function closeTree(){
     panel.style.display='none'; btn.classList.remove('on');
+    S.treeView = 'tree'; S.treeContrast = null;
     clearTreePreviewState();
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
     render();
@@ -3445,17 +3470,160 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     let node = trie;
     const validPath = [];
     for(const san of S.treePath){
-      if(node.children.has(san)){ node = node.children.get(san); validPath.push(san); }
+      const k = normSan(san);
+      if(node.children.has(k)){ node = node.children.get(k); validPath.push(node.san); }
       else break;
     }
     S.treePath = validPath;
     const curSide = node.lines.length ? node.lines[0].side : 'w';
     S.treePreviewSide = (isMixed && S.treeSide !== 'all') ? S.treeSide : curSide;
     const reOv = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
-    const sameUnansDrill = (S.mode === 'drill' || S.mode === 'blitz') && !S.done && !S.graded && S.line && node.lines.length === 1 && node.lines[0].id === S.line.id;
+    const sameUnansDrill = !!((S.mode === 'drill' || S.mode === 'blitz') && !S.done && !S.graded && S.line && node.lines.some(l => l && l.id === S.line.id));
+
+    if(S.treeView === 'contrast'){
+      const tc = S.treeContrast;
+      const ct = (tc && typeof buildSiblingContrast === 'function')
+        ? buildSiblingContrast(tc.hubPk, tc.side, tc.moveKeyA, tc.moveKeyB, { gid: tc.gid, lines })
+        : null;
+      if(!ct){
+        S.treeView = 'tree';
+        S.treeContrast = null;
+      } else {
+        tc.moveKeyA = ct.a.mk;
+        tc.moveKeyB = ct.b.mk;
+        if(ct.side === 'w' || ct.side === 'b') S.treePreviewSide = ct.side;
+        const contrastUnansDrill = !!(sameUnansDrill || (
+          (S.mode === 'drill' || S.mode === 'blitz') && !S.done && !S.graded && S.line && (
+            (ct.a && ct.a.line && ct.a.line.id === S.line.id) ||
+            (ct.b && ct.b.line && ct.b.line.id === S.line.id)
+          )
+        ));
+        const arrowsSuppressed = !S.showArrows || !!S.workout || contrastUnansDrill;
+        const filterOv = arr => Array.isArray(arr) ? arr.filter(tok => typeof tok === 'string' && reOv.test(tok)) : [];
+        const aSrc = (ct.arrows && Array.isArray(ct.arrows.onlyA) && ct.arrows.onlyA.length) ? ct.arrows.onlyA : (ct.a ? ct.a.arrows : []);
+        const bSrc = (ct.arrows && Array.isArray(ct.arrows.onlyB) && ct.arrows.onlyB.length) ? ct.arrows.onlyB : (ct.b ? ct.b.arrows : []);
+        const sSrc = (ct.arrows && Array.isArray(ct.arrows.shared)) ? ct.arrows.shared : [];
+        const aToks = filterOv(aSrc), bToks = filterOv(bSrc), sToks = filterOv(sSrc);
+        let pKey = tc.previewKey || 'hub';
+        if(arrowsSuppressed) pKey = 'hub';
+        if(pKey === 'a' && aToks.length) S.treePreviewArrows = aToks;
+        else if(pKey === 'b' && bToks.length) S.treePreviewArrows = bToks;
+        else if(pKey === 'shared' && sToks.length) S.treePreviewArrows = sToks;
+        else { pKey = 'hub'; S.treePreviewArrows = null; }
+        tc.previewKey = pKey;
+
+        const basePly = (typeof ct.hubPly === 'number' && Number.isFinite(ct.hubPly) && ct.hubPly >= 0) ? ct.hubPly : validPath.length;
+        const pillsHtml = '<div class="tr-sib-pills" role="group" aria-label="Sibling replies">' +
+          (ct.replies || []).slice(0, 6).map(rep => {
+            const isA = rep.mk === ct.a.mk;
+            const isB = rep.mk === ct.b.mk;
+            const cls = 'tr-sib-pill' + (isA ? ' is-a' : (isB ? ' is-b' : ''));
+            const tag = isA ? '<span class="tr-sib-tag">X</span>' : (isB ? '<span class="tr-sib-tag">Y</span>' : '');
+            const cnt = rep.lineCount > 1 ? '<span class="tr-sib-cnt">(' + rep.lineCount + ')</span>' : '';
+            return '<button type="button" class="' + cls + '" data-cmp-mk="' + escHtml(rep.mk) + '" aria-pressed="' + ((isA || isB) ? 'true' : 'false') + '">' +
+              tag + '<span>' + escHtml(rep.san || rep.mk) + '</span>' + cnt + '</button>';
+          }).join('') +
+          '</div>';
+
+        const hasMoveNote = !!((ct.a && ct.a.moveNote) || (ct.b && ct.b.moveNote));
+        const renderCard = (s, slot) => {
+          const isA = slot === 'a';
+          const lbl = isA ? 'Card X' : 'Card Y';
+          const oppTxt = s.oppSan ? fmtPly(basePly + 1, s.oppSan) : (s.mk || '-');
+          const userTxt = s.userSan ? fmtPly(basePly + 2, s.userSan) : '-';
+          const replyBadge = ct.replyDiffers ? '<span class="tr-cmp-badge' + (isA ? '' : ' diff-b') + '">Diff reply</span>' : '';
+          const stTxt = s.st || (s.plan && s.plan.st) || 'No structure';
+          const stBadge = ct.structDiffers ? '<span class="tr-cmp-badge' + (isA ? '' : ' diff-b') + '">Diff struct</span>' : '';
+          const bpHtml = (s.plan && typeof s.plan === 'object')
+            ? '<div class="tr-cmp-bp">' +
+                '<div class="tr-cmp-box"><span class="bp-lbl goal">Goal</span>' + escHtml(s.plan.g || '-') + '</div>' +
+                '<div class="tr-cmp-box"><span class="bp-lbl brk">Break</span>' + escHtml(s.plan.b || '-') + '</div>' +
+                '<div class="tr-cmp-box"><span class="bp-lbl rte">Route</span>' + escHtml(s.plan.r || '-') + '</div>' +
+                '<div class="tr-cmp-box"><span class="bp-lbl wat">Watch</span>' + escHtml(s.plan.w || '-') + '</div>' +
+              '</div>'
+            : '<div class="tr-cmp-fallback">' + escHtml(s.fallbackNote || 'No blueprint plan recorded for this line.') + '</div>';
+          const noteHtml = hasMoveNote ? '<div class="tr-cmp-note" id="' + (isA ? 'trCmpNoteA' : 'trCmpNoteB') + '"></div>' : '';
+          const lineMeta = (s.lineCount || 0) + ' line' + ((s.lineCount || 0) === 1 ? '' : 's') + (s.coreCount ? (' · ' + s.coreCount + ' core') : '');
+          return '<div class="tr-cmp-card ' + (isA ? 'is-a' : 'is-b') + '">' +
+            '<div class="tr-cmp-hd"><span class="tr-cmp-lbl">' + lbl + '</span><span class="tr-meta">' + escHtml(lineMeta) + '</span></div>' +
+            '<div class="tr-cmp-moves"><span>' + escHtml(oppTxt) + '</span><span class="tr-sep">→</span><span>' + escHtml(userTxt) + '</span>' + replyBadge + '</div>' +
+            '<div class="tr-cmp-st"><span class="tr-cmp-chip">' + escHtml(stTxt) + '</span>' + stBadge + '</div>' +
+            bpHtml + noteHtml +
+          '</div>';
+        };
+
+        const prevBtns = [
+          { k: 'hub', lbl: 'Hub', dis: false },
+          { k: 'a', lbl: 'Preview X', dis: arrowsSuppressed || !aToks.length },
+          { k: 'b', lbl: 'Preview Y', dis: arrowsSuppressed || !bToks.length },
+          { k: 'shared', lbl: 'Shared', dis: arrowsSuppressed || !sToks.length }
+        ];
+        const prevNoteTxt = contrastUnansDrill
+          ? 'Arrows hidden during active drill.'
+          : (S.workout ? 'Arrows hidden during workout.' : (!S.showArrows ? 'Turn on Plan Arrows to preview overlays.' : ''));
+        const prevBarHtml = '<div class="tr-prev-bar" role="group" aria-label="Arrow preview">' +
+          prevBtns.map(pb =>
+            '<button type="button" class="tr-prev-btn' + (pKey === pb.k ? ' on' : '') + '" data-cmp-prev="' + pb.k + '" aria-pressed="' + (pKey === pb.k ? 'true' : 'false') + '"' + (pb.dis ? ' disabled' : '') + '>' + pb.lbl + '</button>'
+          ).join('') +
+          '</div>' + (prevNoteTxt ? '<div class="tr-prev-note">' + escHtml(prevNoteTxt) + '</div>' : '');
+
+        panel.innerHTML = '<div class="tree-hd"><span>⇄ Compare · ' + escHtml(t ? t.name : '') + '</span><div><button type="button" id="trCompareBackBtn">◀ Tree</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
+          pillsHtml +
+          '<div class="tr-cmp-grid">' + renderCard(ct.a, 'a') + renderCard(ct.b, 'b') + '</div>' +
+          prevBarHtml;
+
+        if(hasMoveNote){
+          const na = $('trCmpNoteA'), nb = $('trCmpNoteB');
+          if(na){
+            if(ct.a && ct.a.moveNote) na.textContent = '💡 ' + ct.a.moveNote;
+            else { na.textContent = 'No ply note'; na.classList.add('tr-cmp-none'); }
+          }
+          if(nb){
+            if(ct.b && ct.b.moveNote) nb.textContent = '💡 ' + ct.b.moveNote;
+            else { nb.textContent = 'No ply note'; nb.classList.add('tr-cmp-none'); }
+          }
+        }
+        $('treeCloseBtn').onclick = closeTree;
+        if($('trCompareBackBtn')) $('trCompareBackBtn').onclick = ()=>{
+          S.treeView = 'tree'; S.treeContrast = null; S.treePreviewArrows = null;
+          renderTreePanel(); syncTreeBoard(S.treePath);
+        };
+        panel.querySelectorAll('[data-cmp-mk]').forEach(pb=>{
+          pb.onclick = ()=>{
+            const mk = pb.dataset.cmpMk;
+            if(!mk || !S.treeContrast) return;
+            if(mk === S.treeContrast.moveKeyA || mk === S.treeContrast.moveKeyB){
+              const tmp = S.treeContrast.moveKeyA;
+              S.treeContrast.moveKeyA = S.treeContrast.moveKeyB;
+              S.treeContrast.moveKeyB = tmp;
+            } else {
+              S.treeContrast.moveKeyB = mk;
+            }
+            renderTreePanel(); syncTreeBoard(S.treePath);
+          };
+        });
+        panel.querySelectorAll('[data-cmp-prev]').forEach(pb=>{
+          pb.onclick = ()=>{
+            if(pb.disabled || !S.treeContrast) return;
+            S.treeContrast.previewKey = pb.dataset.cmpPrev || 'hub';
+            renderTreePanel(); syncTreeBoard(S.treePath);
+          };
+        });
+        return;
+      }
+    }
+
     if(S.showArrows && !S.workout && !sameUnansDrill && node.lines.length === 1 && validPath.length === node.lines[0].moves.length && node.lines[0].p && Array.isArray(node.lines[0].p.a)){
       const arrows = node.lines[0].p.a.filter(tok => typeof tok === 'string' && reOv.test(tok));
       if(arrows.length) S.treePreviewArrows = arrows;
+    }
+    let sharedPlyNote = '';
+    if(validPath.length > 0 && !sameUnansDrill && !S.workout && node.lines.length > 0){
+      const plyIdx = validPath.length - 1;
+      const firstRaw = (node.lines[0] && node.lines[0].c && typeof node.lines[0].c[plyIdx] === 'string') ? node.lines[0].c[plyIdx].trim() : '';
+      if(firstRaw && node.lines.every(ln => ln && ln.c && typeof ln.c[plyIdx] === 'string' && ln.c[plyIdx].trim() === firstRaw)){
+        sharedPlyNote = firstRaw;
+      }
     }
     const nextTurn = (validPath.length % 2 === 0) ? 'w' : 'b';
     const crumbs = '<div class="tr-crumbs"><button class="tr-crumb'+(validPath.length===0?' cur':'')+'" data-cp="0">Start</button>' +
@@ -3464,6 +3632,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     const sideBar = isMixed
       ? '<div class="tr-sides">'+['all','w','b'].map(sd=>'<button class="'+(S.treeSide===sd?'on':'')+'" data-ts="'+sd+'">'+(sd==='all'?'All':(sd==='w'?'♙ White':'♟ Black'))+'</button>').join('')+'</div>'
       : '';
+    const plyNoteHtml = sharedPlyNote ? '<div id="trPlyNote" class="tr-c-note"></div>' : '';
     const kids = [...node.children.values()].sort((a,b)=>b.lines.length - a.lines.length);
     const nowT = Date.now();
     const listHtml = kids.length ? '<div class="tr-list">' + kids.map(ch=>{
@@ -3521,13 +3690,15 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       ? '<div class="drow" style="margin-top:8px;flex-wrap:wrap">' +
           (validPath.length > 0 ? '<button class="tree-go pri" id="trDrillSubBtn" style="flex:1 1 130px;padding:6px">⚡ Drill Subtree ('+node.lines.length+')</button>' : '') +
           (hubReplies.length >= 2 ? '<button type="button" class="tree-go" id="trGauntletBtn" style="flex:1 1 110px;padding:6px">Gauntlet ('+Math.min(6, hubReplies.length)+')</button>' : '') +
+          (hubReplies.length >= 2 ? '<button type="button" class="tree-go" id="trCompareBtn" style="flex:1 1 110px;padding:6px">Compare ('+Math.min(6, hubReplies.length)+')</button>' : '') +
           '<button class="tree-go" id="trOpenBtn" style="flex:1 1 130px;padding:6px">📖 '+(validPath.length > 0 ? 'Learn (' : 'Learn from here (')+escHtml(node.lines[0].n)+')</button>' +
         '</div>'
       : '';
     const filtNote = fellBackAll ? ' · filter empty, showing all' : '';
     const clrSubBtn = S.subtreeFilter ? '<button type="button" id="trClearSubBtn">✕ Subtree</button> ' : '';
     panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div>'+clrSubBtn+'<button type="button" id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
-      sideBar + crumbs + listHtml + openBtn;
+      sideBar + crumbs + plyNoteHtml + listHtml + openBtn;
+    if(sharedPlyNote && $('trPlyNote')) $('trPlyNote').textContent = '💡 ' + sharedPlyNote;
     $('treeCloseBtn').onclick = closeTree;
     if($('trClearSubBtn')) $('trClearSubBtn').onclick = ()=>{
       penalizeIfDirty(); clearSubtreeFilter(); S.sel='random'; S._learnPinnedSel=false;
@@ -3557,6 +3728,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
         side: (isMixed && S.treeSide !== 'all') ? S.treeSide : null
       };
       panel.style.display='none'; btn.classList.remove('on');
+      S.treeView = 'tree'; S.treeContrast = null;
       clearTreePreviewState();
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       S.mode='drill'; S.sel='random'; S._learnPinnedSel=false;
@@ -3573,6 +3745,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       const l = node.lines[0]; if(!l) return;
       const ply = validPath.length;
       panel.style.display='none'; btn.classList.remove('on');
+      S.treeView = 'tree'; S.treeContrast = null;
       clearTreePreviewState();
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       openLineInLearn(l, ply);
@@ -3580,12 +3753,27 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     if($('trGauntletBtn')) $('trGauntletBtn').onclick = ()=>{
       if(!hubPk || hubReplies.length < 2) return;
       panel.style.display='none'; btn.classList.remove('on');
+      S.treeView = 'tree'; S.treeContrast = null;
       clearTreePreviewState();
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       if(typeof startWorkout==='function'){
         const ok = startWorkout('gauntlet', { hubPk, side: hubSide, prefixSans: validPath.slice(), gid: (!isMixed && t ? t.gid : '') });
         if(!ok) openWorkoutSheet('Need a branching hub with at least 2 opponent replies.');
       }
+    };
+    if($('trCompareBtn')) $('trCompareBtn').onclick = ()=>{
+      if(!hubPk || hubReplies.length < 2) return;
+      S.treeView = 'contrast';
+      S.treeContrast = {
+        hubPk,
+        side: hubSide,
+        moveKeyA: '',
+        moveKeyB: '',
+        previewKey: 'hub',
+        gid: (!isMixed && t && t.gid) ? t.gid : ''
+      };
+      renderTreePanel();
+      syncTreeBoard(S.treePath);
     };
   };
 
@@ -3594,6 +3782,8 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
   btn.onclick = () => {
     const open = panel.style.display === 'none';
     if(open){
+      if(S) S.uiPauseOverride = false;
+      S.treeView = 'tree'; S.treeContrast = null;
       panel.style.display = 'block'; btn.classList.add('on');
       if($('filterPanel')){ $('filterPanel').style.display='none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); }
       if($('statsPanel')) $('statsPanel').style.display='none';
@@ -3759,7 +3949,7 @@ function buildStatsM2CardHtml(coreLines, now){
 function buildStatsM3CardsHtml(now){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
   const c = computeConquestStats(t, { activeOnly: true });
-  const r = computeReflexStats(t);
+  const r = computeReflexStats(t, { activeOnly: true });
 
   const fixedBadge = c.total > 0
     ? ('Fixed <b' + (c.fixed > 0 ? ' class="st-ok-num"' : '') + '>' + c.fixed + '/' + c.total + '</b>')
@@ -4102,7 +4292,7 @@ function buildStatsWorkoutPbHtml(){
       $('setHesNudge').onclick = ()=>{ if(!S.anki || typeof S.anki!=='object') S.anki={}; S.anki.hesitationNudge=!ankiCfg().hesitationNudge; savePrefs(); refocusSettings('setHesNudge'); };
       $('setLoadBalance').onclick = ()=>{ if(!S.anki || typeof S.anki!=='object') S.anki={}; S.anki.loadBalance=!ankiCfg().loadBalance; savePrefs(); refocusSettings('setLoadBalance'); };
       $('setHaptics').onclick = ()=>{ S.haptics=(S.haptics===false); savePrefs(); refocusSettings('setHaptics'); };
-      $('setCustomizeBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+      $('setCustomizeBtn').onclick = ()=>{ if(S) S.uiPauseOverride = false; panel.style.display='none'; btn.classList.remove('on'); openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
       $('setAdvTools').onclick = ()=>{ S.advTools=!S.advTools; savePrefs(); applyAdvToolsUI(); refocusSettings('setAdvTools'); };
       return;
     }
@@ -4437,9 +4627,9 @@ renderActiveMixChips();
 (function initProfileUI(){
   updateProfileBtn(); applyAdvToolsUI();
   const modal=$('profileModal');
-  if($('profileBtn')) $('profileBtn').onclick=()=>{ renderProfileModal(false); modal.style.display='flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('profileBtn')) $('profileBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; renderProfileModal(false); modal.style.display='flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   if($('profCloseBtn')) $('profCloseBtn').onclick=()=>{ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
-  if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{ modal.style.display='none'; openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; modal.style.display='none'; openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   if(modal) modal.onclick=e=>{ if(e.target===modal && !SHOW_FIRST_LAUNCH){ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   if($('addProfBtn')) $('addProfBtn').onclick=()=>{
     const name=($('newProfName').value||'').trim();
@@ -4461,10 +4651,11 @@ renderActiveMixChips();
     }
     $('newProfName').value='';
     modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+    if(S) S.uiPauseOverride = false;
     openRepCustomizer(true);
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   };
-  if(SHOW_FIRST_LAUNCH && modal){ renderProfileModal(true); modal.style.display='flex'; }
+  if(SHOW_FIRST_LAUNCH && modal){ if(S) S.uiPauseOverride = false; renderProfileModal(true); modal.style.display='flex'; }
 })();
 
 // ======================= TRAINING STUDIO WORKOUT LAUNCHER =======================
@@ -4527,6 +4718,7 @@ function refreshWorkoutSheet(){
 function openWorkoutSheet(emptyMsg){
   const sheet = $('workoutSheet');
   if(!sheet) return;
+  if(S) S.uiPauseOverride = false;
   refreshWorkoutSheet();
   const em = $('woEmptyMsg');
   if(em){

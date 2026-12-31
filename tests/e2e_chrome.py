@@ -1218,7 +1218,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             const cleanSecs = [14.0, 13.2, 11.8, 10.4, 9.0, 7.6, 4.8, 4.6, 4.4, 4.2];
             cleanSecs.forEach((ms, idx) => {
                 REVLOG.push({
-                    ts: now - (12 - idx)*DAY, id: 'sc_cln_' + idx, gid: 'sc', q: 'good', zone: 'clean',
+                    ts: now - (12 - idx)*DAY, id: actIds[idx % actIds.length], gid: 'sc', q: 'good', zone: 'clean',
                     st: 'review', ivl: 10, S: 10, D: 5, sec: Math.round(ms * 2), maxSec: ms, mp: 0
                 });
             });
@@ -2821,6 +2821,298 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
     )
     check("M2 #treePanel #trGauntletBtn launches matching branching hub", tr_g_ok, tr_g_detail)
 
+    # 8f-bis. v36 Phase 1: Bet B #treePanel Sibling Contrast + B1 + B-S2 + CP1 multi-touch + bug-4 #3 + bug-4 #5
+    betb_setup = page.evaluate(
+        """() => {
+            const scTab = TABS.findIndex(t => t.gid === 'sc');
+            if (scTab < 0) return null;
+            window.__e2eBetBSaved = {
+                tab: S.tab, filt: S.filt, struct: S.struct, mode: S.mode, done: S.done,
+                graded: S.graded, line: S.line, showArrows: S.showArrows, workout: S.workout,
+                treePath: (S.treePath || []).slice(), treeView: S.treeView, treeContrast: S.treeContrast
+            };
+            S.tab = scTab; S.filt = 'all'; S.struct = 'all'; S.mode = 'learn';
+            S.done = true; S.graded = true; S.workout = null; S.showArrows = true;
+            const tp = document.getElementById('treePanel');
+            if (tp.style.display === 'none') document.getElementById('treeTogBtn').click();
+            S.treeView = 'tree'; S.treeContrast = null;
+            S.treePath = ['e4', 'e5', 'Nf3', 'Nc6', 'd4'];
+            window.renderTreePanel();
+            return { hasCompareBtn: !!document.getElementById('trCompareBtn') };
+        }"""
+    )
+    betb_ok = False
+    betb_detail = str(betb_setup)
+    if betb_setup and betb_setup["hasCompareBtn"]:
+        page.click("#trCompareBtn")
+        page.wait_for_timeout(120)
+        cmp_init = page.evaluate(
+            """() => {
+                const cards = [...document.querySelectorAll('#treePanel .tr-cmp-card')];
+                const pills = [...document.querySelectorAll('#treePanel .tr-sib-pill')];
+                const txt = cards.map(c => c.textContent || '').join(' ');
+                const badTxt = /\\b(undefined|NaN)\\b/.test(txt);
+                const prevXBtn = document.querySelector('#treePanel [data-cmp-prev="a"]');
+                return {
+                    view: S.treeView,
+                    cards: cards.length,
+                    pills: pills.length,
+                    badTxt,
+                    hasPrevX: !!(prevXBtn && !prevXBtn.disabled),
+                    sw: document.documentElement.scrollWidth,
+                    iw: window.innerWidth
+                };
+            }"""
+        )
+        # Toggle Preview X, Preview Y, and Shared (using Nf6 + f5 on Scotch 3.d4)
+        page.click('#treePanel [data-cmp-prev="a"]')
+        page.wait_for_timeout(80)
+        prev_x = page.evaluate(
+            """() => {
+                const svg = document.getElementById('planSvg');
+                const cnt = svg ? svg.querySelectorAll('line,circle,path').length : 0;
+                return { cnt, arrowsLen: Array.isArray(S.treePreviewArrows) ? S.treePreviewArrows.length : 0 };
+            }"""
+        )
+        page.click('#treePanel [data-cmp-prev="b"]')
+        page.wait_for_timeout(80)
+        prev_y = page.evaluate(
+            """() => {
+                const svg = document.getElementById('planSvg');
+                const cnt = svg ? svg.querySelectorAll('line,circle,path').length : 0;
+                return { cnt, arrowsLen: Array.isArray(S.treePreviewArrows) ? S.treePreviewArrows.length : 0 };
+            }"""
+        )
+        prev_shared = page.evaluate(
+            """() => {
+                let p = startPos();
+                ['e4', 'e5', 'Nf3', 'Nc6', 'd4'].forEach(s => { p = makeMove(p, parseSAN(p, s)); });
+                const nf6Mk = moveKeyOf(parseSAN(p, 'Nf6'));
+                const f5Mk = moveKeyOf(parseSAN(p, 'f5'));
+                if (!S.treeContrast) return { ok: false };
+                S.treeContrast.moveKeyA = nf6Mk;
+                S.treeContrast.moveKeyB = f5Mk;
+                S.treeContrast.previewKey = 'shared';
+                window.renderTreePanel();
+                window.__syncTreeBoard();
+                const btn = document.querySelector('#treePanel [data-cmp-prev="shared"]');
+                const svg = document.getElementById('planSvg');
+                return {
+                    ok: !!(btn && !btn.disabled && svg && svg.querySelectorAll('line,circle,path').length > 0 && Array.isArray(S.treePreviewArrows) && S.treePreviewArrows.length > 0),
+                    arrows: S.treePreviewArrows
+                };
+            }"""
+        )
+        # B1: unanswered drill on one of the contrasted lines hides #planSvg preview arrows
+        b1_drill = page.evaluate(
+            """() => {
+                const scLine = ALL.find(l => l.gid === 'sc' && S.treeContrast && (l.moves[5] && (moveKeyOf(l.moves[5]) === S.treeContrast.moveKeyA || moveKeyOf(l.moves[5]) === S.treeContrast.moveKeyB)));
+                if (!scLine) return { ok: false };
+                S.mode = 'drill'; S.done = false; S.graded = false; S.line = scLine;
+                S.treeContrast.previewKey = 'a';
+                window.renderTreePanel();
+                window.__syncTreeBoard();
+                const svg = document.getElementById('planSvg');
+                const prevBtnsDisabled = ['a', 'b', 'shared'].every(k => {
+                    const b = document.querySelector('#treePanel [data-cmp-prev="' + k + '"]');
+                    return !b || b.disabled;
+                });
+                const svgEmpty = !svg || svg.querySelectorAll('line,circle,path').length === 0;
+                return { ok: prevBtnsDisabled && svgEmpty && S.treePreviewArrows === null, prevBtnsDisabled, svgEmpty };
+            }"""
+        )
+        # Escape steps 'contrast' -> 'tree', then closes #treePanel
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        esc_step1 = page.evaluate("() => ({ open: document.getElementById('treePanel').style.display !== 'none', view: S.treeView })")
+
+        # B-S2: #trPlyNote renders safely via textContent on a noted ply (and neutralizes HTML payload)
+        bs2 = page.evaluate(
+            """() => {
+                S.mode = 'learn'; S.done = true; S.graded = true;
+                const scN = ALL.find(l => l.gid === 'sc' && l.sans && l.sans.slice(0, 9).join(' ') === 'e4 e5 Nf3 Nc6 d4 Nxd4 Nxd4 exd4 Qxd4' && l.c && l.c[8]);
+                if (!scN) return { ok: false, reason: 'no_sc_note' };
+                const origNote = scN.c[8];
+                window.__e2eXss = 0;
+                try {
+                    scN.c[8] = origNote + ' <img src=x onerror="window.__e2eXss=1">';
+                    S.treePath = scN.sans.slice(0, 9);
+                    window.renderTreePanel();
+                    const el = document.getElementById('trPlyNote');
+                    return {
+                        ok: !!(el && el.textContent.includes(origNote) && el.textContent.includes('<img') && el.querySelector('img') === null && window.__e2eXss === 0),
+                        txt: el ? el.textContent : ''
+                    };
+                } finally {
+                    scN.c[8] = origNote;
+                    delete window.__e2eXss;
+                }
+            }"""
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        esc_step2 = page.evaluate("() => document.getElementById('treePanel').style.display === 'none'")
+
+        betb_ok = (
+            cmp_init["view"] == "contrast"
+            and cmp_init["cards"] == 2
+            and cmp_init["pills"] >= 2
+            and not cmp_init["badTxt"]
+            and cmp_init["hasPrevX"]
+            and cmp_init["sw"] <= cmp_init["iw"] + 1
+            and prev_x["cnt"] > 0 and prev_x["arrowsLen"] > 0
+            and prev_y["cnt"] > 0 and prev_y["arrowsLen"] > 0
+            and prev_shared["ok"]
+            and b1_drill["ok"]
+            and esc_step1["open"] and esc_step1["view"] == "tree"
+            and bs2["ok"]
+            and esc_step2
+        )
+        betb_detail = f"init={cmp_init} prevX={prev_x} prevY={prev_y} shared={prev_shared} b1={b1_drill} esc1={esc_step1} bs2={bs2} esc2={esc_step2}"
+
+    page.evaluate(
+        """() => {
+            if (window.__e2eBetBSaved) {
+                const sv = window.__e2eBetBSaved;
+                S.tab = sv.tab; S.filt = sv.filt; S.struct = sv.struct; S.mode = sv.mode;
+                S.done = sv.done; S.graded = sv.graded; S.line = sv.line; S.showArrows = sv.showArrows;
+                S.workout = sv.workout; S.treePath = sv.treePath; S.treeView = sv.treeView; S.treeContrast = sv.treeContrast;
+                delete window.__e2eBetBSaved;
+                if (window.__closeTree) window.__closeTree();
+                buildTabs(); buildStructSel(); buildSel(); startLine(false);
+            }
+        }"""
+    )
+    check("Bet B #treePanel Sibling Contrast, arrow previews, B1 drill hide, B-S2 textContent note, Escape step-back & 0 overflow", betb_ok, betb_detail)
+
+    # CP1 / bug-4 #1: synthetic multi-touch PointerEvent sequence does NOT abort finger 1 active drag
+    mt_res = page.evaluate(
+        """() => {
+            const sv = { mode: S.mode, done: S.done, sandbox: S.sandbox, workout: S.workout, line: S.line, pos: S.pos, ply: S.ply, intro: S.intro, extIntro: S.extIntro };
+            try {
+                if (document.getElementById('treePanel')) document.getElementById('treePanel').style.display = 'none';
+                S.mode = 'drill'; S.done = false; S.sandbox = false; S.workout = null; S.intro = false; S.extIntro = false;
+                const l0 = ALL.find(l => l.side === 'w' && l.moves.length >= 2) || ALL[0];
+                S.line = l0; S.pos = startPos(); S.ply = 0; S.selSq = -1;
+                render();
+                const board = document.getElementById('board');
+                const sq1 = board.querySelector('.sq[data-i="' + sqi('e2') + '"]');
+                const sq2 = board.querySelector('.sq[data-i="' + sqi('d2') + '"]');
+                if (!sq1 || !sq2) return { ok: false, reason: 'missing_sq' };
+                const r1 = sq1.getBoundingClientRect();
+                const r2 = sq2.getBoundingClientRect();
+                sq1.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: r1.left + 8, clientY: r1.top + 8, bubbles: true, cancelable: true }));
+                const drag1Started = !!(DRAG && DRAG.pointerId === 1);
+                sq2.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 0, clientX: r2.left + 8, clientY: r2.top + 8, bubbles: true, cancelable: true }));
+                const drag1AliveAfterDown2 = !!(DRAG && DRAG.pointerId === 1);
+                board.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 2, bubbles: true }));
+                const drag1AliveAfterCancel2 = !!(DRAG && DRAG.pointerId === 1);
+                board.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: r1.left + 8, clientY: r1.top + 8, bubbles: true }));
+                const dragClearedAfterUp1 = DRAG === null;
+                return { ok: drag1Started && drag1AliveAfterDown2 && drag1AliveAfterCancel2 && dragClearedAfterUp1, drag1Started, drag1AliveAfterDown2, drag1AliveAfterCancel2, dragClearedAfterUp1 };
+            } finally {
+                if (typeof cleanupDrag === 'function') cleanupDrag();
+                Object.assign(S, sv);
+                render();
+            }
+        }"""
+    )
+    check("CP1 / bug-4 #1 multi-touch pointerdown/pointercancel #2 does not abort finger 1 drag", mt_res["ok"], str(mt_res))
+
+    # bug-4 #3: tapping an empty square while #statsPanel is open does NOT set S.uiPauseOverride or resume drill
+    pause_res = page.evaluate(
+        """() => {
+            const sp = document.getElementById('statsPanel');
+            const wasOpen = sp.style.display;
+            const prevOverride = S.uiPauseOverride;
+            const prevSel = S.selSq;
+            try {
+                sp.style.display = 'block';
+                S.uiPauseOverride = false;
+                S.selSq = -1;
+                if (typeof syncDrillPauseState === 'function') syncDrillPauseState();
+                const emptyIdx = S.pos && S.pos.b ? S.pos.b.findIndex(p => !p) : -1;
+                const sq = emptyIdx >= 0 ? document.querySelector('#board .sq[data-i="' + emptyIdx + '"]') : null;
+                if (!sq) return { ok: false, reason: 'no_empty_sq' };
+                const r = sq.getBoundingClientRect();
+                sq.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, button: 0, clientX: r.left + 8, clientY: r.top + 8, bubbles: true, cancelable: true }));
+                sq.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, clientX: r.left + 8, clientY: r.top + 8, bubbles: true }));
+                return { ok: S.uiPauseOverride === false && isDrillUiPaused() === true, override: S.uiPauseOverride, paused: isDrillUiPaused() };
+            } finally {
+                if (typeof cleanupDrag === 'function') cleanupDrag();
+                sp.style.display = wasOpen;
+                S.uiPauseOverride = prevOverride;
+                S.selSq = prevSel;
+                if (typeof syncDrillPauseState === 'function') syncDrillPauseState();
+            }
+        }"""
+    )
+    check("bug-4 #3 empty-square tap with #statsPanel open keeps S.uiPauseOverride=false and drill paused", pause_res["ok"], str(pause_res))
+
+    # bug-4 #5: on 800x360 compact landscape, 5-button #drillBtns has 0 overflow and #repModal .rep-card scrolls cleanly with #repWarn visible
+    if vp_w == 800 and vp_h == 360:
+        b45_btns = page.evaluate(
+            """() => {
+                const sv = { lastWrong: S.lastWrong, misclickSnap: S.misclickSnap, mode: S.mode, done: S.done, sandbox: S.sandbox, workout: S.workout };
+                try {
+                    S.mode = 'drill'; S.done = false; S.sandbox = false; S.workout = null;
+                    S.lastWrong = { ply: S.ply, pos: S.pos, san: 'a3' };
+                    S.misclickSnap = { lineId: S.line ? S.line.id : '', ply: S.ply, expiresAt: Date.now() + 60000 };
+                    render();
+                    const db = document.getElementById('drillBtns');
+                    const dbR = db.getBoundingClientRect();
+                    const ids = ['undoSlipBtn', 'checkWrongBtn', 'hintBtn', 'restartBtn', 'nextBtn'];
+                    const vis = ids.map(id => {
+                        const el = document.getElementById(id);
+                        if (!el) return { id, missing: true };
+                        const cs = getComputedStyle(el);
+                        const r = el.getBoundingClientRect();
+                        return { id, shown: cs.display !== 'none' && r.width > 0, clipped: r.right > dbR.right + 1.5 || el.scrollWidth > el.clientWidth + 1.5 };
+                    });
+                    return {
+                        ok: document.documentElement.scrollWidth <= window.innerWidth + 1 && vis.filter(x => x.shown).length === 5 && vis.every(x => !x.clipped),
+                        sw: document.documentElement.scrollWidth, iw: window.innerWidth, vis
+                    };
+                } finally {
+                    Object.assign(S, sv);
+                    render();
+                }
+            }"""
+        )
+        page.click("#profileBtn")
+        page.wait_for_timeout(80)
+        page.click("#profCustomizeBtn")
+        page.wait_for_timeout(120)
+        b45_rep = page.evaluate(
+            """() => {
+                const card = document.querySelector('#repModal .rep-card');
+                const warn = document.getElementById('repWarn');
+                const prevWarn = warn ? warn.innerHTML : '';
+                const prevDisp = warn ? warn.style.display : '';
+                try {
+                    if (warn) { warn.style.display = 'block'; warn.textContent = 'E2E scroll visibility warning check'; }
+                    const cs = card ? getComputedStyle(card) : null;
+                    let scrolled = true;
+                    if (card && card.scrollHeight > card.clientHeight + 2) {
+                        card.scrollTop = card.scrollHeight;
+                        scrolled = card.scrollTop > 0;
+                        card.scrollTop = 0;
+                    }
+                    const warnVisible = !!(warn && warn.getBoundingClientRect().height > 0);
+                    return {
+                        ok: !!(card && cs && cs.overflowY === 'auto' && scrolled && warnVisible && document.documentElement.scrollWidth <= window.innerWidth + 1),
+                        ovfY: cs ? cs.overflowY : '', scrolled, warnVisible,
+                        sw: document.documentElement.scrollWidth, iw: window.innerWidth
+                    };
+                } finally {
+                    if (warn) { warn.innerHTML = prevWarn; warn.style.display = prevDisp; }
+                }
+            }"""
+        )
+        page.click("#repDoneBtn")
+        page.wait_for_timeout(100)
+        check("bug-4 #5 800x360 5-button #drillBtns 0 overflow & #repModal .rep-card scrolls with #repWarn visible", b45_btns["ok"] and b45_rep["ok"], f"btns={b45_btns} rep={b45_rep}")
+
     # 8g. Milestone 3 Training Studio Phase 2 (transpose, planquiz, shadow) — offline, zero SRS mutation
     m3_pre = page.evaluate(
         """() => ({
@@ -3726,6 +4018,36 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
                     const needW = el.matches('#treeCloseBtn,.tr-crumb,.tr-sides button');
                     if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
                 });
+                // Bet B Sibling Contrast coarse checks on Scotch 3.d4 hub
+                const sv = { tab: S.tab, filt: S.filt, struct: S.struct, treePath: (S.treePath || []).slice(), treeView: S.treeView, treeContrast: S.treeContrast };
+                const scTab = TABS.findIndex(t => t.gid === 'sc');
+                if (scTab >= 0) {
+                    S.tab = scTab; S.filt = 'all'; S.struct = 'all'; S.treeView = 'tree'; S.treeContrast = null;
+                    S.treePath = ['e4', 'e5', 'Nf3', 'Nc6', 'd4'];
+                    window.renderTreePanel();
+                    const cmpBtn = document.getElementById('trCompareBtn');
+                    if (!cmpBtn) {
+                        bad.push({ id: 'missing:#trCompareBtn', w: 0, h: 0 });
+                    } else {
+                        const cr = cmpBtn.getBoundingClientRect();
+                        if (cr.height < 43.5) bad.push({ id: 'trCompareBtn', w: cr.width, h: cr.height });
+                        cmpBtn.click();
+                        p.querySelectorAll('.tr-sib-pill,.tr-prev-btn,#trCompareBackBtn').forEach(el => {
+                            const cs = getComputedStyle(el);
+                            if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                            const r = el.getBoundingClientRect();
+                            if (r.width === 0 && r.height === 0) return;
+                            const needW = el.matches('.tr-sib-pill,.tr-prev-btn');
+                            if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: el.id || el.className, w: r.width, h: r.height });
+                        });
+                        if (p.scrollWidth > p.clientWidth + 2 || document.documentElement.scrollWidth > window.innerWidth + 1) {
+                            bad.push({ id: 'contrastOverflow', w: p.scrollWidth, h: document.documentElement.scrollWidth });
+                        }
+                    }
+                    S.tab = sv.tab; S.filt = sv.filt; S.struct = sv.struct;
+                    S.treePath = sv.treePath; S.treeView = sv.treeView; S.treeContrast = sv.treeContrast;
+                    window.renderTreePanel();
+                }
             }
             return { bad, ovf: p ? (p.scrollWidth <= p.clientWidth + 2) : false, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
         }"""

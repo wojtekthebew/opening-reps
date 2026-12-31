@@ -9,6 +9,8 @@ function haptic(pat){
 }
 
 
+let deferredAdvanceFn = null;
+let deferredAdvanceToken = -1;
 function cancelAutoNext(){
   if(S.autoNextTimer){ clearTimeout(S.autoNextTimer); S.autoNextTimer = 0; }
 }
@@ -259,6 +261,9 @@ function resetDrillTransientState(opts){
   S.spot = false;
   S.intro = false;
   S.extIntro = false;
+  deferredAdvanceFn = null;
+  deferredAdvanceToken = -1;
+  if(!(opts && opts.keepLesson)) S.lesson = null;
   if(opts && opts.clearRetries){
     S.retryQ = [];
     S.retryQueuedAt = {};
@@ -460,6 +465,7 @@ function startBlitzRun(){
   if(dur>0){
     S.blitz.timerId=setInterval(()=>{
       if(!S.blitz.active || S.blitz.over){ stopBlitzTimer(); return; }
+      if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
       S.blitz.timeLeft--;
       updateBlitzHud();
       if(S.blitz.timeLeft<=0) endBlitzRun('⏱️ Time up!');
@@ -637,14 +643,13 @@ function retryScopeLines(t){
 function tabLocalNewCap(tabIdx, now){
   const tb = TABS[tabIdx], t = now || Date.now();
   const isDueTab = !!(tb && tb.isDueTab);
-  if(isDueTab && typeof effectiveNewCap === 'function') return effectiveNewCap(t);
   const baseNewCap = getDailyNewCap();
+  const globalCap = (typeof effectiveNewCap === 'function') ? effectiveNewCap(t) : (baseNewCap + getTodayNewBonus(t));
+  if(isDueTab) return globalCap;
   const lines = tabLines(tabIdx);
-  const tabDueRev = isDueTab ? queueDueReviews(t).length : lines.filter(l=>!isNew(l) && isDue(l,t)).length;
-  const globalDueRev = (!isDueTab && typeof queueDueReviews === 'function') ? queueDueReviews(t).length : tabDueRev;
-  const globalLearning = !isDueTab ? ALL.filter(l=>isQueueLine(l) && !isNew(l) && isNewLearning(recOf(l))).length : 0;
-  const autoCap = (tabDueRev > 30 || globalDueRev > 30 || globalLearning >= 6) ? 0 : (tabDueRev > 15 ? Math.ceil(baseNewCap/2) : baseNewCap);
-  return autoCap + getTodayNewBonus(t);
+  const tabDueRev = lines.filter(l=>!isNew(l) && isDue(l,t)).length;
+  const tabCap = (tabDueRev > 30 ? 0 : (tabDueRev > 15 ? Math.ceil(baseNewCap/2) : baseNewCap)) + getTodayNewBonus(t);
+  return Math.min(globalCap, tabCap);
 }
 function learningWorkingSet(lines, now, limit){
   const lim = limit || 6;
@@ -1078,6 +1083,13 @@ function syncDrillPauseState(forcePause){
       resumeWorkoutClock();
       if(S.workout.kind === 'transpose' && !S.workout.coldFlashActive && !S.workout.over && typeof render === 'function') render();
     }
+    if(deferredAdvanceFn){
+      const fn = deferredAdvanceFn;
+      const dtk = deferredAdvanceToken;
+      deferredAdvanceFn = null;
+      deferredAdvanceToken = -1;
+      if(dtk === S.token) fn();
+    }
   }
   return paused;
 }
@@ -1389,7 +1401,7 @@ function step(){
     }
     if(S.mode==='learn'){
       S.hint=2; setMsg('Play: '+S.line.sans[S.ply],'');
-      if(S.ply>=2 && S.line && !isNew(S.line) && !S.workout){
+      if(S.ply>=2 && S.line && !isNew(S.line) && !S.workout && !(S.lesson && S.lesson.readOnly)){
         const r=ST[S.line.id];
         if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
       }
@@ -1533,7 +1545,7 @@ function jumpToPly(targetPly){
   for(let k=0;k<targetPly;k++){
     const m=S.line.moves[k]; S.pos=makeMove(S.pos,m); S.last=m; S.ply++;
   }
-  if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line) && !S.workout){
+  if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line) && !S.workout && !(S.lesson && S.lesson.readOnly)){
     const r=ST[S.line.id];
     if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
   }
@@ -1591,7 +1603,16 @@ function finish(){
     render();
     if(ok){
       const tk=S.token;
-      setTimeout(()=>{ if(tk===S.token && S.spotDrill && S.done) startLine(true); }, 650);
+      setTimeout(()=>{
+        if(tk!==S.token || !S.spotDrill || !S.done) return;
+        const advanceSpot = ()=>{ if(tk===S.token && S.spotDrill && S.done) startLine(true); };
+        if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+          deferredAdvanceFn = advanceSpot;
+          deferredAdvanceToken = tk;
+          return;
+        }
+        advanceSpot();
+      }, 650);
     }
     return;
   }
@@ -1609,7 +1630,16 @@ function finish(){
       }
       render();
       const tk=S.token;
-      setTimeout(()=>{ if(tk===S.token && S.blitz.active && !S.blitz.over){ S.line=pickBlitzLine(); startLine(false); } }, 420);
+      setTimeout(()=>{
+        if(tk!==S.token || !S.blitz.active || S.blitz.over) return;
+        const advanceBlitz = ()=>{ if(tk===S.token && S.blitz.active && !S.blitz.over){ S.line=pickBlitzLine(); startLine(false); } };
+        if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+          deferredAdvanceFn = advanceBlitz;
+          deferredAdvanceToken = tk;
+          return;
+        }
+        advanceBlitz();
+      }, 420);
     }
     return;
   }
@@ -2976,7 +3006,16 @@ function playTransposePrefixStep(){
   w.msgTimerId = setTimeout(()=>{
     if(S.workout !== w || w.over || tk !== S.token) return;
     w.msgTimerId = 0;
-    playTransposePrefixStep();
+    const stepTranspose = ()=>{
+      if(S.workout !== w || w.over || tk !== S.token) return;
+      playTransposePrefixStep();
+    };
+    if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+      deferredAdvanceFn = stepTranspose;
+      deferredAdvanceToken = tk;
+      return;
+    }
+    stepTranspose();
   }, 170);
 }
 // ======================= TRAINING STUDIO WORKOUT ENGINE (PHASE 3: M4) =======================
@@ -4044,15 +4083,16 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     S.lastWrong = wrongObj;
     if(!S.firstWrong) S.firstWrong = wrongObj;
     const isClockedWo = isWorkoutClocked(w);
-    S.tacDiff = (!isClockedWo && typeof diagnoseTacticalSlip === 'function')
+    const hideBlindHint = !!(w.kind === 'shadow' && w.fullBlind);
+    S.tacDiff = (!isClockedWo && !hideBlindHint && typeof diagnoseTacticalSlip === 'function')
       ? diagnoseTacticalSlip(activePos, m, exp)
       : '';
     if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
     S.flash = toSq; S.selSq = -1; beep('bad'); haptic(18);
-    if(!isClockedWo && S.mistakes >= 2){
+    if(!isClockedWo && !hideBlindHint && S.mistakes >= 2){
       S.hint = Math.min(2, S.mistakes - 1);
     }
-    setMsg('❌ ' + badSan + ' is not the rep move.' + (S.hint === 1 ? ' (green square = piece)' : (S.hint === 2 ? ' (move shown)' : ' Try again')), 'bad');
+    setMsg('❌ ' + badSan + ' is not the rep move.' + (!hideBlindHint && S.hint === 1 ? ' (green square = piece)' : (!hideBlindHint && S.hint === 2 ? ' (move shown)' : ' Try again')), 'bad');
     if(typeof render === 'function') render();
     const tk = S.token;
     w.flashTimerId = setTimeout(()=>{ if(S.workout !== w || tk !== S.token) return; w.flashTimerId = 0; S.flash = -1; if(typeof render === 'function') render(); }, 450);

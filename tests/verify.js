@@ -4291,6 +4291,7 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
     recomputeGameScan();
 
     // 7. computeReflexStats: filtering, chronological sort, rolling median window 5, delta, instPct (<5 vs ===5), pausesFixed, >60 cap
+    const activeLineIds = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off').map(l => l.id);
     REVLOG = [
       // Unordered clean review entries with maxSec:
       // Sorted order by ts: [14.0, 12.0, 10.0, 8.0, 5.0, 4.9, 3.0]
@@ -4303,13 +4304,13 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       // idx 5: [4.9, 5, 8, 10, 12] -> 8
       // idx 6: [3, 4.9, 5, 8, 10] -> 5
       // instCnt (<5): 4.9 and 3.0 = 2 of 7 => Math.round(2/7*100) = 29% (5.0 NOT counted!)
-      { ts: now - 3*DAY, id: 'm3_r5', st: 'review', q: 'good', maxSec: 5.0 },
-      { ts: now - 7*DAY, id: 'm3_r1', st: 'review', q: 'good', maxSec: 14.0 },
-      { ts: now - 5*DAY, id: 'm3_r3', st: 'review', q: 'good', maxSec: 10.0 },
-      { ts: now - 1*DAY, id: 'm3_r7', st: 'review', q: 'good', maxSec: 3.0 },
-      { ts: now - 6*DAY, id: 'm3_r2', st: 'review', q: 'good', maxSec: 12.0 },
-      { ts: now - 2*DAY, id: 'm3_r6', st: 'review', q: 'good', maxSec: 4.9 },
-      { ts: now - 4*DAY, id: 'm3_r4', st: 'review', q: 'good', maxSec: 8.0 },
+      { ts: now - 3*DAY, id: activeLineIds[4], st: 'review', q: 'good', maxSec: 5.0 },
+      { ts: now - 7*DAY, id: activeLineIds[5], st: 'review', q: 'good', maxSec: 14.0 },
+      { ts: now - 5*DAY, id: activeLineIds[6], st: 'review', q: 'good', maxSec: 10.0 },
+      { ts: now - 1*DAY, id: activeLineIds[7], st: 'review', q: 'good', maxSec: 3.0 },
+      { ts: now - 6*DAY, id: activeLineIds[8], st: 'review', q: 'good', maxSec: 12.0 },
+      { ts: now - 2*DAY, id: activeLineIds[9], st: 'review', q: 'good', maxSec: 4.9 },
+      { ts: now - 4*DAY, id: activeLineIds[10], st: 'review', q: 'good', maxSec: 8.0 },
       // Excluded entries:
       { ts: now - 1*DAY, id: 'm3_x1', st: 'learning', q: 'good', maxSec: 2.0 },
       { ts: now - 1*DAY, id: 'm3_x2', st: 'relearning', q: 'good', maxSec: 2.0 },
@@ -4367,7 +4368,7 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       !htmlEmpty.includes('NaN') && !htmlEmpty.includes('Infinity') && !htmlEmpty.includes('undefined');
 
     // Single-point reflex HTML
-    REVLOG = [{ ts: now - DAY, id: 'm3_one', st: 'review', q: 'good', maxSec: 6.4 }];
+    REVLOG = [{ ts: now - DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 6.4 }];
     const htmlOne = buildStatsM3CardsHtml(now);
     const htmlOneOk = htmlOne.includes('<circle') && !htmlOne.includes('<polyline') && htmlOne.includes('6.4s') && !htmlOne.includes('NaN');
 
@@ -4378,8 +4379,8 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       return [m13 ? parseFloat(m13[1]) : NaN, m10 ? parseFloat(m10[1]) : NaN];
     };
     REVLOG = [
-      { ts: now - 2*DAY, id: 'm3_e1', st: 'review', q: 'good', maxSec: 120 },
-      { ts: now - 1*DAY, id: 'm3_e2', st: 'review', q: 'good', maxSec: 110 }
+      { ts: now - 2*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 120 },
+      { ts: now - 1*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 110 }
     ];
     const htmlExt = buildStatsM3CardsHtml(now);
     const htmlExtOk = htmlExt.includes('<polyline') && !htmlExt.includes('NaN') && !htmlExt.includes('Infinity') && !htmlExt.includes('undefined');
@@ -4387,9 +4388,9 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
     let guideLabelGapOk = true;
     for(const bigV of [300, 10000]){
       REVLOG = [
-        { ts: now - 3*DAY, id: 'm3_g1', st: 'review', q: 'good', maxSec: 5 },
-        { ts: now - 2*DAY, id: 'm3_g2', st: 'review', q: 'good', maxSec: bigV },
-        { ts: now - 1*DAY, id: 'm3_g3', st: 'review', q: 'good', maxSec: bigV }
+        { ts: now - 3*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 5 },
+        { ts: now - 2*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: bigV },
+        { ts: now - 1*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: bigV }
       ];
       const hBig = buildStatsM3CardsHtml(now);
       const [y13L, y10L] = parseGuideLblYs(hBig);
@@ -4400,22 +4401,22 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
 
     // Overflow-safe calcMedian & computeReflexStats / SVG plotting at 1e308 and 2e307
     const medBigEven = calcMedian([1e308, 1e308]);
-    REVLOG = [{ ts: now - 2*DAY, id: 'm3_ov1', st: 'review', q: 'good', maxSec: 1e308 }];
+    REVLOG = [{ ts: now - 2*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 1e308 }];
     const rfx1e308One = computeReflexStats(now);
     const h1e308One = buildStatsM3CardsHtml(now);
     const [y13Ov1, y10Ov1] = parseGuideLblYs(h1e308One);
 
     REVLOG = [
-      { ts: now - 2*DAY, id: 'm3_ov2a', st: 'review', q: 'good', maxSec: 1e308 },
-      { ts: now - 1*DAY, id: 'm3_ov2b', st: 'review', q: 'good', maxSec: 1e308 }
+      { ts: now - 2*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 1e308 },
+      { ts: now - 1*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 1e308 }
     ];
     const rfx1e308Two = computeReflexStats(now);
     const h1e308Two = buildStatsM3CardsHtml(now);
 
     REVLOG = [
-      { ts: now - 3*DAY, id: 'm3_ov3a', st: 'review', q: 'good', maxSec: 5 },
-      { ts: now - 2*DAY, id: 'm3_ov3b', st: 'review', q: 'good', maxSec: 2e307 },
-      { ts: now - 1*DAY, id: 'm3_ov3c', st: 'review', q: 'good', maxSec: 2e307 }
+      { ts: now - 3*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 5 },
+      { ts: now - 2*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 2e307 },
+      { ts: now - 1*DAY, id: activeLineIds[0], st: 'review', q: 'good', maxSec: 2e307 }
     ];
     const rfx2e307 = computeReflexStats(now);
     const h2e307 = buildStatsM3CardsHtml(now);
@@ -9975,6 +9976,8 @@ test('M3 transpose: verifyAltPrefixToKey, extractPgnGameId liHostRe, collectTran
 test('M3 transpose runtime: animated replay vs cold-board 1.1s flash, hideName isolation, WORKOUT_REC trRuns/trStreakBest/trColdBest', () => {
   const env = createAppEnv();
   const res = env.eval(`(() => {
+    SHOW_FIRST_LAUNCH = false;
+    $('profileModal').style.display = 'none';
     S.hideName = false;
     WORKOUT_REC = sanitizeWorkoutRec({});
 
@@ -12715,7 +12718,7 @@ test('Commit A regressions: markStoreDirty backoff, split origin hydration, part
   assert.strictEqual(env2b.lsData.has('reps.p.nara.gameCache'), false, 'bug-2 #2: legacy dump copy must skip *.gameCache');
   assert.strictEqual(env2b.lsData.has('reps.p.nara.st'), true, 'bug-2 #2: legacy dump copy must still restore *.st');
 
-  // bug-2 #3: Partial/legacy incoming record preserves omitted FSRS fields without copying m13..m23 or stale S over new ivl
+  // bug-2 #3 (reconciled bug-2 #1): Partial incoming record preserves omitted FSRS fields and m13/m15/m16/m18/m23; m17 only when S supplied or ivl omitted
   const env3 = createAppEnv();
   const mRes = env3.eval(`(() => {
     const t1 = 1700000000000, t2 = t1 + 50000;
@@ -12730,13 +12733,13 @@ test('Commit A regressions: markStoreDirty backoff, split origin hydration, part
     const out = mergeMaps(base, inc);
     return {
       keepState: out.l_no_ivl.state === 'review' && out.l_no_ivl.S === 12 && out.l_no_ivl.D === 6.2 && out.l_no_ivl.ivl === 12 && out.l_no_ivl.lapses === 1 && out.l_no_ivl.partialTs === t1 && out.l_no_ivl.prePartialD === 5.5 && out.l_no_ivl.pendingS === 14,
-      noFlagsCopied: out.l_no_ivl.m13 === undefined && out.l_no_ivl.m17 === undefined,
+      flagsCarried: out.l_no_ivl.m13 === 1 && out.l_no_ivl.m17 === 1,
       noStaleSOverNewIvl: out.l_new_ivl.ivl === 25 && out.l_new_ivl.S === undefined && out.l_new_ivl.m17 === undefined && out.l_new_ivl.state === 'review' && out.l_new_ivl.D === 6.2
     };
   })()`);
   assert.strictEqual(mRes.keepState, true, 'bug-2 #3: omitted FSRS fields must carry forward on partial record');
-  assert.strictEqual(mRes.noFlagsCopied, true, 'bug-2 #3: m13..m23 migration flags must NOT copy from cur');
-  assert.strictEqual(mRes.noStaleSOverNewIvl, true, 'bug-2 #3: stale cur.S must NOT copy when incoming supplies new ivl');
+  assert.strictEqual(mRes.flagsCarried, true, 'bug-2 #1: m13 & m17 must carry forward when incoming omits ivl');
+  assert.strictEqual(mRes.noStaleSOverNewIvl, true, 'bug-2 #3: stale cur.S and cur.m17 must NOT copy when incoming supplies new ivl');
 
   // bug-2 #4: applySavePayload flushes derived state before await and aborts post-await if PROFILE_ID changed
   const env4 = createAppEnv();
@@ -13144,6 +13147,538 @@ test('Audit fixup regressions: mergeMaps legacy flag guard & step/s, seedPosM di
     };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Audit fixup regression failed: ' + k));
+});
+
+test('v36 Phase 1: Bet B Sibling Contrast + A0 Blockers + 5 Cherry-Picks', async () => {
+  // 1. bug-2 #1: mergeMaps + migrateSt15..23 preserves carried lapses/leech/relearning step/learning D & recomputes S on new ivl
+  const envMerge = createAppEnv();
+  const mergeRes = envMerge.eval(`(() => {
+    const t1 = 1700000000000, t2 = t1 + 50000;
+    const base = {
+      l_no_ivl: { state: 'learning', reps: 4, ivl: 10/1440, S: 0, D: 7.5, ease: 1.8, lapses: 8, seen: 1, leech: 1, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1, modTs: t1 },
+      l_relearn: { state: 'relearning', reps: 5, ivl: 10/1440, S: 2, D: 6.2, step: 1, lapses: 3, seen: 1, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1, modTs: t1 },
+      l_new_ivl: { state: 'review', reps: 4, ivl: 12, S: 12, D: 6.2, lapses: 1, seen: 1, m17: 1, modTs: t1 },
+      l_new_s: { state: 'review', reps: 4, ivl: 12, S: 12, D: 6.2, lapses: 1, seen: 1, m17: 1, modTs: t1 }
+    };
+    const inc = {
+      l_no_ivl: { reps: 4, due: t2 + 10*MIN, lastRev: t2 },
+      l_relearn: { reps: 5, due: t2 + 10*MIN, lastRev: t2 },
+      l_new_ivl: { reps: 6, ivl: 25, due: t2 + 25*DAY, lastRev: t2 },
+      l_new_s: { reps: 6, ivl: 25, S: 24, due: t2 + 25*DAY, lastRev: t2 }
+    };
+    ST = mergeMaps(base, inc);
+    migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
+    return {
+      noIvlPreserved: ST.l_no_ivl.lapses === 8 && ST.l_no_ivl.leech === 1 && ST.l_no_ivl.D === 7.5 &&
+        ST.l_no_ivl.m13 === 1 && ST.l_no_ivl.m15 === 1 && ST.l_no_ivl.m16 === 1 && ST.l_no_ivl.m17 === 1 && ST.l_no_ivl.m18 === 1 && ST.l_no_ivl.m23 === 1,
+      relearnStepPreserved: ST.l_relearn.state === 'relearning' && ST.l_relearn.step === 1,
+      newIvlRecomputedS: ST.l_new_ivl.ivl === 25 && ST.l_new_ivl.S === 25 && ST.l_new_ivl.m17 === 1,
+      newSKeepsM17: ST.l_new_s.S === 24 && ST.l_new_s.m17 === 1
+    };
+  })()`);
+  Object.entries(mergeRes).forEach(([k, v]) => assert.strictEqual(v, true, 'bug-2 #1 failed: ' + k));
+
+  // 2. bug-2 #2: mergePosMInto 6-order associativity/commutativity + tie-break + clean rep at t=6000
+  const envPosM = createAppEnv();
+  const posMRes = envPosM.eval(`(() => {
+    const e2e4 = moveKeyOf({ from: sqi('e2'), to: sqi('e4') });
+    const c = { ok: 2, S: 4, last: 2000, bad: 0, mv: e2e4 };
+    const a = { ok: 0, S: 0, last: 1000, bad: 5000 };
+    const b = { ok: 3, S: 8, last: 3000, bad: 0, mv: e2e4 };
+    const clone = x => Object.assign({}, x);
+    const perms = [[c,a,b],[c,b,a],[a,c,b],[a,b,c],[b,c,a],[b,a,c]];
+    const all6Ok = perms.every(p => {
+      const m1 = mergePosMInto({ pk: clone(p[0]) }, { pk: clone(p[1]) });
+      const m2 = mergePosMInto(m1, { pk: clone(p[2]) });
+      const e = m2.pk;
+      return !!e && e.ok === 0 && e.S === 0 && e.mv === undefined && e.bad === 5000 && e.last === 5000;
+    });
+    const tieRes = mergePosMInto(
+      { pk: { ok: 0, S: 0, last: 4000, bad: 5000 } },
+      { pk: { ok: 3, S: 8, last: 5000, bad: 0, mv: e2e4 } }
+    ).pk;
+    const tieOk = tieRes.ok === 0 && tieRes.S === 0 && tieRes.mv === undefined && tieRes.bad === 5000 && tieRes.last === 5000;
+    const afterFail = mergePosMInto({ pk: clone(c) }, { pk: clone(a) });
+    const afterClean = mergePosMInto(afterFail, { pk: { ok: 1, S: 1.5, last: 6000, bad: 0, mv: e2e4 } });
+    POS_M = afterClean;
+    const eClean = POS_M.pk;
+    const cleanRepOk = eClean.ok === 1 && eClean.mv === e2e4 && eClean.last === 6000 && eClean.bad === 5000 &&
+      isAutoPos('pk', 6000, { from: sqi('e2'), to: sqi('e4') }) === false;
+    return { all6Ok, tieOk, cleanRepOk };
+  })()`);
+  Object.entries(posMRes).forEach(([k, v]) => assert.strictEqual(v, true, 'bug-2 #2 failed: ' + k));
+
+  // 3. bug-3 #1 & #2: timed Blitz pause/hidden skip, beep() hidden no-op, Spot/Blitz/Transpose deferred advance, SF_PLAY_TIMER hidden deferral
+  const envTimers = createAppEnv();
+  const timerRes = envTimers.eval(`(() => {
+    const origSI = window.setInterval, origCI = window.clearInterval;
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const origAC = window.AudioContext, origWAC = window.webkitAudioContext;
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const origStartLine = startLine;
+    let visState = 'visible';
+    const ivs = new Map();
+    const tos = new Map();
+    let seq = 1;
+    let oscCount = 0;
+    let startLineCalls = 0;
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visState });
+    window.setInterval = (fn) => { const id = seq++; ivs.set(id, fn); return id; };
+    window.clearInterval = (id) => { ivs.delete(id); };
+    window.setTimeout = (fn, ms) => { const id = seq++; tos.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { tos.delete(id); };
+    window.AudioContext = class {
+      constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
+      resume() { return Promise.resolve(); }
+      createOscillator() {
+        oscCount++;
+        return { type: '', frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() {}, stop() {} };
+      }
+      createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+    };
+    window.webkitAudioContext = undefined;
+    audioCtx = null;
+
+    const fireByMs = (ms) => {
+      const hits = [...tos.entries()].filter(([, v]) => v.ms === ms);
+      hits.forEach(([id, v]) => { tos.delete(id); v.fn(); });
+      return hits.length;
+    };
+
+    try {
+      SHOW_FIRST_LAUNCH = false;
+      $('profileModal').style.display = 'none';
+      $('workoutSheet').style.display = 'none';
+      $('statsPanel').style.display = 'none';
+      $('filterPanel').style.display = 'none';
+      $('treePanel').style.display = 'none';
+      $('repModal').style.display = 'none';
+      $('helpModal').style.display = 'none';
+      $('promoModal').style.display = 'none';
+
+      // beep() hidden no-op vs visible
+      S.muted = false;
+      visState = 'hidden';
+      beep('ok');
+      const beepHiddenNoop = oscCount === 0;
+      visState = 'visible';
+      beep('ok');
+      const beepVisibleOk = oscCount === 3;
+
+      // bug-3 #1: Timed Blitz interval skips tick when paused or hidden
+      S.mode = 'blitz'; S.tab = 0;
+      $('bhDur').value = '30';
+      $('bhPool').value = 'all';
+      startBlitzRun();
+      const blitzIv = [...ivs.values()][0];
+      const t0 = S.blitz.timeLeft;
+      $('statsPanel').style.display = 'block';
+      blitzIv();
+      const skippedWhilePaused = S.blitz.timeLeft === t0;
+      $('statsPanel').style.display = 'none';
+      visState = 'hidden';
+      blitzIv();
+      const skippedWhileHidden = S.blitz.timeLeft === t0;
+      visState = 'visible';
+      blitzIv();
+      const tickedWhenVisible = S.blitz.timeLeft === t0 - 1;
+      cancelBlitzRun();
+
+      // bug-3 #2: Spot Drill deferred advance while hidden
+      const core = ALL.filter(isQueueLine);
+      startLine = () => { startLineCalls++; };
+      S.mode = 'drill'; S.spotDrill = true; S.spotQueue = [{ l: core[0], ply: 1, pk: core[0].keys[1] }];
+      S.spotCur = S.spotQueue[0]; S.spotTotal = 1; S.spotCleared = 0;
+      S.line = core[0]; S.done = false; S.graded = false; S.mistakes = 0; S.usedHint = false; S.plyMissed = new Set(); S.plyHinted = new Set();
+      visState = 'hidden';
+      tos.clear();
+      finish();
+      fireByMs(650);
+      const spotDeferred = startLineCalls === 0;
+      visState = 'visible';
+      syncDrillPauseState();
+      const spotResumed = startLineCalls === 1;
+      exitSpotDrill();
+
+      // bug-3 #2: Blitz deferred advance while paused
+      startLineCalls = 0;
+      S.mode = 'blitz'; S.blitz.active = true; S.blitz.over = false; S.blitz.lineMistake = false;
+      S.line = core[0]; S.done = false; S.graded = false; S.mistakes = 0; S.usedHint = false;
+      $('statsPanel').style.display = 'block';
+      tos.clear();
+      finish();
+      fireByMs(420);
+      const blitzDeferred = startLineCalls === 0;
+      $('statsPanel').style.display = 'none';
+      syncDrillPauseState();
+      const blitzResumed = startLineCalls === 1;
+      cancelBlitzRun();
+      startLine = origStartLine;
+
+      // bug-3 #2: Transpose deferred prefix step while hidden
+      tos.clear();
+      visState = 'visible';
+      const trStarted = startWorkout('transpose', { limit: 2 });
+      let transposeDeferred = false, transposeResumed = false;
+      if (trStarted && S.workout) {
+        const w = S.workout;
+        w.altIdx = 0;
+        w.playedAltSans = [];
+        S.pos = startPos();
+        if (w.msgTimerId) { clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+        tos.clear();
+        playTransposePrefixStep();
+        const afterStep0 = w.altIdx;
+        visState = 'hidden';
+        fireByMs(170);
+        transposeDeferred = w.altIdx === afterStep0;
+        visState = 'visible';
+        syncDrillPauseState();
+        transposeResumed = w.altIdx > afterStep0 || !w.transposePlaying;
+        exitWorkout(true);
+      }
+
+      return {
+        beepHiddenNoop, beepVisibleOk,
+        skippedWhilePaused, skippedWhileHidden, tickedWhenVisible,
+        spotDeferred, spotResumed,
+        blitzDeferred, blitzResumed,
+        transposeDeferred, transposeResumed
+      };
+    } finally {
+      startLine = origStartLine;
+      window.setInterval = origSI; window.clearInterval = origCI;
+      window.setTimeout = origST; window.clearTimeout = origCT;
+      window.AudioContext = origAC; window.webkitAudioContext = origWAC;
+      if (origVisDesc) Object.defineProperty(document, 'visibilityState', origVisDesc);
+      else delete document.visibilityState;
+    }
+  })()`);
+  const visRes = envTimers.docListeners.get('visibilitychange') || [];
+  assert(visRes.length > 0, 'visibilitychange listener must be registered');
+  assert.strictEqual(timerRes.beepHiddenNoop, true, 'bug-3 #2: beep() must be no-op while hidden');
+  assert.strictEqual(timerRes.beepVisibleOk, true, 'bug-3 #2: beep() must fire when visible');
+  assert.strictEqual(timerRes.skippedWhilePaused, true, 'bug-3 #1: Blitz interval must skip tick while paused');
+  assert.strictEqual(timerRes.skippedWhileHidden, true, 'bug-3 #1: Blitz interval must skip tick while hidden');
+  assert.strictEqual(timerRes.tickedWhenVisible, true, 'bug-3 #1: Blitz interval must tick when visible & unpaused');
+  assert.strictEqual(timerRes.spotDeferred, true, 'bug-3 #2: Spot timer must defer while hidden');
+  assert.strictEqual(timerRes.spotResumed, true, 'bug-3 #2: Spot timer must resume on syncDrillPauseState()');
+  assert.strictEqual(timerRes.blitzDeferred, true, 'bug-3 #2: Blitz advance timer must defer while paused');
+  assert.strictEqual(timerRes.blitzResumed, true, 'bug-3 #2: Blitz advance timer must resume on syncDrillPauseState()');
+  assert.strictEqual(timerRes.transposeDeferred, true, 'bug-3 #2: Transpose step timer must defer while hidden');
+  assert.strictEqual(timerRes.transposeResumed, true, 'bug-3 #2: Transpose step timer must resume on syncDrillPauseState()');
+
+  // Re-run SF_PLAY_TIMER deferred flush via envTimers.docListeners (separate clean block)
+  const sparFlushOk = (() => {
+    const e = createAppEnv();
+    const origVis = Object.getOwnPropertyDescriptor(e.win.document, 'visibilityState');
+    let vis = 'hidden';
+    Object.defineProperty(e.win.document, 'visibilityState', { configurable: true, get: () => vis });
+    e.eval(`(() => {
+      SF_WORKER = { postMessage() {}, terminate() {} };
+      S.sandbox = true; S.sbSpar = true; S.sbEngineOn = false; S.sbSide = 'w';
+      S.sbBasePos = startPos(); S.sbHist = []; S.sbBasePly = 0; S.sbPly = 0;
+      sbPlayMove(userMove(S.sbBasePos, sqi('e2'), sqi('e4')));
+      SF_FEN = toFEN(sbCurrentPos(), 1);
+      SF_ACTIVE_ID = SF_SEARCH_ID;
+      onSfLine('bestmove e7e5');
+    })()`);
+    e.advance(200);
+    e.flushTimers();
+    const stayedAt1 = e.eval('S.sbPly === 1');
+    vis = 'visible';
+    (e.docListeners.get('visibilitychange') || []).forEach(fn => fn());
+    const movedTo2 = e.eval('S.sbPly === 2');
+    if (origVis) Object.defineProperty(e.win.document, 'visibilityState', origVis);
+    return stayedAt1 && movedTo2;
+  })();
+  assert.strictEqual(sparFlushOk, true, 'bug-3 #2: SF_DEFERRED_SPAR must flush on visibilitychange to visible');
+
+  // 4. bug-3 #4: tabLocalNewCap matches effectiveNewCap on workedRev, globalDueRev>15, >30, globalLearning>=6, and bonusNew
+  const envCap = createAppEnv();
+  const capRes = envCap.eval(`(() => {
+    const now = Date.now();
+    const today = localDayKey(new Date(now));
+    const base = getDailyNewCap();
+    const scIdx = TABS.findIndex(t => t.gid === 'sc');
+    const drLines = ALL.filter(l => isQueueLine(l) && l.gid === 'dr');
+    const makeDueRev = id => { ST[id] = { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: now - 60000, lastRev: now - 5*DAY, seen: 1 }; };
+    const makeWorkedRev = id => { ST[id] = { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: nextStudyDayStart(now) + DAY, lastRev: now - 60000, seen: 1 }; };
+    const makeLearn = id => { ST[id] = { state: 'learning', reps: 1, ivl: 10/1440, S: 0, D: 5, step: 0, due: now + 5*MIN, learnTs: now - MIN, seen: 1 }; };
+
+    // A. workedRev (16 worked review lines in DAILY_STAT.snap, 0 currently due)
+    ST = {}; DAILY_STAT = { day: today, streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+    const workedIds = drLines.slice(0, 16).map(l => { makeWorkedRev(l.id); return l.id; });
+    DAILY_STAT.snap = { v: 6, ids: workedIds, revIds: workedIds, newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+    const workedOk = scIdx >= 0 && effectiveNewCap(now) === Math.ceil(base / 2) && tabLocalNewCap(scIdx, now) === effectiveNewCap(now);
+
+    // B. globalDueRev > 15 (16 due reviews in dr, 0 in sc)
+    ST = {}; DAILY_STAT = { day: today, streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+    drLines.slice(0, 16).forEach(l => makeDueRev(l.id));
+    const due16Ok = effectiveNewCap(now) === Math.ceil(base / 2) && tabLocalNewCap(scIdx, now) === effectiveNewCap(now);
+
+    // C. globalDueRev > 30 (31 due reviews in dr, 0 in sc)
+    ST = {}; DAILY_STAT = { day: today, streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+    drLines.slice(0, 31).forEach(l => makeDueRev(l.id));
+    const due31Ok = effectiveNewCap(now) === 0 && tabLocalNewCap(scIdx, now) === 0;
+
+    // D. globalLearning >= 6 (6 learning lines in dr, 0 due reviews)
+    ST = {}; DAILY_STAT = { day: today, streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+    drLines.slice(0, 6).forEach(l => makeLearn(l.id));
+    const learn6Ok = effectiveNewCap(now) === 0 && tabLocalNewCap(scIdx, now) === 0;
+
+    // E. bonusNew added on top of throttled 0
+    DAILY_STAT.bonusDay = today; DAILY_STAT.bonusNew = 3;
+    const bonusOk = effectiveNewCap(now) === 3 && tabLocalNewCap(scIdx, now) === 3;
+
+    return { workedOk, due16Ok, due31Ok, learn6Ok, bonusOk };
+  })()`);
+  Object.entries(capRes).forEach(([k, v]) => assert.strictEqual(v, true, 'bug-3 #4 failed: ' + k));
+
+  // 5. bug-4 #2, #7, #4: Shadow fullBlind suppresses tacDiff/hint escalation; closeRepCustomizer clears spot/tree/lesson; closeRepAndRefresh calls refresh once
+  const envUi = createAppEnv();
+  const uiRes = envUi.eval(`(() => {
+    const buildLine = (id, sans) => {
+      let pos = startPos();
+      const moves = [], keys = [posKey(pos)];
+      for (const s of sans) {
+        const m = parseSAN(pos, s);
+        moves.push(m);
+        pos = makeMove(pos, m);
+        keys.push(posKey(pos));
+      }
+      return { id, gid: 'sc', gname: 'Scotch', n: id, side: 'w', t: 'core', k: '', moves, sans, keys, p: null, c: {} };
+    };
+    const loadShadow = (line, fullBlind) => {
+      const targetPly = line.moves.length - 1;
+      const freezePly = targetPly - 2;
+      let frozen = startPos(), vp = startPos(), last = null;
+      for (let i = 0; i < targetPly; i++) {
+        vp = makeMove(vp, line.moves[i]);
+        if (i < freezePly) { frozen = makeMove(frozen, line.moves[i]); last = line.moves[i]; }
+      }
+      S.mode = 'drill'; S.done = false; S.graded = false; S.sandbox = false; S.intro = false; S.extIntro = false;
+      S.line = line; S.pos = frozen; S.ply = targetPly; S.last = last;
+      S.mistakes = 0; S.hint = 0; S.tacDiff = ''; S.lastWrong = null; S.firstWrong = null; S.selSq = -1;
+      S.workout = {
+        kind: 'shadow', sub: '2', total: 1, idx: 0, cleared: 0, missed: 0, streak: 0, maxStreak: 0, over: false,
+        fullBlind: !!fullBlind, fullBlindRun: !!fullBlind, shadowRevealed: false, virtualPos: vp,
+        queue: [{ l: line, targetPly, freezePly }], cur: { l: line, targetPly, freezePly },
+        flashTimerId: 0, msgTimerId: 0
+      };
+    };
+
+    // fullBlind: true — 2 wrong moves suppress tacDiff, hint escalation, and msg suffixes
+    const shLine = buildLine('sh_blind_t', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
+    loadShadow(shLine, true);
+    attemptWorkoutMove(sqi('f3'), sqi('e5'));
+    attemptWorkoutMove(sqi('f3'), sqi('e5'));
+    const blindSuppressed = S.tacDiff === '' && S.hint === 0 &&
+      !S.msg.includes('(green square = piece)') && !S.msg.includes('(move shown)') &&
+      !($('mvNoteBox').children || []).some(c => c && c.className === 'mv-tac');
+    exitWorkout(true);
+
+    // fullBlind: false — still produces tacDiff and escalates hint
+    loadShadow(shLine, false);
+    attemptWorkoutMove(sqi('f3'), sqi('e5'));
+    attemptWorkoutMove(sqi('f3'), sqi('e5'));
+    const nonBlindKept = S.tacDiff.length > 0 && S.hint === 1 && S.msg.includes('(green square = piece)');
+    exitWorkout(true);
+
+    // bug-4 #7: closeRepCustomizer exits active S.spotDrill and clears treeView/treeContrast/lesson
+    const core0 = ALL.filter(isQueueLine)[0];
+    S.spotDrill = true; S.spotQueue = [{ l: core0, ply: 1, pk: core0.keys[1] }]; S.spotCur = S.spotQueue[0];
+    S.treeView = 'contrast'; S.treeContrast = { hubPk: 'h' }; S.lesson = { readOnly: true };
+    closeRepCustomizer();
+    const closeCleared = S.spotDrill === false && S.spotQueue.length === 0 &&
+      S.treeView === 'tree' && S.treeContrast === null && S.lesson === null;
+
+    // bug-4 #4: closeRepAndRefresh calls refreshGameScanAfterChange() at most once
+    const origRefresh = refreshGameScanAfterChange;
+    let refreshCalls = 0;
+    refreshGameScanAfterChange = () => { refreshCalls++; };
+    $('gmOut').style.display = 'block';
+    $('repModal').style.display = 'flex';
+    $('repCloseBtn').click();
+    refreshGameScanAfterChange = origRefresh;
+    $('gmOut').style.display = 'none';
+    const refreshOnce = refreshCalls === 1;
+
+    return { blindSuppressed, nonBlindKept, closeCleared, refreshOnce };
+  })()`);
+  Object.entries(uiRes).forEach(([k, v]) => assert.strictEqual(v, true, 'bug-4 UI check failed: ' + k));
+
+  // 6. Bet B Phase 1: buildSiblingContrast on sc/dr/ck/it + 6-store isolation + B-S1 + ephemeral exclusion
+  const envBetB = createAppEnv();
+  const betBRes = await envBetB.eval(`(async () => {
+    const snap6 = () => JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES });
+    const hubFor = (gid, prefixSans) => {
+      let pos = startPos();
+      for (const s of prefixSans) pos = makeMove(pos, parseSAN(pos, s));
+      return posKey(pos);
+    };
+    const scHubPk = hubFor('sc', ['e4', 'e5', 'Nf3', 'Nc6', 'd4']);
+    const drHubPk = hubFor('dr', ['e4', 'c5']);
+    const ckHubPk = hubFor('ck', ['e4', 'c6']);
+    const itHubPk = hubFor('it', ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
+
+    const scCt = buildSiblingContrast(scHubPk, 'w', '', '', { gid: 'sc', lines: ALL.filter(l => l.gid === 'sc') });
+    const scOk = !!scCt && scCt.replies.length >= 2 && scCt.a.mk !== scCt.b.mk &&
+      Array.isArray(scCt.arrows.shared) && Array.isArray(scCt.arrows.onlyA) && Array.isArray(scCt.arrows.onlyB) &&
+      !JSON.stringify({ a: scCt.a.oppSan, b: scCt.b.oppSan, stA: scCt.a.st, stB: scCt.b.st }).includes('undefined');
+
+    // Explicit pairing on Scotch Nf6 vs f5 (shared arrows)
+    const nf6Mk = moveKeyOf(parseSAN((() => { let p = startPos(); ['e4','e5','Nf3','Nc6','d4'].forEach(s => p = makeMove(p, parseSAN(p, s))); return p; })(), 'Nf6'));
+    const f5Mk = moveKeyOf(parseSAN((() => { let p = startPos(); ['e4','e5','Nf3','Nc6','d4'].forEach(s => p = makeMove(p, parseSAN(p, s))); return p; })(), 'f5'));
+    const scSharedCt = buildSiblingContrast(scHubPk, 'w', nf6Mk, f5Mk, { gid: 'sc', lines: ALL.filter(l => l.gid === 'sc') });
+    const scSharedOk = !!scSharedCt && scSharedCt.a.mk === nf6Mk && scSharedCt.b.mk === f5Mk && scSharedCt.arrows.shared.length >= 1;
+
+    const drCt = buildSiblingContrast(drHubPk, 'b', '', '', { gid: 'dr', lines: ALL.filter(l => l.gid === 'dr') });
+    const drOk = !!drCt && drCt.replies.length >= 2 && drCt.a.mk !== drCt.b.mk;
+
+    // p-less ck hub
+    const ckNoPLines = ALL.filter(l => l.gid === 'ck' && !l.p);
+    const ckCt = buildSiblingContrast(ckHubPk, 'b', '', '', { gid: 'ck', lines: ckNoPLines });
+    const ckOk = !!ckCt && ckCt.a.plan === null && ckCt.b.plan === null &&
+      typeof ckCt.a.fallbackNote === 'string' && typeof ckCt.b.fallbackNote === 'string';
+
+    // c-less it hub
+    const itLines = ALL.filter(l => l.gid === 'it');
+    const itCt = buildSiblingContrast(itHubPk, 'w', '', '', { gid: 'it', lines: itLines });
+    const itOk = !!itCt && itCt.a.moveNote === '' && itCt.b.moveNote === '';
+
+    // 6-store byte-identical check across buildSiblingContrast(), step(), jumpToPly() with S.lesson.readOnly
+    const studied = ALL.find(l => l.gid === 'sc' && l.moves.length >= 4);
+    ST[studied.id] = { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: Date.now() + 2*DAY, lastRev: Date.now() - DAY, learnTs: 1234, warmupPending: 0, seen: 1 };
+    const before6 = snap6();
+    buildSiblingContrast(scHubPk, 'w', '', '', { gid: 'sc', lines: ALL.filter(l => l.gid === 'sc') });
+    S.mode = 'learn'; S.line = studied; S.pos = startPos(); S.ply = 0; S.done = false; S.graded = false; S.workout = null;
+    S.lesson = { readOnly: true };
+    step();
+    jumpToPly(2);
+    const after6 = snap6();
+    const sixStoreIsolated = before6 === after6 && ST[studied.id].learnTs === 1234 && ST[studied.id].warmupPending === 0;
+
+    // resetDrillTransientState keepLesson vs clear
+    resetDrillTransientState({ keepLesson: true });
+    const keepLessonOk = !!(S.lesson && S.lesson.readOnly === true);
+    resetDrillTransientState();
+    const clearLessonOk = S.lesson === null;
+
+    // B-S1: check/mate crumb normalization round-trip (Qf3+ / Qxf7#)
+    PATCHES.groups.push({
+      id: 'bs1_t', name: 'BS1', side: 'w',
+      lines: [
+        { id: 'bs1_m1', n: 'Mate', m: '1.e4 e5 2.Qh5 Nc6 3.Bc4 Nf6 4.Qxf7#', k: '', t: 'core', i: 'mate' },
+        { id: 'bs1_c1', n: 'Check', m: '1.e4 e5 2.Qh5 Nc6 3.Bc4 d6 4.Qf3', k: '', t: 'core', i: 'plain' }
+      ]
+    });
+    S.activeGids.push('bs1_t');
+    rebuildRepertoire(); buildTabs();
+    S.tab = TABS.findIndex(t => t.gid === 'bs1_t');
+    S.filt = 'all'; S.struct = 'all';
+    S.treePath = ['e4', 'e5', 'Qh5', 'Nc6', 'Bc4', 'Nf6', 'Qxf7'];
+    window.renderTreePanel();
+    const bs1Ok = S.treePath.length === 7 && S.treePath[6] === 'Qxf7#';
+    PATCHES.groups.pop();
+    S.activeGids = S.activeGids.filter(id => id !== 'bs1_t');
+    rebuildRepertoire(); buildTabs();
+
+    // Ephemeral state excluded from serializePrefs() / encodeSave() and reset on applySavePayload(replacing)
+    S.treeView = 'contrast'; S.treeContrast = { hubPk: scHubPk }; S.lesson = { readOnly: true };
+    const prefObj = JSON.parse(serializePrefs());
+    const encRaw = encodeSave();
+    const decObj = JSON.parse(decodeURIComponent(escape(atob(encRaw.slice('REPS_V4:'.length)))));
+    const exclOk = !('treeView' in prefObj) && !('treeContrast' in prefObj) && !('lesson' in prefObj) &&
+      !('treeView' in decObj) && !('treeContrast' in decObj) && !('lesson' in decObj) &&
+      !('treeView' in decObj.prefs) && !('treeContrast' in decObj.prefs) && !('lesson' in decObj.prefs);
+    const origConfirm = window.confirm;
+    let cIdx = 0;
+    window.confirm = () => (cIdx++ === 0 ? false : true); // Cancel merge -> OK replace
+    await applySavePayload(encRaw);
+    window.confirm = origConfirm;
+    const resetOnReplace = S.treeView === 'tree' && S.treeContrast === null && S.lesson === null;
+
+    return { scOk, scSharedOk, drOk, ckOk, itOk, sixStoreIsolated, keepLessonOk, clearLessonOk, bs1Ok, exclOk, resetOnReplace };
+  })()`);
+  Object.entries(betBRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Bet B Phase 1 failed: ' + k));
+
+  // 7. Cherry-Picks CP2, CP3, CP4, CP5
+  const envCp = createAppEnv();
+  const cpRes = envCp.eval(`(() => {
+    const now = Date.now();
+    const activeL = ALL.find(l => isActiveLine(l) && tierOf(l) !== 'off');
+    const inactL = ALL.find(l => !isActiveLine(l) || tierOf(l) === 'off') || { id: 'dead_inactive_line_xyz', keys: ['dead_pk_xyz'] };
+    const activePk = activeL.keys[activeL.side === 'w' ? 0 : 1];
+
+    // CP2: computeReflexStats(now, { activeOnly: true }) filters REVLOG & GAME_SCAN.hesitations; 1-arg call unchanged
+    REVLOG = [
+      { ts: now - 3*DAY, id: activeL.id, st: 'review', q: 'good', sec: 10, maxSec: 6.0 },
+      { ts: now - 2*DAY, id: activeL.id, st: 'review', q: 'good', sec: 9, maxSec: 5.0 },
+      { ts: now - DAY, id: inactL.id, st: 'review', q: 'good', sec: 20, maxSec: 18.0 }
+    ];
+    GAME_SCAN = {
+      hesitations: new Map([
+        ['h1', { pk: activePk, resolved: true }],
+        ['h2', { pk: 'inactive_pk_only_999', resolved: false }]
+      ]),
+      lapses: new Map(), errs: new Map(), unseenHits: new Map(), gaps: new Map(), horizons: new Map()
+    };
+    const rAll = computeReflexStats(now);
+    const rAct = computeReflexStats(now, { activeOnly: true });
+    const cp2Ok = rAll.points.length === 3 && rAll.pausesTotal === 2 && rAll.pausesFixed === 1 &&
+      rAct.points.length === 2 && rAct.pausesTotal === 1 && rAct.pausesFixed === 1;
+
+    // CP3 & CP4: buildCoachContextText survives null/primitive/NaN/proto keys & skips resolved lapses
+    const badPk = activeL.keys[activeL.side === 'w' ? 0 : 1];
+    POS_ERR = Object.assign({}, {
+      [badPk]: {
+        cnt: 3, last: now, lastOk: 0, streak: 0,
+        moves: Object.assign(Object.create(null), {
+          __proto__: { cnt: 99 },
+          constructor: { cnt: 88 },
+          badNull: null,
+          badNeg: { cnt: -2 },
+          badNaN: { cnt: NaN },
+          goodBad: { cnt: 2 }
+        })
+      },
+      constructor: { cnt: 5, last: now, moves: { a: { cnt: 1 } } },
+      toString: { cnt: 5, last: now, moves: null }
+    });
+    const primPk = activeL.keys[(activeL.side === 'w' ? 0 : 1) + 2];
+    if (primPk) POS_ERR[primPk] = { cnt: 2, last: now, lastOk: 0, streak: 0, moves: 'not-an-object' };
+    GAME_SCAN.lapses = new Map([
+      ['lap_res', { gid: activeL.gid, resolved: true, count: 9, k: 4, book: ['d4'], played: { Nf6: 9 }, line: activeL }],
+      ['lap_null', { gid: activeL.gid, resolved: false, count: 2, k: 4, book: ['d4'], played: null, line: activeL }],
+      ['lap_arr', { gid: activeL.gid, resolved: false, count: 1, k: 4, book: ['d4'], played: ['Nf3'], line: activeL }],
+      ['lap_num', { gid: activeL.gid, resolved: false, count: 1, k: 4, book: ['d4'], played: 42, line: activeL }]
+    ]);
+    const coachTxt = buildCoachContextText(DATA.filter(g => g.id === activeL.gid));
+    const cp3Ok = typeof coachTxt === 'string' && coachTxt.includes('goodBad (2x)') && !coachTxt.includes('badNull') && !coachTxt.includes('badNeg');
+    const cp4Ok = typeof coachTxt === 'string' && !coachTxt.includes('9x at') && coachTxt.includes('2x at');
+
+    // CP5: GAME_REPLAY_CACHE LRU keeps hot entry across insert #301 while evicting oldest unaccessed entry
+    GAME_REPLAY_CACHE.clear();
+    const k0Arr = ['e4', 'e5'];
+    GAME_REPLAY_CACHE.set('e4 e5', { moves: [1], sans: ['e4', 'e5'], keys: ['k0'] });
+    for (let i = 1; i < 300; i++) {
+      GAME_REPLAY_CACHE.set('sig_' + i, { moves: [], sans: [], keys: [] });
+    }
+    // Promote 'e4 e5' as hot before inserting #301
+    const hotHit = replayCompactSans(k0Arr);
+    // Insert #301 via replayCompactSans with a real legal 3-ply sequence
+    replayCompactSans(['d4', 'd5', 'c4']);
+    const cp5Ok = !!hotHit && hotHit.keys[0] === 'k0' &&
+      GAME_REPLAY_CACHE.size === 300 &&
+      GAME_REPLAY_CACHE.has('e4 e5') &&
+      !GAME_REPLAY_CACHE.has('sig_1') &&
+      GAME_REPLAY_CACHE.has('d4 d5 c4');
+
+    return { cp2Ok, cp3Ok, cp4Ok, cp5Ok };
+  })()`);
+  Object.entries(cpRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Cherry-pick failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

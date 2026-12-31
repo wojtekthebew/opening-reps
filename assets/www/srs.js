@@ -1033,13 +1033,20 @@ function mergePosMInto(base, inc){
     const cFailedLatest = !!(cBad && cBad >= cLast);
     const rawAS = (typeof rawA.S === 'number' && Number.isFinite(rawA.S) && rawA.S > 0) ? rawA.S : 0;
     if(aLast > cLast){
-      const moveChanged = !!(a.mv && c.mv && a.mv !== c.mv);
-      c.ok = a.ok || 0;
-      c.last = aLast;
-      const aS = rawAS > 0 ? rawAS : posStability(a);
-      c.S = aFailedLatest ? (rawAS > 0 ? rawAS : 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
-      if(aFailedLatest || !a.mv) delete c.mv;
-      else c.mv = a.mv;
+      if(cBad > aLast || (cBad === aLast && cBad > 0 && cFailedLatest && !aFailedLatest)){
+        c.ok = 0;
+        c.S = 0;
+        delete c.mv;
+        c.last = Math.max(cLast, aLast, cBad);
+      } else {
+        const moveChanged = !!(a.mv && c.mv && a.mv !== c.mv);
+        c.ok = a.ok || 0;
+        c.last = aLast;
+        const aS = rawAS > 0 ? rawAS : posStability(a);
+        c.S = aFailedLatest ? (rawAS > 0 ? rawAS : 0.5) : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
+        if(aFailedLatest || !a.mv) delete c.mv;
+        else c.mv = a.mv;
+      }
     } else if(aLast === cLast){
       if(aFailedLatest && !cFailedLatest){ c.ok = a.ok || 0; c.S = rawAS > 0 ? rawAS : 0.5; delete c.mv; }
       else if(!aFailedLatest && cFailedLatest){ /* keep c */ }
@@ -1055,6 +1062,7 @@ function mergePosMInto(base, inc){
       delete c.mv;
       c.ok = 0;
       c.S = 0;
+      c.last = Math.max(c.last || 0, aBad);
     }
     c.bad = Math.max(cBad, aBad);
   });
@@ -1096,7 +1104,8 @@ function effectiveNewCap(nowOpt){
     });
   }
   const dueRev=dueArr.length + workedRev;
-  const auto = dueRev>30 ? 0 : (dueRev>15 ? Math.ceil(base/2) : base);
+  const globalLearning = ALL.filter(l => isQueueLine(l) && !isNew(l) && isNewLearning(recOf(l))).length;
+  const auto = (dueRev > 30 || globalLearning >= 6) ? 0 : (dueRev > 15 ? Math.ceil(base/2) : base);
   return auto + getTodayNewBonus(now);
 }
 function budgetSec(){ return (S.budgetMin||25)*60; }
@@ -1800,28 +1809,30 @@ function calcMedian(arr){
   return round1(val);
 }
 
+function collectActiveScopeSets(){
+  if(typeof ALL === 'undefined' || !Array.isArray(ALL)) return { activePkSet: null, activeLineIdSet: null };
+  const activePkSet = new Set();
+  const activeLineIdSet = new Set();
+  for(let i = 0; i < ALL.length; i++){
+    const l = ALL[i];
+    if(!l) continue;
+    if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
+    if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
+    if(l.id) activeLineIdSet.add(l.id);
+    if(!Array.isArray(l.keys)) continue;
+    const wt = l.side === 'w' ? 0 : 1;
+    const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+    for(let j = wt; j < lim; j += 2){
+      if(l.keys[j]) activePkSet.add(l.keys[j]);
+    }
+  }
+  return { activePkSet, activeLineIdSet };
+}
+
 function computeConquestStats(now, opts){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
   const activeOnly = !!(opts && opts.activeOnly);
-  let activePkSet = null;
-  let activeLineIdSet = null;
-  if(activeOnly && typeof ALL !== 'undefined' && Array.isArray(ALL)){
-    activePkSet = new Set();
-    activeLineIdSet = new Set();
-    for(let i = 0; i < ALL.length; i++){
-      const l = ALL[i];
-      if(!l) continue;
-      if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
-      if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
-      if(l.id) activeLineIdSet.add(l.id);
-      if(!Array.isArray(l.keys)) continue;
-      const wt = l.side === 'w' ? 0 : 1;
-      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
-      for(let j = wt; j < lim; j += 2){
-        if(l.keys[j]) activePkSet.add(l.keys[j]);
-      }
-    }
-  }
+  const { activePkSet, activeLineIdSet } = activeOnly ? collectActiveScopeSets() : { activePkSet: null, activeLineIdSet: null };
   let fixed = 0, total = 0, fresh = 0, cooling = 0;
   const fixDaysArr = [];
   const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : {};
@@ -1954,12 +1965,15 @@ function computeConquestStats(now, opts){
   return { fixed, total, fresh, cooling, medianFixDays, otbProven, otbTotal, zones, zoneTotal, blankedCnt, depthDelta };
 }
 
-function computeReflexStats(now){
+function computeReflexStats(now, opts){
+  const activeOnly = !!(opts && opts.activeOnly);
+  const { activePkSet, activeLineIdSet } = activeOnly ? collectActiveScopeSets() : { activePkSet: null, activeLineIdSet: null };
   const rlArr = (typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)) ? REVLOG : [];
   const clean = [];
   for(let i = 0; i < rlArr.length; i++){
     const e = rlArr[i];
     if(!e || typeof e !== 'object') continue;
+    if(activeLineIdSet && !(e.id && activeLineIdSet.has(e.id))) continue;
     if(e.st !== 'review' || e.q !== 'good' || e.flag || e.ovr || e.abandoned) continue;
     if(typeof e.maxSec !== 'number' || !Number.isFinite(e.maxSec) || e.maxSec <= 0) continue;
     if(typeof e.sec === 'number' && Number.isFinite(e.sec) && e.sec <= 1 && e.maxSec <= 0.15) continue;
@@ -1990,6 +2004,7 @@ function computeReflexStats(now){
   if(gs && gs.hesitations instanceof Map){
     gs.hesitations.forEach(h => {
       if(!h || typeof h !== 'object') return;
+      if(activePkSet && !(isSafeMapKey(h.pk) && activePkSet.has(h.pk))) return;
       pausesTotal++;
       if(h.resolved) pausesFixed++;
     });

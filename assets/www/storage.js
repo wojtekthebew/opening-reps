@@ -18,7 +18,7 @@ function applyTheme(idx){
 // ======================= SOUND SYNTH (ZERO-DEPENDENCY) =======================
 let audioCtx = null;
 function beep(type){
-  if(S.muted) return;
+  if(S.muted || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
   try{
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if(audioCtx.state === 'suspended') audioCtx.resume();
@@ -699,13 +699,16 @@ function mergeMaps(base, inc){
       const isPartial = !hasState;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartial){
-        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs'];
+        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','m13','m15','m16','m18','m23'];
         for(let i = 0; i < carryFields.length; i++){
           const f = carryFields[i];
           if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];
         }
         if(!hasOwn(v, 'S') && !hasOwn(v, 'ivl') && cur.S !== undefined){
           merged.S = cur.S;
+        }
+        if(!hasOwn(v, 'm17') && cur.m17 !== undefined && (hasOwn(v, 'S') || !hasOwn(v, 'ivl'))){
+          merged.m17 = cur.m17;
         }
       }
       if(isPartialOrLegacy){
@@ -1480,7 +1483,7 @@ let S={
   retryPly:{}, retryLeft:{}, autoTo:0, intro:false, extIntro:false, spot:false, spotOnly:new Set(), isFromRetry:false,
   spotDrill:false, spotQueue:[], spotCur:null, spotCleared:0, spotTotal:0, spotAvail:0, spotScopeLabel:'', spotEndPly:0,
   runUndo:null, lastWrong:null, firstWrong:null, tacDiff:'', learnFocusNote:'',
-  treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, treePreviewArrows:null, subtreeFilter:null,
+  treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, treePreviewArrows:null, treeView:'tree', treeContrast:null, lesson:null, subtreeFilter:null,
   planOpen:false, planCollapsed:false, lineT0:0, linePausedMs:0, lineHiddenAt:0, moveT0:0, movePausedMs:0, moveHiddenAt:0, uiPauseOverride:false, moveTimes:[], plyTimeRecorded:new Set(), lineHighlights:[], lineNewAuto:0, lastFinish:null,
   runPreLive:[], runPreAllAuto:false, runNewAutoPks:new Set(), todayDay:'', todayBeforeS:new Map(), todayNewAutoPks:new Set(),
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
@@ -1807,6 +1810,9 @@ async function applySavePayload(raw){
     S.spotCur = null;
     S.lastFinish = null;
     S.runUndo = null;
+    S.treeView = 'tree';
+    S.treeContrast = null;
+    S.lesson = null;
     if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
     if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
   }

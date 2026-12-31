@@ -192,8 +192,26 @@ function sbReset(){
 
 // ======================= OFFLINE STOCKFISH (SANDBOX) =======================
 var SF_WORKER = null, SF_FEN = '', SF_TIMER = null;
-var SF_INLINE_LOADING = false, SF_LOAD_FAILED = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null;
+var SF_INLINE_LOADING = false, SF_LOAD_FAILED = false, SF_SEARCH_ID = 0, SF_ACTIVE_ID = 0, SF_READY_PENDING = 0, SF_PENDING_GO = null, SF_PLAY_TIMER = null, SF_DEFERRED_SPAR = null;
 var SF_CB_JOB = null, SF_CB_TIMER = null;
+function clearSfPlayTimer(){
+  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  SF_DEFERRED_SPAR = null;
+}
+function flushDeferredSparMove(){
+  if(!SF_DEFERRED_SPAR) return;
+  if(typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const d = SF_DEFERRED_SPAR;
+  SF_DEFERRED_SPAR = null;
+  if(d.expectedId !== SF_SEARCH_ID || !S.sandbox || !S.sbSpar) return;
+  const cur = sbCurrentPos();
+  if(cur.turn === d.sparSide && toFEN(cur, S.sbBasePly + S.sbPly) === d.expectedFen) sbPlayMove(d.mv);
+}
+if(typeof document !== 'undefined' && typeof document.addEventListener === 'function'){
+  document.addEventListener('visibilitychange', ()=>{
+    if(document.visibilityState !== 'hidden') flushDeferredSparMove();
+  });
+}
 function scheduleSfReap(){
   if(SF_REAP_TIMER) clearTimeout(SF_REAP_TIMER);
   SF_REAP_TIMER = setTimeout(()=>{
@@ -228,7 +246,7 @@ function dispatchPendingCurveballSfJob(w){
   if(!SF_CB_JOB || !w) return false;
   const job = SF_CB_JOB;
   if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
-  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  clearSfPlayTimer();
   if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
   SF_FEN = job.fen;
   resetSfPv();
@@ -396,7 +414,7 @@ function initStockfish(){
       if(SF_WORKER !== w) return;
       try{ w.terminate(); }catch(e){}
       if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
-      if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+      clearSfPlayTimer();
       if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
       SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
       SF_FEN = ''; resetSfPv(); SF_EXPECTED_MULTIPV = 1;
@@ -414,7 +432,7 @@ function initStockfish(){
     if(w && SF_WORKER !== w) return SF_WORKER;
     if(w){ try{ w.terminate(); }catch(e){} }
     if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
-    if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+    clearSfPlayTimer();
     if(SF_REAP_TIMER){ clearTimeout(SF_REAP_TIMER); SF_REAP_TIMER = null; }
     SF_READY_PENDING = 0; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
     SF_FEN = ''; resetSfPv(); SF_EXPECTED_MULTIPV = 1;
@@ -426,7 +444,7 @@ function initStockfish(){
 var SF_REAP_TIMER = null;
 function stopSandboxEngine(force){
   if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
-  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  clearSfPlayTimer();
   const keepCb = !force && SF_CB_JOB && S.workout && S.workout.kind === 'curveball' && S.workout.cb && (S.workout.cb.waitingDeviation || S.workout.cb.waitingEval || S.workout.cb.waitingEvalBefore || (!S.workout.over && S.workout.cb.roundDone === false));
   if(keepCb) return;
   if(SF_CB_TIMER){ clearTimeout(SF_CB_TIMER); SF_CB_TIMER = null; }
@@ -471,7 +489,7 @@ function runSandboxEngine(){
   const fen = toFEN(pos, S.sbBasePly + S.sbPly);
   if(fen === SF_FEN) return;
   if(SF_TIMER){ clearTimeout(SF_TIMER); SF_TIMER = null; }
-  if(SF_PLAY_TIMER){ clearTimeout(SF_PLAY_TIMER); SF_PLAY_TIMER = null; }
+  clearSfPlayTimer();
   SF_FEN = fen; resetSfPv(); SF_EXPECTED_MULTIPV = 1; SF_ACTIVE_ID = 0; SF_PENDING_GO = null;
   const myId = ++SF_SEARCH_ID;
   try{ w.postMessage('stop'); }catch(e){}
@@ -580,10 +598,14 @@ function onSfLine(line){
       const chosen = pickSparMove(bm);
       const mv = uciToMove(pos, chosen);
       if(mv){
-        if(SF_PLAY_TIMER) clearTimeout(SF_PLAY_TIMER);
+        clearSfPlayTimer();
         SF_PLAY_TIMER = setTimeout(()=>{
           SF_PLAY_TIMER = null;
           if(expectedId !== SF_SEARCH_ID || !S.sandbox || !S.sbSpar) return;
+          if(typeof document !== 'undefined' && document.visibilityState === 'hidden'){
+            SF_DEFERRED_SPAR = { expectedId, sparSide, expectedFen, mv };
+            return;
+          }
           const cur = sbCurrentPos();
           if(cur.turn === sparSide && toFEN(cur, S.sbBasePly + S.sbPly) === expectedFen) sbPlayMove(mv);
         }, 180);

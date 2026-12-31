@@ -405,11 +405,16 @@ function buildCoachContextText(groups){
       for(let p=wt; p<c.moves.length; p+=2){
         const pk = c.keys[p];
         if(!pk || seenPk.has(pk)) continue;
+        if(!isSafeMapKey(pk) || !hasOwn(POS_ERR, pk)) continue;
         const st = posErrStatus(POS_ERR[pk], now);
         if(st && st.tier !== 'fixed'){
           seenPk.add(pk);
           const ent = POS_ERR[pk];
-          const topBad = ent && ent.moves ? Object.entries(ent.moves).sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0))[0] : null;
+          const topBad = (ent && isPlainObj(ent.moves))
+            ? Object.entries(ent.moves)
+                .filter(([k,v])=>isSafeMapKey(k) && isPlainObj(v) && typeof v.cnt === 'number' && Number.isFinite(v.cnt) && v.cnt > 0)
+                .sort((a,b)=>(b[1].cnt||0)-(a[1].cnt||0))[0] || null
+            : null;
           const mv = (Math.floor(p/2)+1) + (p%2?'...':'.') + c.sans[p];
           weak.push({ w:st.weight, txt:'- ['+g.id+'] '+mv+(topBad?(' vs played '+topBad[0]+' ('+topBad[1].cnt+'x)'):(' ('+st.cnt+'x)'))+' · "'+l.n+'"' });
         }
@@ -435,12 +440,12 @@ function buildCoachContextText(groups){
   const lapseMap = GAME_SCAN && (GAME_SCAN.lapses || GAME_SCAN.errs);
   if(lapseMap){
     [...lapseMap.values()]
-      .filter(e=>e && gidSet.has(e.gid || (e.line && e.line.gid)))
+      .filter(e=>e && !e.resolved && gidSet.has(e.gid || (e.line && e.line.gid)))
       .sort((a,b)=>(b.count-a.count)||(a.k-b.k))
       .slice(0, 6)
       .forEach(e=>{
         const bookStr = Array.isArray(e.book) ? e.book.join('/') : '';
-        const played = Object.entries(e.played||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([m,c])=>m+'('+c+'x)').join(', ');
+        const played = isPlainObj(e.played) ? Object.entries(e.played).filter(([m])=>isSafeMapKey(m)).sort((a,b)=>(b[1]||0)-(a[1]||0)).slice(0,3).map(([m,c])=>m+'('+c+'x)').join(', ') : '';
         const scoreTxt = e.scoreN ? (' ['+Math.round(100*e.scored/e.scoreN)+'%/'+e.scoreN+']') : '';
         const gid = e.gid || (e.line && e.line.gid) || '?';
         lapses.push('- ['+gid+'] '+e.count+'x at '+plyLabel(e.k, bookStr)+scoreTxt+(played?' (played '+played+')':'')+(e.line?' · "'+e.line.n+'"':''));
@@ -1191,7 +1196,11 @@ function replayCompactSans(sansArr){
   if(!Array.isArray(sansArr) || sansArr.length < 2) return null;
   const sig = sansArr.join(' ');
   const cached = GAME_REPLAY_CACHE.get(sig);
-  if(cached) return cached;
+  if(cached){
+    GAME_REPLAY_CACHE.delete(sig);
+    GAME_REPLAY_CACHE.set(sig, cached);
+    return cached;
+  }
   let pos = startPos();
   const moves = [], sans = [], keys = [posKey(pos)];
   for(let i = 0; i < sansArr.length && i < 40; i++){
@@ -1203,7 +1212,11 @@ function replayCompactSans(sansArr){
     keys.push(posKey(pos));
   }
   const compiled = { moves, sans, keys };
-  if(GAME_REPLAY_CACHE.size >= 300) GAME_REPLAY_CACHE.clear();
+  while(GAME_REPLAY_CACHE.size >= 300){
+    const oldest = GAME_REPLAY_CACHE.keys().next().value;
+    if(oldest === undefined) break;
+    GAME_REPLAY_CACHE.delete(oldest);
+  }
   GAME_REPLAY_CACHE.set(sig, compiled);
   return compiled;
 }
@@ -2129,8 +2142,9 @@ function closeRepCustomizer(){
   REP_UI.open = false; REP_UI.isNewProfile = false;
   const modal = $('repModal'); if(modal) modal.style.display = 'none';
   cancelBlitzRun();
+  if(typeof exitSpotDrill === 'function') exitSpotDrill();
   saveProfileTiers(); savePrefs();
-  S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
+  S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null; S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
   rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
   const gmOut = $('gmOut');
   if(gmOut && gmOut.style.display !== 'none' && typeof refreshGameScanAfterChange === 'function'){
@@ -2324,3 +2338,235 @@ function renderRepCustomizer(){
   });
 }
 
+function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
+  if(typeof hubPk !== 'string' || !hubPk) return null;
+  if(side !== 'w' && side !== 'b') return null;
+  const o = isPlainObj(opts) ? opts : {};
+  const pool = Array.isArray(o.lines)
+    ? o.lines
+    : ALL.filter(l => l && l.side === side && isActiveLine(l) && tierOf(l) !== 'off' && (!o.gid || l.gid === o.gid));
+  const ovRe = (typeof OVERLAY_RE !== 'undefined' && OVERLAY_RE instanceof RegExp)
+    ? OVERLAY_RE
+    : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+
+  const sanAt = (l, idx) => (Array.isArray(l.sans) && typeof l.sans[idx] === 'string') ? l.sans[idx] : '';
+  const hasNonEmptyC = (cObj) => {
+    if(!isPlainObj(cObj)) return false;
+    const ks = Object.keys(cObj);
+    for(let i = 0; i < ks.length; i++){
+      const k = ks[i];
+      if(isSafeMapKey(k) && hasOwn(cObj, k) && typeof cObj[k] === 'string' && cObj[k].trim().length > 0) return true;
+    }
+    return false;
+  };
+  const cleanArrows = (l) => {
+    const raw = (l && isPlainObj(l.p) && Array.isArray(l.p.a)) ? l.p.a : [];
+    const out = [], seen = new Set();
+    for(let i = 0; i < raw.length; i++){
+      const tok = raw[i];
+      if(typeof tok !== 'string' || !ovRe.test(tok) || seen.has(tok)) continue;
+      seen.add(tok);
+      out.push(tok);
+      if(out.length >= 4) break;
+    }
+    return out;
+  };
+  const tierRank = t => t === 'core' ? 0 : (t === 'extra' || t === 'alt' ? 1 : (t === 'trap' ? 2 : 3));
+  const metaRank = (hasP, hasC) => (hasP && hasC) ? 0 : (hasP ? 1 : 2);
+  const cmpRep = (x, y) => {
+    if(x.actRank !== y.actRank) return x.actRank - y.actRank;
+    if(x.tRank !== y.tRank) return x.tRank - y.tRank;
+    if(x.mRank !== y.mRank) return x.mRank - y.mRank;
+    if(x.len !== y.len) return x.len - y.len;
+    if(x.id !== y.id) return x.id < y.id ? -1 : 1;
+    return 0;
+  };
+
+  const buckets = new Map();
+  for(let i = 0; i < pool.length; i++){
+    const l = pool[i];
+    if(!l || typeof l !== 'object') continue;
+    if(l.side && l.side !== side) continue;
+    if(!Array.isArray(l.keys) || !Array.isArray(l.moves)) continue;
+    let hubPly = -1;
+    for(let p = 0; p < l.moves.length - 1; p++){
+      if(l.keys[p] !== hubPk) continue;
+      if(((p % 2 === 0) ? 'w' : 'b') !== side){
+        hubPly = p;
+        break;
+      }
+    }
+    if(hubPly < 0) continue;
+    const mk = moveKeyOf(l.moves[hubPly]);
+    const userMk = moveKeyOf(l.moves[hubPly + 1]);
+    if(!mk || !userMk) continue;
+
+    const t = tierOf(l);
+    const hasP = isPlainObj(l.p);
+    const hasC = hasNonEmptyC(l.c);
+    const arrows = cleanArrows(l);
+    const st = (hasP && typeof l.p.st === 'string') ? l.p.st.trim() : '';
+    const cand = {
+      l,
+      hubPly,
+      mk,
+      oppSan: sanAt(l, hubPly),
+      userMk,
+      userSan: sanAt(l, hubPly + 1),
+      st,
+      hasP,
+      arrows,
+      arrowsSig: arrows.slice().sort().join(','),
+      actRank: isActiveLine(l) ? 0 : 1,
+      tRank: tierRank(t),
+      mRank: metaRank(hasP, hasC),
+      len: l.moves.length,
+      id: typeof l.id === 'string' ? l.id : ''
+    };
+    let bucket = buckets.get(mk);
+    if(!bucket){
+      bucket = { mk, lineCount: 0, coreCount: 0, rep: cand };
+      buckets.set(mk, bucket);
+    } else if(cmpRep(cand, bucket.rep) < 0){
+      bucket.rep = cand;
+    }
+    bucket.lineCount++;
+    if(t === 'core') bucket.coreCount++;
+  }
+
+  if(buckets.size < 2) return null;
+
+  const allSorted = [...buckets.values()].sort((x, y) => {
+    if(x.coreCount !== y.coreCount) return y.coreCount - x.coreCount;
+    if(x.lineCount !== y.lineCount) return y.lineCount - x.lineCount;
+    if(x.rep.oppSan !== y.rep.oppSan) return x.rep.oppSan < y.rep.oppSan ? -1 : 1;
+    return x.mk < y.mk ? -1 : (x.mk > y.mk ? 1 : 0);
+  });
+
+  const pickFrom = allSorted.slice(0, 6);
+  const reqA = (typeof moveKeyA === 'string' && buckets.has(moveKeyA)) ? buckets.get(moveKeyA) : null;
+  const reqB = (typeof moveKeyB === 'string' && buckets.has(moveKeyB)) ? buckets.get(moveKeyB) : null;
+  let bA = reqA;
+  let bB = (reqB && reqB !== bA) ? reqB : null;
+
+  const findPartner = (anchor, list) => {
+    const preds = [
+      x => x.rep.userMk !== anchor.rep.userMk,
+      x => x.rep.st !== anchor.rep.st,
+      x => x.rep.arrowsSig !== anchor.rep.arrowsSig
+    ];
+    for(let p = 0; p < preds.length; p++){
+      for(let i = 0; i < list.length; i++){
+        if(list[i] !== anchor && preds[p](list[i])) return list[i];
+      }
+    }
+    for(let i = 0; i < list.length; i++){
+      if(list[i] !== anchor) return list[i];
+    }
+    return null;
+  };
+
+  if(!bA && !bB){
+    const preds = [
+      (x, y) => x.rep.userMk !== y.rep.userMk,
+      (x, y) => x.rep.st !== y.rep.st,
+      (x, y) => x.rep.arrowsSig !== y.rep.arrowsSig
+    ];
+    outer:
+    for(let p = 0; p < preds.length; p++){
+      for(let i = 0; i < pickFrom.length; i++){
+        for(let j = i + 1; j < pickFrom.length; j++){
+          if(preds[p](pickFrom[i], pickFrom[j])){
+            bA = pickFrom[i];
+            bB = pickFrom[j];
+            break outer;
+          }
+        }
+      }
+    }
+    if(!bA || !bB){
+      bA = pickFrom[0];
+      bB = pickFrom[1];
+    }
+  } else if(bA && !bB){
+    bB = findPartner(bA, pickFrom) || findPartner(bA, allSorted);
+  } else if(!bA && bB){
+    bA = findPartner(bB, pickFrom) || findPartner(bB, allSorted);
+  }
+
+  if(!bA || !bB || bA === bB) return null;
+
+  const buildSide = (bucket) => {
+    const r = bucket.rep;
+    const line = r.l;
+    let moveNote = '';
+    if(isPlainObj(line.c)){
+      for(let k = r.hubPly; k <= r.hubPly + 3; k++){
+        const sk = String(k);
+        if(hasOwn(line.c, sk) && typeof line.c[sk] === 'string' && line.c[sk].trim()){
+          moveNote = line.c[sk].trim();
+          break;
+        }
+      }
+    }
+    const plan = r.hasP
+      ? {
+          g: typeof line.p.g === 'string' ? line.p.g : '',
+          b: typeof line.p.b === 'string' ? line.p.b : '',
+          r: typeof line.p.r === 'string' ? line.p.r : '',
+          w: typeof line.p.w === 'string' ? line.p.w : ''
+        }
+      : null;
+    const fallbackNote = (!r.hasP && typeof line.i === 'string') ? line.i : '';
+    return {
+      mk: bucket.mk,
+      oppSan: r.oppSan,
+      userMk: r.userMk,
+      userSan: r.userSan,
+      line,
+      st: r.st,
+      plan,
+      fallbackNote,
+      moveNote,
+      arrows: r.arrows.slice(),
+      lineCount: bucket.lineCount,
+      coreCount: bucket.coreCount
+    };
+  };
+
+  const sideA = buildSide(bA);
+  const sideB = buildSide(bB);
+  const setA = new Set(sideA.arrows);
+  const setB = new Set(sideB.arrows);
+  const shared = [], onlyA = [], onlyB = [];
+  for(let i = 0; i < sideA.arrows.length; i++){
+    const tok = sideA.arrows[i];
+    if(setB.has(tok)){
+      if(shared.length < 4) shared.push(tok);
+    } else if(onlyA.length < 4){
+      onlyA.push(tok);
+    }
+  }
+  for(let i = 0; i < sideB.arrows.length; i++){
+    const tok = sideB.arrows[i];
+    if(!setA.has(tok) && onlyB.length < 4) onlyB.push(tok);
+  }
+
+  return {
+    hubPk,
+    side,
+    hubPly: Math.min(bA.rep.hubPly, bB.rep.hubPly),
+    replies: pickFrom.map(b => ({
+      mk: b.mk,
+      san: b.rep.oppSan,
+      lineCount: b.lineCount,
+      coreCount: b.coreCount,
+      st: b.rep.st
+    })),
+    a: sideA,
+    b: sideB,
+    replyDiffers: sideA.userMk !== sideB.userMk,
+    structDiffers: (sideA.st || '') !== (sideB.st || ''),
+    arrows: { shared, onlyA, onlyB }
+  };
+}
