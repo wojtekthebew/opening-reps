@@ -2198,6 +2198,91 @@ test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-S
   assert.strictEqual(res.flagSet, true, 'seedPosM must set _m33DrReconciled = 1');
 });
 
+test('Expanded Italian (55 lines: 49 Core + 4 Traps + 2 Evans Alts): 0 conflicts, 0 stubs, valid blueprints & preserved IDs', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const it = DATA.find(g => g.id === 'it');
+    const itCompiled = ALL.filter(l => l.gid === 'it');
+    const traps = itCompiled.filter(l => l.t === 'trap' || l.k === 'p').map(l => l.id).sort();
+    const alts = itCompiled.filter(l => l.t === 'alt').map(l => l.id).sort();
+    const coreCount = itCompiled.filter(l => (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core').length;
+    const errCount = itCompiled.filter(l => l.err).length;
+    const evenPlyCount = itCompiled.filter(l => l.moves.length % 2 === 0).length;
+    const missingPCount = itCompiled.filter(l => !l.i || !l.p || !l.p.st || !l.p.g || !l.p.b || !l.p.r || !l.p.w || !Array.isArray(l.p.a) || !l.p.a.length).length;
+    const hasC = itCompiled.filter(l => l.c !== undefined).length;
+    const arrowRe = /^([gbr]:[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+    const badArrows = [];
+    itCompiled.forEach(l => (l.p && l.p.a || []).forEach(a => { if (!arrowRe.test(a)) badArrows.push(l.id + ':' + a); }));
+
+    const l5oo = itCompiled.find(l => l.id === 'it_5oo_d6');
+    const l6oo = itCompiled.find(l => l.id === 'it_pianissimo_6oo');
+    const l7f6 = itCompiled.find(l => l.id === 'it_2k_d5_7f6');
+    const lRous = itCompiled.find(l => l.id === 'it_rousseau_fxe4_oo');
+    const expectedNew = [
+      'it_pianissimo_10ne7','it_pianissimo_10be6','it_pianissimo_8ng4','it_pianissimo_8bg4','it_pianissimo_8h6',
+      'it_pianissimo_6oo','it_pianissimo_6bg4','it_pianissimo_6na5','it_pianissimo_6be6','it_5d5','it_4f5',
+      'it_2k_be7_7bg4','it_2k_d5_7f6','it_2k_d5_7qd6','it_2k_d5_6bg4','it_2k_d6_5g6','it_2k_d6_5na5','it_2k_d6_5bg4',
+      'it_hungarian_exd4','it_3d6_bg4_h3','it_3d6_nf6','it_3d6_be6','it_3g6_dxc3','it_rousseau_fxe4_oo',
+      'it_rousseau_bc5','it_3nd4_core','it_3h6'
+    ];
+    const allNewPresent = expectedNew.every(id => itCompiled.some(l => l.id === id));
+
+    const checkMix = (gids) => {
+      S.activeGids = gids.slice();
+      PROFILE_TIERS = {};
+      rebuildRepertoire();
+      return findActiveConflicts().conflicts.length;
+    };
+    const itConflicts = checkMix(['it']);
+    const yattaConflicts = checkMix(PROFILE_PRESETS.yatta);
+    const roundConflicts = checkMix(PROFILE_PRESETS.yatta.concat(ROUND_YATTA_GIDS));
+    applyProfilePreset('yatta_starter', { resetTiers: 'preset' });
+    rebuildRepertoire();
+    const starterConflicts = findActiveConflicts().conflicts.length;
+
+    return {
+      count: it.lines.length,
+      compiledCount: itCompiled.length,
+      coreCount,
+      traps,
+      alts,
+      errCount,
+      evenPlyCount,
+      missingPCount,
+      hasC,
+      badArrows,
+      allNewPresent,
+      l5ooOk: !!(l5oo && l5oo.m.includes('6.O-O d6 7.a4 a6 8.Re1 Ba7 9.h3')),
+      l6ooOk: !!(l6oo && l6oo.m.includes('6.O-O O-O 7.a4 a6 8.Re1 Ba7 9.h3')),
+      l7f6Ok: !!(l7f6 && l7f6.moves.length === 21 && l7f6.m.endsWith('10.Nxc6 bxc6 11.Nc3')),
+      lRousOk: !!(lRous && lRous.moves.length === 15 && lRous.m.endsWith('7.Nc3 d6 8.Bg5')),
+      itConflicts,
+      yattaConflicts,
+      roundConflicts,
+      starterConflicts
+    };
+  })()`);
+  assert.strictEqual(res.count, 55);
+  assert.strictEqual(res.compiledCount, 55);
+  assert.strictEqual(res.coreCount, 49);
+  assert.deepStrictEqual(Array.from(res.traps), ['it_3d6_bg4', 'it_blackburne', 'it_blunder_bg4', 'it_rousseau_fxe4']);
+  assert.deepStrictEqual(Array.from(res.alts), ['it_evans_ba5', 'it_evans_be7']);
+  assert.strictEqual(res.errCount, 0);
+  assert.strictEqual(res.evenPlyCount, 0);
+  assert.strictEqual(res.missingPCount, 0);
+  assert.strictEqual(res.hasC, 0);
+  assert.strictEqual(res.badArrows.length, 0, 'bad arrows: ' + res.badArrows.join(','));
+  assert.strictEqual(res.allNewPresent, true, 'all 27 new Italian Core IDs must be present');
+  assert.strictEqual(res.l5ooOk, true, 'it_5oo_d6 must preserve 7.a4');
+  assert.strictEqual(res.l6ooOk, true, 'it_pianissimo_6oo must unify on 7.a4');
+  assert.strictEqual(res.l7f6Ok, true, 'it_2k_d5_7f6 must end on 11.Nc3 (21p)');
+  assert.strictEqual(res.lRousOk, true, 'it_rousseau_fxe4_oo must end on 8.Bg5 (15p)');
+  assert.strictEqual(res.itConflicts, 0);
+  assert.strictEqual(res.yattaConflicts, 0);
+  assert.strictEqual(res.roundConflicts, 0);
+  assert.strictEqual(res.starterConflicts, 0);
+});
+
 test('8 SRS audit fixes: spotOnly scoping, shaky guard, branch switch sync, partialTs prePartialD & delay credit, post-game live resolution, 10m POS_ERR, Smart acc, read-only Learn', () => {
   const env = createAppEnv();
   const res = env.eval(`(() => {
@@ -14299,7 +14384,7 @@ test('Phase 2 F1: overdue partialTs+extPending, 4AM warm-deferral, auto-switch p
     const ysDrExtra = ALL.filter(l => l.gid === 'dr' && (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core' && tierOf(l) === 'extra');
     const ysHasYug = ['dr_yug_9bc4_11kb1', 'dr_yug_9ooo_10nxc6_exd5', 'dr_yug_9g4_10ooo'].every(id => ysDrCore.some(l => l.id === id));
     const ysConflicts = findActiveConflicts().conflicts.length;
-    const yattaStarterOk = ysOk && yattaFocusUntouched && ysActCore.length === 121 && ysW === 68 && ysB === 53 &&
+    const yattaStarterOk = ysOk && yattaFocusUntouched && ysActCore.length === 148 && ysW === 95 && ysB === 53 &&
       ysDrCore.length === 33 && ysDrExtra.length === 52 && ysHasYug && ysConflicts === 0;
 
     const addedGids = applyRoundOutOpenings();

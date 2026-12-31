@@ -92,7 +92,7 @@ function buildYattaStarterTiers(){
 const PROFILE_PRESET_META = {
   nara:  { label: '♞ Nara (Scotch+Dragon)', shortLabel: '♞ Nara', desc: 'Scotch + Sicilian Dragon + active mix', activeGids: PROFILE_PRESETS.nara, focusGids: ['sc','dr'], defaultAdvTools: true },
   yatta: { label: '🐉 Yatta (7-opening mix)', shortLabel: '🐉 Yatta', desc: 'Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro', activeGids: PROFILE_PRESETS.yatta, focusGids: [], defaultAdvTools: false },
-  yatta_starter: { label: '🐉 Yatta Starter', shortLabel: '🐉 Starter', desc: 'Yatta 7-opening mix with 52 deep Dragon sub-branches moved to Sidelines (121 Core)', activeGids: PROFILE_PRESETS.yatta, focusGids: ['it','dr'], defaultAdvTools: false, buildTiers: buildYattaStarterTiers }
+  yatta_starter: { label: '🐉 Yatta Starter', shortLabel: '🐉 Starter', desc: 'Yatta 7-opening mix with 52 deep Dragon sub-branches moved to Sidelines (148 Core)', activeGids: PROFILE_PRESETS.yatta, focusGids: ['it','dr'], defaultAdvTools: false, buildTiers: buildYattaStarterTiers }
 };
 function getProfilePresetMeta(keyOrProf){
   const key = (keyOrProf && typeof keyOrProf === 'object') ? (keyOrProf.preset || keyOrProf.id) : keyOrProf;

@@ -5249,6 +5249,562 @@ window.DATA = [
             "r:b6"
           ]
         }
+      },
+      {
+        "id": "it_pianissimo_10ne7",
+        "n": "Pianissimo 10...Ne7–g6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O a6 7.a4 Ba7 8.Re1 O-O 9.h3 h6 10.Nbd2 Ne7 11.Nf1 Ng6 12.Ng3 c6 13.Bb3",
+        "i": "Complete the Nf1–Ng3 tour and tuck Bb3 ahead of ...d5 so your bishop stays active and safe.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Prepare d4 and fight for central control.",
+          "b": "Strike with d4 once your pieces are coordinated (or meet ...d5 with exd5 cxd5 d4).",
+          "r": "Develop Be3 to contest a7, place Qd2/Qc2 and Rad1 on central files, and eye Nf5.",
+          "w": "Black plans ...d5 and ...Re8; stepping Bb3 early avoids ...d5 winning tempo on c4.",
+          "a": [
+            "g:d3-d4",
+            "b:c1-e3",
+            "r:d4",
+            "r:g6"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_10be6",
+        "n": "Pianissimo 10...Be6 (fxe6)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O a6 7.a4 Ba7 8.Re1 O-O 9.h3 h6 10.Nbd2 Be6 11.Bxe6 fxe6 12.Nf1",
+        "i": "Trade on e6 and route Nf1–Ng3 (or Ne3) to pressure the light squares and prepare d4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open f-file",
+          "g": "Exploit Black's doubled e-pawns and central weakness.",
+          "b": "Push d4 to crack open the center and expose Black's compromised e-pawns.",
+          "r": "Swing Nf1-g3 (or e3), develop Be3 to trade off Black's strong a7 bishop, and double on the center.",
+          "w": "Black gets the half-open f-file and ...Nh5/...Nf4 ideas; keep f4 controlled.",
+          "a": [
+            "b:f1-g3",
+            "g:d3-d4",
+            "r:e6"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_8ng4",
+        "n": "Pianissimo 8...Ng4 (f2 attack)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O a6 7.a4 Ba7 8.Re1 Ng4 9.Re2 O-O 10.h3 Nf6 11.Nbd2",
+        "i": "Defend f2 calmly with 9.Re2! Then kick the knight back with h3 and continue Nbd2–f1–g3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Neutralize the f2 tactic cleanly and resume your standard setup.",
+          "b": "Build toward d4 once Nf1-g3 and Be3 are in place.",
+          "r": "Route Nbd2-f1-g3 and tuck Re2 back to e1 (or keep it defending f2) before developing Be3.",
+          "w": "Never meet 8...Ng4 with 9.d4? (9...exd4 leaves f2 weak); 9.Re2! keeps everything rock solid.",
+          "a": [
+            "b:d2-f1",
+            "b:f1-g3",
+            "g:d3-d4",
+            "r:f2"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_8bg4",
+        "n": "Pianissimo 8...Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O a6 7.a4 Ba7 8.Re1 Bg4 9.h3 Bh5 10.Nbd2 O-O 11.Nf1",
+        "i": "Kick the bishop with h3 and route Nbd2–f1–g3 to unpin and take over the kingside.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Challenge the h5 bishop and eye f5.",
+          "b": "Expand with d4 or push g4 once Nf1-g3 drives the bishop back to g6.",
+          "r": "Complete Nf1-g3 to question Bh5 and prepare Nf5 or Be3.",
+          "w": "Wait until your knight reaches g3 before considering g4 so your king stays well shielded.",
+          "a": [
+            "b:f1-g3",
+            "b:g3-f5",
+            "r:h5",
+            "r:f5"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_8h6",
+        "n": "Pianissimo 8...h6 (→ Main Line)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O a6 7.a4 Ba7 8.Re1 h6 9.h3 O-O 10.Nbd2",
+        "i": "Play h3 and Nbd2 to transpose directly into your main line.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Standard Nbd2–f1–g3 tour.",
+          "b": "Prepare d4 once your knight reaches g3 and Be3 is ready.",
+          "r": "Continue Nf1-g3, meet ...Be6 with Bxe6, and develop Be3 + Qc2/Rad1.",
+          "w": "Black may play ...Be6 or ...Ne7-g6; stay flexible with the standard Pianissimo shell.",
+          "a": [
+            "b:d2-f1",
+            "b:f1-g3",
+            "r:f5"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_6oo",
+        "n": "Pianissimo 6...O-O (→ Main Line)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O O-O 7.a4 a6 8.Re1 Ba7 9.h3",
+        "i": "Common move order that unifies with 5...O-O 6...d6 via 7.a4 and transposes straight back into your main Pianissimo setup.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Standard Nbd2–f1–g3 knight tour and central expansion.",
+          "b": "Build calmly toward d4 after Nbd2-f1-g3.",
+          "r": "Route Nbd2-f1-g3 and develop Be3 to contest the a7 bishop.",
+          "w": "Watch for ...Be6 (trade Bxe6 fxe6) or an early ...d5 break.",
+          "a": [
+            "b:b1-d2",
+            "g:d3-d4",
+            "r:f5"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_6bg4",
+        "n": "Pianissimo 6...Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O Bg4 7.h3 Bh5 8.Nbd2 O-O 9.Re1 a6 10.Nf1",
+        "i": "Meet the early pin with h3, Nbd2, Re1, and Nf1–Ng3 to kick or trade the h5 bishop.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Symmetrical",
+          "g": "Break the pin cleanly and eye the f5 outpost.",
+          "b": "Prepare a4 to secure the bishop retreat and d4 after Ng3.",
+          "r": "Play Ng3 next to challenge Bh5, then follow with Be3 or Nf5.",
+          "w": "Avoid rushing g4 before Ng3 is on the board and Black has committed their king.",
+          "a": [
+            "b:f1-g3",
+            "b:g3-f5",
+            "r:h5",
+            "r:f5"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_6na5",
+        "n": "Pianissimo 6...Na5",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O Na5 7.Bb5+ c6 8.Ba4 b5 9.Bc2 Bb6 10.h3",
+        "i": "Keep the Italian bishop with Bb5+–Ba4–Bc2; Black's queenside pawns become targets for a4 later.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Preserve the strong light-squared bishop and prepare Re1 + Nbd2.",
+          "b": "Strike Black's overextended queenside with a4 (undermining b5) and prepare d4.",
+          "r": "Play Re1 and Nbd2-f1-g3 while Black's knight on a5 struggles to rejoin the game.",
+          "w": "Don't let Black trade off your strong c2 bishop without gaining a structural target.",
+          "a": [
+            "g:a2-a4",
+            "b:f1-e1",
+            "b:b1-d2",
+            "r:b5",
+            "r:a5"
+          ]
+        }
+      },
+      {
+        "id": "it_pianissimo_6be6",
+        "n": "Pianissimo 6...Be6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d6 6.O-O Be6 7.Bxe6 fxe6 8.b4 Bb6 9.a4 a6 10.Nbd2",
+        "i": "Trade Bxe6 fxe6 and immediately claim queenside space with b4 + a4 while targeting e6.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open f-file",
+          "g": "Queenside expansion and pressure against Black's doubled e-pawns.",
+          "b": "Push d4 in the center or a5 to cramp Black's b6 bishop.",
+          "r": "Hop Nd2-c4 to attack the b6 bishop and target e5/d6, then bring Re1 and Be3.",
+          "w": "Black will castle and use the half-open f-file; keep f2 defended and avoid weakening g3.",
+          "a": [
+            "b:d2-c4",
+            "g:d3-d4",
+            "r:e6"
+          ]
+        }
+      },
+      {
+        "id": "it_5d5",
+        "n": "Immediate 5...d5?!",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 Nf6 5.d3 d5 6.exd5 Nxd5 7.O-O O-O 8.Re1",
+        "i": "Capture exd5, castle, and target e5 with Re1—transposing into your favorable ...d5 break line.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Pressure e5 along the open e-file with easy development.",
+          "b": "Push b4 to drive the c5 bishop away or prepare d4 once developed.",
+          "r": "Develop Nbd2-e4 (eyeing c5) and keep Re1 hammering e5.",
+          "w": "Watch out for ...Bg4 pinning f3—meet it calmly with h3 and Nbd2.",
+          "a": [
+            "b:b1-d2",
+            "g:b2-b4",
+            "r:e5"
+          ]
+        }
+      },
+      {
+        "id": "it_4f5",
+        "n": "4...f5?! (Delayed Rousseau)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5 4.c3 f5 5.d3 Nf6 6.O-O d6 7.Nbd2",
+        "i": "Stay calm with 5.d3, O-O, and Nbd2—identical philosophy to 3...f5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Solid development while Black's king sits on a weakened diagonal.",
+          "b": "Expand with b4 to gain queenside space or strike d4 once your rook reaches e1.",
+          "r": "Put Re1 on the e-file and route Nd2-f1-g3 (or b4 + Qb3 eyeing the a2-g8 diagonal).",
+          "w": "Keep e4 overprotected and watch for ...f4 or ...fxe4 tactics before pushing d4.",
+          "a": [
+            "b:f1-e1",
+            "g:b2-b4",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_be7_7bg4",
+        "n": "Two Knights 4...Be7 7...Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 Be7 5.O-O O-O 6.Re1 d6 7.c3 Bg4 8.h3 Bh5 9.Nbd2",
+        "i": "Meet the pin with h3 and Nbd2, routing Nf1–Ng3 to drive the bishop back.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Standard Pianissimo kingside regrouping and d4 prep.",
+          "b": "Prepare the d4 central break once Nf1-g3 unpins your queen.",
+          "r": "Complete Nd2-f1-g3 to push Bh5 back to g6, then develop Be3/Bb3.",
+          "w": "Watch for ...Na5 chasing your c4 bishop—step Bb5/Ba4/Bc2 if needed.",
+          "a": [
+            "b:d2-f1",
+            "b:f1-g3",
+            "g:d3-d4",
+            "r:h5"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d5_7f6",
+        "n": "Two Knights 4...d5 7...f6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d5 5.exd5 Nxd5 6.O-O Be7 7.Re1 f6 8.d4 exd4 9.Nxd4 O-O 10.Nxc6 bxc6 11.Nc3",
+        "i": "If Black defends e5 with ...f6, rip open the center immediately with d4 before their king is safe, then pile onto d5 with Nc3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Shatter Black's queenside structure and dominate the open e-file.",
+          "b": "Target the pinned d5 knight and weak c6/c7 pawns down the open files.",
+          "r": "Develop Bf4/Be3, double rooks on the d- and e-files, and press on d5 and c6.",
+          "w": "Don't trade off your active Bc4 needlessly—keep the a2-g8 pin working against Black's king.",
+          "a": [
+            "b:c1-f4",
+            "b:c3-d5",
+            "r:c6",
+            "r:e7"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d5_7qd6",
+        "n": "Two Knights 4...d5 7...Qd6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d5 5.exd5 Nxd5 6.O-O Be7 7.Re1 Qd6 8.Nbd2 O-O 9.Ne4 Qd8 10.Bb5",
+        "i": "Develop Nbd2–e4 with tempo on the queen, then target e5 via Bb5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Active pieces and relentless pressure on Black's e5 pawn.",
+          "b": "Win e5 or force structural concessions after Bxc6 bxc6 Nxe5.",
+          "r": "Keep Re1 and Nf3 trained on e5, with Bd2/c4 ready to claim space.",
+          "w": "Watch out for ...Bg4 or ...Nd4 counterplay—keep e4 and c2 secure.",
+          "a": [
+            "b:b5-c6",
+            "b:f3-e5",
+            "r:e5"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d5_6bg4",
+        "n": "Two Knights 4...d5 6...Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d5 5.exd5 Nxd5 6.O-O Bg4 7.h3 Bh5 8.Re1 Be7 9.g4 Bg6 10.Nxe5",
+        "i": "Question the bishop with h3 and Re1; if Black stays pinned, g4 + Nxe5 wins e5 cleanly.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Punish Blunder",
+          "g": "Win the e5 pawn while Black's king is still stuck in the center.",
+          "b": "Consolidate the extra pawn and challenge the d5 knight with Nc3.",
+          "r": "Recapture Rxe5 if Black trades on e5, develop Nc3 and Qf3/Bd2, and coordinate quickly.",
+          "w": "Since you pushed g4, keep your kingside dark squares covered and finish queenside development fast.",
+          "a": [
+            "b:b1-c3",
+            "b:e1-e5",
+            "r:e5"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d6_5g6",
+        "n": "Two Knights 4...d6 5...g6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d6 5.c3 g6 6.O-O Bg7 7.Re1 O-O 8.Nbd2",
+        "i": "Same plan as 4...h6: castle, play Re1 and Nbd2, and claim the center with d4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Broad d4+e4 center against Black's fianchetto.",
+          "b": "Push d4 to claim the center and blunt Black's g7 bishop.",
+          "r": "Play h3 (stopping ...Bg4), complete Nf1-g3, and develop Be3.",
+          "w": "Black wants ...Na5 to trade your c4 bishop or ...d5 to free the g7 diagonal.",
+          "a": [
+            "g:d3-d4",
+            "b:h2-h3",
+            "r:d4",
+            "r:e4"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d6_5na5",
+        "n": "Two Knights 4...d6 5...Na5",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d6 5.c3 Na5 6.Bb5+ c6 7.Ba4 b5 8.Bc2",
+        "i": "Step Bb5+–Ba4–Bc2 to preserve your Italian bishop while Black's knight sits offside on a5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Keep the light-squared bishop and build with O-O, Re1, and d4.",
+          "b": "Play d4 in the center and a4 later to challenge Black's pushed queenside pawns.",
+          "r": "Castle kingside, put Re1 on the e-file, and route Nbd2-f1-g3.",
+          "w": "Black's ...b5 gains queenside space, so don't let ...c5 come for free without countering in the center.",
+          "a": [
+            "g:e1-g1",
+            "g:d3-d4",
+            "r:a5"
+          ]
+        }
+      },
+      {
+        "id": "it_2k_d6_5bg4",
+        "n": "Two Knights 4...d6 5...Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.d3 d6 5.c3 Bg4 6.h3 Bh5 7.Nbd2 Be7 8.O-O O-O 9.Re1",
+        "i": "Stay solid with h3, Nbd2, O-O, and Re1—unpinning naturally with Nf1–Ng3.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Classic Pianissimo knight tour to kick the h5 bishop.",
+          "b": "Prepare d4 once Nf1-g3 breaks the pin cleanly.",
+          "r": "Route Nd2-f1-g3 to question Bh5 and keep Bb3/Bb5 ready against ...Na5.",
+          "w": "Avoid playing g4 prematurely before Nf1-g3 is ready.",
+          "a": [
+            "b:d2-f1",
+            "b:f1-g3",
+            "r:h5"
+          ]
+        }
+      },
+      {
+        "id": "it_hungarian_exd4",
+        "n": "Hungarian 4...exd4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Be7 4.d4 exd4 5.Nxd4 Nf6 6.Nc3 O-O 7.O-O",
+        "i": "Recapture cleanly with Nxd4, develop Nc3, and castle with a comfortable space advantage.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Active pieces and easy kingside/central play against Black's passive bishop.",
+          "b": "Consider f4 or Re1 + e5 if Black plays passively without ...d5.",
+          "r": "Bring Re1 and Bf4 (or Be3), place Qd2/Qf3 actively, and keep central control.",
+          "w": "Watch for ...Nxe4 Nxe4 ...d5 fork tricks—protect e4 with Re1 first.",
+          "a": [
+            "b:f1-e1",
+            "b:c1-f4",
+            "r:d4",
+            "r:e4"
+          ]
+        }
+      },
+      {
+        "id": "it_3d6_bg4_h3",
+        "n": "Semi-Italian 3...d6 4.c3 Bg4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 d6 4.c3 Bg4 5.h3 Bh5 6.d3 Nf6 7.Nbd2 Be7 8.O-O",
+        "i": "Against the early pin, stay calm with h3, d3, and Nbd2—heading into a favorable Pianissimo where Black's bishop is sidelined.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Unpin with Re1–Nf1–Ng3 and pressure the kingside.",
+          "b": "Prepare d4 once your knight reaches g3 and Re1 supports e4.",
+          "r": "Continue Re1 and Nd2-f1-g3 to kick the h5 bishop and seize f5.",
+          "w": "Black may try ...Na5 to trade your c4 bishop—keep Bb5/Ba4/Bc2 ready.",
+          "a": [
+            "b:f1-e1",
+            "b:d2-f1",
+            "b:f1-g3",
+            "r:h5"
+          ]
+        }
+      },
+      {
+        "id": "it_3d6_nf6",
+        "n": "Semi-Italian 3...d6 4.c3 Nf6 (→ Two Knights)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 d6 4.c3 Nf6 5.d3 Be7 6.O-O O-O 7.Re1",
+        "i": "Transposes straight into your Two Knights 4.d3 d6 Pianissimo shell.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Keep the Italian bishop and prepare Nbd2 + d4.",
+          "b": "Expand in the center with d4 once Nbd2 and h3 are in place.",
+          "r": "Step Bb5 if Black plays ...Na5, and route Nbd2-f1-g3.",
+          "w": "Black wants ...Na5 to hunt c4 or ...Be6 to simplify—preserve your bishop pair.",
+          "a": [
+            "b:b1-d2",
+            "g:d3-d4",
+            "r:e5"
+          ]
+        }
+      },
+      {
+        "id": "it_3d6_be6",
+        "n": "Semi-Italian 3...d6 4.c3 Be6",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 d6 4.c3 Be6 5.Bxe6 fxe6 6.Qb3 Qc8 7.d4",
+        "i": "Trade on e6, hit b7 and e6 immediately with Qb3, then strike in the center with d4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open f-file",
+          "g": "Target Black's doubled e-pawns and awkward queen placement.",
+          "b": "Open the center with d4-d5 or dxe5 to expose Black's uncastled king and weak e6 pawn.",
+          "r": "Develop Be3, Nbd2, and O-O (or O-O-O), keeping Qb3 hammering b7 and e6.",
+          "w": "Check ...Na5 harassing Qb3 if you delay castling—retreat Qa4+ or Qc2 cleanly.",
+          "a": [
+            "b:c1-e3",
+            "b:b1-d2",
+            "r:e6",
+            "r:b7"
+          ]
+        }
+      },
+      {
+        "id": "it_3g6_dxc3",
+        "n": "3...g6 5...dxc3 (Accepted)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 g6 4.d4 exd4 5.c3 dxc3 6.Nxc3 Bg7 7.O-O Nge7 8.Bg5",
+        "i": "Recapture with Nxc3, castle, and pin the knight with Bg5 for a crushing lead in development.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Dominate the dark squares and d5 outpost.",
+          "b": "Plant Nd5 to pile onto e7 and f6, or launch Qd2 + Bh6 to trade Black's g7 defender.",
+          "r": "Hop Nc3-d5, connect rooks via Qd2, and seize the d- and e-files.",
+          "w": "If Black tries ...h6, step Bh4 or Be3 and keep the d5 outpost locked down.",
+          "a": [
+            "b:c3-d5",
+            "b:d1-d2",
+            "r:d5",
+            "r:f6"
+          ]
+        }
+      },
+      {
+        "id": "it_rousseau_fxe4_oo",
+        "n": "Rousseau 4...fxe4",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 f5 4.d3 fxe4 5.dxe4 Nf6 6.O-O Bc5 7.Nc3 d6 8.Bg5",
+        "i": "Recapture dxe4 and castle calmly (6...Nxe4?? loses to 7.Qd5!), then pin the knight with Bg5.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open f-file",
+          "g": "Control the d5 square and exploit Black's weakened kingside diagonal.",
+          "b": "Jump Nd5 to pile pressure onto the pinned f6 knight and Black's exposed king.",
+          "r": "Keep Bc4 slicing the a2-g8 diagonal, use Nc3-d5, and bring Qd3/Rad1 into play.",
+          "w": "Black wants ...Bg4 or ...Na5 to challenge your bishop; keep Nd5 and h3 ready.",
+          "a": [
+            "b:c3-d5",
+            "b:g5-f6",
+            "r:d5",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "it_rousseau_bc5",
+        "n": "Rousseau 4...Bc5",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 f5 4.d3 Bc5 5.Nc3 Nf6 6.O-O d6 7.Bg5",
+        "i": "Develop naturally with Nc3, O-O, and Bg5; Black's f5 thrust only weakens their king.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Space Edge",
+          "g": "Pressure the pinned knight and fight for d5.",
+          "b": "Jump Nd5 or capture exf5 if Black leaves the diagonal wide open.",
+          "r": "Combine Bg5 + Nc3-d5 with Bc4 slicing a2-g8 so Black can never castle comfortably.",
+          "w": "Watch for ...Na5 hunting Bc4 or ...f4 locking the center—meet ...Na5 with Bb3/Bb5+.",
+          "a": [
+            "b:c3-d5",
+            "b:g5-f6",
+            "r:d5",
+            "r:f7"
+          ]
+        }
+      },
+      {
+        "id": "it_3nd4_core",
+        "n": "Blackburne Shilling 3...Nd4?!",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 Nd4 4.Nxd4 exd4 5.O-O d6 6.c3 dxc3 7.Nxc3 Nf6 8.d4",
+        "i": "Never take e5 (4.Nxe5?? Qg5!); trade on d4, castle, and blast the center with c3 and d4.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Huge central lead and rapid development against Black's wasted knight moves.",
+          "b": "Push e5 or f4 once Bg5 and Re1 are deployed to overwhelm Black's uncastled king.",
+          "r": "Develop Bg5, Re1, and Qb3 (hitting f7/b7) while Black lags far behind.",
+          "w": "Keep your e4 pawn defended before pushing d5; never touch e5 on move 4.",
+          "a": [
+            "b:c1-g5",
+            "b:f1-e1",
+            "r:d4",
+            "r:e4"
+          ]
+        }
+      },
+      {
+        "id": "it_3h6",
+        "n": "3...h6 (Anti-Ng5)",
+        "m": "1.e4 e5 2.Nf3 Nc6 3.Bc4 h6 4.d4 exd4 5.Nxd4 Nf6 6.Nc3 Bb4 7.O-O",
+        "i": "Punish the slow 3...h6 immediately with 4.d4 and active piece play.",
+        "k": "",
+        "t": "core",
+        "p": {
+          "st": "Open Center",
+          "g": "Claim the center and lead in development while Black lags behind.",
+          "b": "Meet ...Bxc3 bxc3 with e5 or Re1 + Ba3 to punish Black's weakened dark squares.",
+          "r": "Bring Re1 and Bf4 (or Nxc6 bxc6 e5) to seize open lines while Black spent a tempo on ...h6.",
+          "w": "If Black takes ...Nxd4 Qxd4, you gain even more central tempo.",
+          "a": [
+            "b:f1-e1",
+            "b:c1-f4",
+            "r:e5"
+          ]
+        }
       }
     ]
   },

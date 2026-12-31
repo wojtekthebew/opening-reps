@@ -4565,7 +4565,7 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
         str(new_cap_res),
     )
 
-    # #filterPanel <720px coarse touch targets (>=44px), yatta_starter (121 Core / 33 dr), and round_yatta (+pe,ph,ot,ret)
+    # #filterPanel <720px coarse touch targets (>=44px), yatta_starter (148 Core / 33 dr), and round_yatta (+pe,ph,ot,ret)
     page.click("#filterTogBtn")
     page.wait_for_timeout(120)
     fp_coarse = page.evaluate(
@@ -4613,8 +4613,8 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
         }"""
     )
     check(
-        "yatta_starter chip sets 121 Core lines (33 dr Core, focusGids ['it','dr'], 0 conflicts, 0 overflow)",
-        starter_res["coreCnt"] == 121
+        "yatta_starter chip sets 148 Core lines (33 dr Core, focusGids ['it','dr'], 0 conflicts, 0 overflow)",
+        starter_res["coreCnt"] == 148
         and starter_res["drCoreCnt"] == 33
         and starter_res["drExtraCnt"] == 52
         and starter_res["focusGids"] == ["it", "dr"]
