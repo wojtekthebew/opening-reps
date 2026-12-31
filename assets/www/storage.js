@@ -518,15 +518,17 @@ function initProfiles(){
         const dump = JSON.parse(rawDump);
         if(isPlainObj(dump)){
           Object.keys(dump).forEach(k => {
-            if(!isSafeMapKey(k)) return;
+            if(!isSafeMapKey(k) || k.endsWith('.gameCache')) return;
             if(dump[k] != null && localStorage.getItem(k) === null){
-              localStorage.setItem(k, String(dump[k]));
+              try{ localStorage.setItem(k, String(dump[k])); }catch(e){}
             }
           });
         }
       }
       localStorage.setItem('__v29_origin_migrated', '1');
     }
+  }catch(e){}
+  try{
     const lsKeys = [];
     for(let i = 0; i < localStorage.length; i++){
       const k = localStorage.key(i);
@@ -544,7 +546,7 @@ function initProfiles(){
           if(!hasProfilesKey || snapHasStKey){
             snapKeys.forEach(k => {
               if(snap.kv[k] != null && localStorage.getItem(k) === null){
-                localStorage.setItem(k, String(snap.kv[k]));
+                try{ localStorage.setItem(k, String(snap.kv[k])); }catch(e){}
               }
             });
           }
@@ -696,6 +698,14 @@ function mergeMaps(base, inc){
       const hasModTs = typeof v.modTs === 'number' && Number.isFinite(v.modTs) && v.modTs > 0;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartialOrLegacy){
+        const carryFields = ['state','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs'];
+        for(let i = 0; i < carryFields.length; i++){
+          const f = carryFields[i];
+          if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];
+        }
+        if(!hasOwn(v, 'S') && !hasOwn(v, 'ivl') && cur.S !== undefined){
+          merged.S = cur.S;
+        }
         if(!hasOwn(v, 'extPending') && cur.extPending){
           merged.extPending = cur.extPending;
         }
@@ -1216,7 +1226,9 @@ function flushDirtyStorageNow(){
 }
 
 function markStoreDirty(kind){
+  const wasEmpty = !hasAnyDirtyState();
   DIRTY_STORE.add(kind);
+  if(!wasEmpty && dirtyFlushTimer && dirtyFlushIsRetry) return;
   dirtyRetryCount = 0;
   if(dirtyFlushTimer && dirtyFlushIsRetry){
     clearTimeout(dirtyFlushTimer);
@@ -1759,6 +1771,7 @@ async function applySavePayload(raw){
   }
 
   // Commit staged state
+  const reqPid = PROFILE_ID;
   ST = nextST;
   migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
   if(updatePosM){ POS_M = nextPosM; savePosM(); }
@@ -1807,21 +1820,30 @@ async function applySavePayload(raw){
       reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
       didRebuild = true;
     }
+    DAILY_STAT.snap = null; saveDailyStat();
+    S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
+    migratePosKeysForLegalEp();
+    seedPosM();
+    save();
+    flushDirtyStorageNow();
     await persistRepertoireToDisk();
-  } else if(updatePrefs){
-    const validIds = new Set(allGroups().map(g=>g.id));
-    const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
-    S.activeGids = cleanActive.length ? cleanActive : [allGroups()[0].id];
-    savePrefs();
-    if(JSON.stringify(S.activeGids) !== prevActiveGidsStr){
-      rebuildRepertoire();
-      didRebuild = true;
+    if(PROFILE_ID !== reqPid) return false;
+  } else {
+    if(updatePrefs){
+      const validIds = new Set(allGroups().map(g=>g.id));
+      const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
+      S.activeGids = cleanActive.length ? cleanActive : [allGroups()[0].id];
+      savePrefs();
+      if(JSON.stringify(S.activeGids) !== prevActiveGidsStr){
+        rebuildRepertoire();
+        didRebuild = true;
+      }
     }
+    DAILY_STAT.snap = null; saveDailyStat();
+    S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
+    migratePosKeysForLegalEp();
+    seedPosM();
   }
-  DAILY_STAT.snap = null; saveDailyStat();
-  S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
-  migratePosKeysForLegalEp();
-  seedPosM();
   if(!didRebuild){
     if(typeof recomputeGameScan === 'function' && (gapSkipChanged || (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length > 0))){
       recomputeGameScan();

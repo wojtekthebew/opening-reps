@@ -4101,13 +4101,28 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
 
     // 3. computeConquestStats: POS_ERR pipeline (old folded into cooling, nested moves[san].first, legacy first:0, skew, corrupt, odd & even median)
     const activePks = [];
+    const activePkAllSet = new Set();
+    let oppOnlyPk = '';
     for (const l of ALL) {
       if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
-      for (const k of l.keys) {
-        if (k && !activePks.includes(k)) activePks.push(k);
-        if (activePks.length >= 12) break;
+      const wt = l.side === 'w' ? 0 : 1;
+      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+      for (let j = wt; j < lim; j += 2) {
+        const k = l.keys[j];
+        if (k) {
+          activePkAllSet.add(k);
+          if (activePks.length < 12 && !activePks.includes(k)) activePks.push(k);
+        }
       }
-      if (activePks.length >= 12) break;
+    }
+    for (const l of ALL) {
+      if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
+      const ot = l.side === 'w' ? 1 : 0;
+      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+      for (let j = ot; j < lim; j += 2) {
+        if (l.keys[j] && !activePkAllSet.has(l.keys[j])) { oppOnlyPk = l.keys[j]; break; }
+      }
+      if (oppOnlyPk) break;
     }
     const [pk_fresh, pk_cool, pk_old, pk_old_leg, pk_fix1, pk_fix2, pk_fix3, pk_fix_leg, pk_fix_skew, pk_fix4] = activePks;
     POS_ERR = {
@@ -4144,14 +4159,54 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
     const cqEven = computeConquestStats(now);
     const evenMedOk = cqEven.total === 10 && cqEven.fixed === 6 &&
       (cqEven.fresh + cqEven.cooling + cqEven.fixed === cqEven.total) && cqEven.medianFixDays === 6.5;
-    // 3b. activeOnly excludes orphan/inactive POS_ERR entries while keeping active ones
-    const inactLine = ALL.find(l => !isActiveLine(l) && Array.isArray(l.keys) && l.keys.length > 0 && !activePks.includes(l.keys[0]));
+    // 3b. activeOnly excludes orphan, inactive user-turn, opponent-turn, off-tier, inactive REVLOG, and inactive GAME_SCAN entries
+    let inactPk = '';
+    let inactLineId = '';
+    for (const l of ALL) {
+      if (isActiveLine(l) || !Array.isArray(l.keys)) continue;
+      if (!inactLineId && l.id) inactLineId = l.id;
+      const wt = l.side === 'w' ? 0 : 1;
+      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+      for (let j = wt; j < lim; j += 2) {
+        if (l.keys[j] && !activePkAllSet.has(l.keys[j])) { inactPk = l.keys[j]; break; }
+      }
+      if (inactPk) break;
+    }
+    if (!inactPk || !oppOnlyPk || !inactLineId) throw new Error('missing activeOnly regression fixture keys');
+    let offLine = null, offOnlyPk = '';
+    const savedTiersAo = PROFILE_TIERS;
+    for (const l of ALL) {
+      if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
+      const wt = l.side === 'w' ? 0 : 1;
+      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+      const lastPk = (lim - 1 >= wt) ? l.keys[(lim - 1) % 2 === wt ? lim - 1 : lim - 2] : '';
+      if (lastPk && !activePks.includes(lastPk) && !ALL.some(o => o.id !== l.id && isActiveLine(o) && tierOf(o) !== 'off' && Array.isArray(o.keys) && o.keys.includes(lastPk))) {
+        offLine = l; offOnlyPk = lastPk; break;
+      }
+    }
+    if (!offLine || !offOnlyPk) throw new Error('missing unique off-tier user-turn fixture key');
+    PROFILE_TIERS = Object.assign({}, savedTiersAo, { [offLine.id]: 'off' });
     POS_ERR.orphan_only_pk = { streak: 0, lastOk: 0, moves: { a3: { cnt: 1, last: now - 1*DAY, first: now - 2*DAY } } };
-    if(inactLine) POS_ERR[inactLine.keys[0]] = { streak: 0, lastOk: 0, moves: { h5: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } };
+    POS_ERR[inactPk] = { streak: 0, lastOk: 0, moves: { h5: { cnt: 2, last: now - 1*DAY, first: now - 2*DAY } } };
+    POS_ERR[oppOnlyPk] = { streak: 0, lastOk: 0, moves: { g5: { cnt: 1, last: now - 1*DAY, first: now - 2*DAY } } };
+    POS_ERR[offOnlyPk] = { streak: 0, lastOk: 0, moves: { b5: { cnt: 1, last: now - 1*DAY, first: now - 2*DAY } } };
+    const savedRlAo = REVLOG, savedGsAo = GAME_SCAN;
+    REVLOG = [
+      { ts: now - DAY, id: inactLineId, q: 'again', zone: 'trunk', gf: 3 },
+      { ts: now - DAY, id: offLine.id, q: 'again', zone: 'branch', gf: 2 }
+    ];
+    GAME_SCAN = {
+      lapses: new Map([['b|' + inactPk, { resolved: false, pk: inactPk }], ['w|' + oppOnlyPk, { resolved: true, pk: oppOnlyPk }]]),
+      hesitations: new Map([['b|' + offOnlyPk, { resolved: true, pk: offOnlyPk }]])
+    };
     const cqActOnly = computeConquestStats(now, { activeOnly: true });
-    const activeOnlyOk = cqActOnly.total === 10 && cqActOnly.fresh === 1 && cqActOnly.cooling === 3 && cqActOnly.fixed === 6;
+    const activeOnlyOk = cqActOnly.total === 10 && cqActOnly.fresh === 1 && cqActOnly.cooling === 3 && cqActOnly.fixed === 6 &&
+      cqActOnly.zoneTotal === 0 && cqActOnly.blankedCnt === 0 && cqActOnly.otbTotal === 0 && cqActOnly.otbProven === 0;
+    REVLOG = savedRlAo; GAME_SCAN = savedGsAo; PROFILE_TIERS = savedTiersAo;
     delete POS_ERR.orphan_only_pk;
-    if(inactLine) delete POS_ERR[inactLine.keys[0]];
+    delete POS_ERR[inactPk];
+    delete POS_ERR[oppOnlyPk];
+    delete POS_ERR[offOnlyPk];
     if(!activeOnlyOk) throw new Error('activeOnly filter failed: ' + JSON.stringify(cqActOnly));
 
     // 4. computeConquestStats: OTB Proven (lapses + hesitations) & non-Map guard
@@ -4272,11 +4327,11 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       { ts: now - 1*DAY, id: 'm3_x14', st: 'review', q: 'good', maxSec: true }
     ];
     GAME_SCAN = {
-      lapses: new Map([['w|l1', { resolved: true }]]),
+      lapses: new Map([['w|' + activePks[0], { resolved: true, pk: activePks[0] }]]),
       hesitations: new Map([
-        ['w|h1', { resolved: true }],
-        ['w|h2', { resolved: true }],
-        ['w|h3', { resolved: false }]
+        ['w|' + activePks[1], { resolved: true, pk: activePks[1] }],
+        ['w|' + activePks[2], { resolved: true, pk: activePks[2] }],
+        ['w|' + activePks[3], { resolved: false, pk: activePks[3] }]
       ]),
       gameDepths: GAME_SCAN.gameDepths
     };
@@ -4381,12 +4436,13 @@ test('Milestone 3: analyzeGames read-only depths, computeConquestStats, computeR
       (y10Ov3 - y13Ov3) >= 8.5 - 1e-9;
 
     // Seeded #statsPanel HTML check
+    const activeSeedIds = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off').slice(0, 4).map(l => l.id);
     POS_ERR = savedPe; GAME_SCAN = savedGs; GAME_CACHE = savedGc; REVLOG = savedRl;
     REVLOG.push(
-      { ts: now - 1*DAY, id: 'm3_z1', q: 'again', zone: 'trunk', gf: 3 },
-      { ts: now - 2*DAY, id: 'm3_z2', q: 'partial', zone: 'branch', gf: 2 },
-      { ts: now - 3*DAY, id: 'm3_z3', q: 'again', zone: 'mid' },
-      { ts: now - 4*DAY, id: 'm3_z4', q: 'partial', zone: 'tail' }
+      { ts: now - 1*DAY, id: activeSeedIds[0], q: 'again', zone: 'trunk', gf: 3 },
+      { ts: now - 2*DAY, id: activeSeedIds[1], q: 'partial', zone: 'branch', gf: 2 },
+      { ts: now - 3*DAY, id: activeSeedIds[2], q: 'again', zone: 'mid' },
+      { ts: now - 4*DAY, id: activeSeedIds[3], q: 'partial', zone: 'tail' }
     );
     $('statsPanel').style.display = 'none';
     $('statsTogBtn').click();
@@ -4897,7 +4953,7 @@ test('Milestone 4 hardening: corrupt/orphaned horizons, fractional scoreN, cross
     POS_M['linf'] = { ok: 4, last: Infinity, bad: now + 1000, S: 12, mv: '12-28' };
     POS_M['lstr'] = { ok: 4, last: String(now), bad: 0, S: 12, mv: '12-28' };
     POS_M['lneg'] = { ok: 4, last: -100, bad: 0, S: 12, mv: '12-28' };
-    POS_M['legacy_ok'] = { ok: 4, last: now - 1000, bad: 0, mv: '12-28' };
+    POS_M['legacy_ok'] = { ok: 4, last: now - 1000, bad: 0 };
     POS_M['undef_bad_ok'] = { ok: 4, last: now - 1000, S: 12, mv: '12-28' };
     POS_M['older_bad_ok'] = { ok: 4, last: now - 1000, bad: now - 5000, S: 12, mv: '12-28' };
     POS_M['recent_bad'] = { ok: 4, last: now - 1000, bad: now - 500, S: 12, mv: '12-28' };
@@ -12585,6 +12641,147 @@ public class Wave2NativeDriver {
   btns[0].onclick();
   btns[1].onclick();
   assert.deepStrictEqual(bridgeCalls, ['retry', 'continue']);
+});
+
+test('Commit A regressions: markStoreDirty backoff, split origin hydration, partial mergeMaps, applySavePayload PROFILE_ID fence & seedPosM re-purge', async () => {
+  // bug-2 #1: 10s periodic markStoreDirty('time') during active retry backoff must NOT reset dirtyRetryCount or cancel backoff timer
+  const env1 = createAppEnv();
+  env1.flushAllTimers();
+  env1.eval(`(() => {
+    window.__origSet = localStorage.setItem;
+    window.__persistErrMsg = '';
+    window.showToast = (m) => { if (String(m).includes('Storage full')) window.__persistErrMsg = m; };
+    localStorage.setItem = function(k, v) {
+      if (String(k).endsWith('.st') || String(k).endsWith('.time')) throw new Error('quota');
+      return window.__origSet.call(this, k, v);
+    };
+    save();
+  })()`);
+  // Trigger initial 150ms flush -> enters retry backoff (500ms)
+  env1.advance(150);
+  env1.flushTimers();
+  // Fire periodic time writes during in-flight retries across the full backoff window
+  let sawErr = false;
+  for (let i = 0; i < 40; i++) {
+    env1.advance(1000);
+    env1.eval(`markStoreDirty('time');`);
+    env1.flushTimers();
+    if (env1.eval(`dirtyRetryCount >= DIRTY_RETRY_DELAYS.length && dirtyFlushTimer === 0`)) {
+      sawErr = true;
+      break;
+    }
+  }
+  assert.strictEqual(sawErr, true, 'bug-2 #1: periodic markStoreDirty during in-flight retry must not starve retry cap');
+  const errNotified = env1.eval(`(() => { const el = $('storageErrBanner'); return window.__persistErrMsg.length > 0 || (el && el.style && el.style.display === 'block'); })()`);
+  assert.strictEqual(errNotified, true, 'bug-2 #1: reaching retry cap must surface persistence error');
+
+  // bug-2 #2: Corrupt legacy dump must NOT skip readAtomicSnapshot(), and legacy loop must skip *.gameCache
+  let snapReadCalled = false;
+  const env2 = createAppEnv({
+    androidBridge: {
+      readLegacyOriginDump: () => '{bad json',
+      readAtomicSnapshot: () => {
+        snapReadCalled = true;
+        return JSON.stringify({
+          kv: {
+            'reps.profiles.v1': JSON.stringify({ active: 'nara', list: [{ id: 'nara', name: 'Nara', icon: '♞', preset: 'nara' }] }),
+            'reps.p.nara.st': JSON.stringify({ sc_3d6: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: 1800000000000 } })
+          }
+        });
+      }
+    }
+  });
+  assert.strictEqual(snapReadCalled, true, 'bug-2 #2: readAtomicSnapshot must still run when legacy dump throws');
+  assert.strictEqual(env2.lsData.get('__v29_origin_migrated'), undefined, 'bug-2 #2: failed legacy dump must not set __v29_origin_migrated');
+  assert.strictEqual(!!env2.lsData.get('reps.p.nara.st'), true, 'bug-2 #2: atomic snapshot ST must be hydrated');
+
+  const env2b = createAppEnv({
+    androidBridge: {
+      readLegacyOriginDump: () => JSON.stringify({
+        'reps.p.nara.gameCache': JSON.stringify({ user: 'u', games: [{ id: 'huge' }], newestTs: 1 }),
+        'reps.p.nara.st': JSON.stringify({ sc_3d6: { state: 'review', reps: 2, ivl: 4, S: 4, D: 5, due: 1800000000000 } })
+      }),
+      readAtomicSnapshot: () => ''
+    }
+  });
+  assert.strictEqual(env2b.lsData.has('reps.p.nara.gameCache'), false, 'bug-2 #2: legacy dump copy must skip *.gameCache');
+  assert.strictEqual(env2b.lsData.has('reps.p.nara.st'), true, 'bug-2 #2: legacy dump copy must still restore *.st');
+
+  // bug-2 #3: Partial/legacy incoming record preserves omitted FSRS fields without copying m13..m23 or stale S over new ivl
+  const env3 = createAppEnv();
+  const mRes = env3.eval(`(() => {
+    const t1 = 1700000000000, t2 = t1 + 50000;
+    const base = {
+      l_no_ivl: { state: 'review', reps: 4, ivl: 12, S: 12, D: 6.2, ease: 2.1, lapses: 1, seen: 1, leech: 0, prevIvl: 8, postRelearnS: 5, partialTs: t1, prePartialD: 5.5, pendingS: 14, partialRun: 1, dDay: '2026-12-20', dDayBump: 0.1, warmupPending: 0, learnTs: t1, m13: 1, m17: 1, modTs: t1 },
+      l_new_ivl: { state: 'review', reps: 4, ivl: 12, S: 12, D: 6.2, lapses: 1, seen: 1, m17: 1, modTs: t1 }
+    };
+    const inc = {
+      l_no_ivl: { reps: 6, due: t2 + 2*DAY, lastRev: t2 },
+      l_new_ivl: { reps: 6, ivl: 25, due: t2 + 25*DAY, lastRev: t2 }
+    };
+    const out = mergeMaps(base, inc);
+    return {
+      keepState: out.l_no_ivl.state === 'review' && out.l_no_ivl.S === 12 && out.l_no_ivl.D === 6.2 && out.l_no_ivl.ivl === 12 && out.l_no_ivl.lapses === 1 && out.l_no_ivl.partialTs === t1 && out.l_no_ivl.prePartialD === 5.5 && out.l_no_ivl.pendingS === 14,
+      noFlagsCopied: out.l_no_ivl.m13 === undefined && out.l_no_ivl.m17 === undefined,
+      noStaleSOverNewIvl: out.l_new_ivl.ivl === 25 && out.l_new_ivl.S === undefined && out.l_new_ivl.m17 === undefined && out.l_new_ivl.state === 'review' && out.l_new_ivl.D === 6.2
+    };
+  })()`);
+  assert.strictEqual(mRes.keepState, true, 'bug-2 #3: omitted FSRS fields must carry forward on partial record');
+  assert.strictEqual(mRes.noFlagsCopied, true, 'bug-2 #3: m13..m23 migration flags must NOT copy from cur');
+  assert.strictEqual(mRes.noStaleSOverNewIvl, true, 'bug-2 #3: stale cur.S must NOT copy when incoming supplies new ivl');
+
+  // bug-2 #4: applySavePayload flushes derived state before await and aborts post-await if PROFILE_ID changed
+  const env4 = createAppEnv();
+  const apRes = await env4.eval(`(async () => {
+    const origPersist = persistRepertoireToDisk;
+    const origStartLine = startLine;
+    let startLineCalled = false;
+    let seededBeforeYield = false;
+    startLine = () => { startLineCalled = true; };
+    let resolvePersist;
+    persistRepertoireToDisk = () => new Promise(res => {
+      seededBeforeYield = DAILY_STAT.snap === null;
+      resolvePersist = res;
+    });
+    const l0 = ALL.filter(isQueueLine)[0];
+    DAILY_STAT.snap = { v: 6, ids: [l0.id], revIds: [l0.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+    const p = applySavePayload(JSON.stringify({
+      v: 4,
+      st: { [l0.id]: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: Date.now() + DAY } },
+      patches: { groups: [], added: [], updated: { [l0.id]: { i: 'updated note' } }, removed: [] }
+    }), () => false);
+    const prevPid = PROFILE_ID;
+    // Simulate mid-await profile switch
+    PROFILE_ID = 'other_prof';
+    resolvePersist(false);
+    const ret = await p;
+    PROFILE_ID = prevPid;
+    persistRepertoireToDisk = origPersist;
+    startLine = origStartLine;
+    return { ret, seededBeforeYield, startLineCalled };
+  })()`);
+  assert.strictEqual(apRes.ret, false, 'bug-2 #4: applySavePayload must return false when PROFILE_ID changes mid-await');
+  assert.strictEqual(apRes.seededBeforeYield, true, 'bug-2 #4: DAILY_STAT.snap must clear before async yield');
+  assert.strictEqual(apRes.startLineCalled, false, 'bug-2 #4: post-await UI/state calls must abort on profile switch');
+
+  // bug-2 #7: seedPosM purges re-imported mv-less diverged Scotch/Dragon keys even when _m33*Reconciled === 1
+  const env5 = createAppEnv();
+  const spRes = env5.eval(`(() => {
+    const now = Date.now();
+    const scKey = LEGACY_SC_DIVERGED_KEYS[0];
+    const drKey = LEGACY_DR_DIVERGED_KEYS[0];
+    ST = { sc_3d6: { reps: 3, ivl: 5, state: 'review' }, dr_yug_9bc4: { reps: 3, ivl: 5, state: 'review' } };
+    POS_M = {
+      _m33ScReconciled: 1,
+      _m33DrReconciled: 1,
+      [scKey]: { ok: 4, last: now - DAY, bad: 0, S: 12 },
+      [drKey]: { ok: 4, last: now - DAY, bad: 0, S: 12 }
+    };
+    seedPosM();
+    return { scPurged: !POS_M[scKey], drPurged: !POS_M[drKey] };
+  })()`);
+  assert.strictEqual(spRes.scPurged, true, 'bug-2 #7: seedPosM must purge re-imported mv-less Scotch diverged key even with _m33ScReconciled=1');
+  assert.strictEqual(spRes.drPurged, true, 'bug-2 #7: seedPosM must purge re-imported mv-less Dragon diverged key even with _m33DrReconciled=1');
 });
 
 Promise.all(pendingTests).then(() => {

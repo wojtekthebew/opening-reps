@@ -1166,16 +1166,34 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
             ST = {}; POS_M = {}; REVLOG = [];
             clearGameCache();
 
-            // Seed POS_ERR using real active-line keys: 1 fresh, 1 cooling, 2 fixed (3.0d and 5.0d -> median 4.0d)
-            // plus 1 orphan key that computeConquestStats(t, { activeOnly: true }) must exclude
+            // Seed POS_ERR using real active user-turn keys: 1 fresh, 1 cooling, 2 fixed (3.0d and 5.0d -> median 4.0d)
+            // plus 1 orphan key and 1 inactive-opening user-turn key that computeConquestStats(t, { activeOnly: true }) must exclude
             const actKeys = [];
+            const actKeySet = new Set();
+            const actIds = [];
             for (const l of ALL) {
-                if (!isActiveLine(l) || tierOf(l) === 'off' || !Array.isArray(l.keys)) continue;
-                for (const k of l.keys) {
-                    if (k && !actKeys.includes(k)) actKeys.push(k);
-                    if (actKeys.length >= 4) break;
+                if (!isActiveLine(l) || tierOf(l) === 'off') continue;
+                if (l.id && actIds.length < 4) actIds.push(l.id);
+                if (!Array.isArray(l.keys)) continue;
+                const wt = l.side === 'w' ? 0 : 1;
+                const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+                for (let j = wt; j < lim; j += 2) {
+                    const k = l.keys[j];
+                    if (k) {
+                        actKeySet.add(k);
+                        if (actKeys.length < 4 && !actKeys.includes(k)) actKeys.push(k);
+                    }
                 }
-                if (actKeys.length >= 4) break;
+            }
+            let inactPk = '';
+            for (const l of ALL) {
+                if (isActiveLine(l) || !Array.isArray(l.keys)) continue;
+                const wt = l.side === 'w' ? 0 : 1;
+                const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+                for (let j = wt; j < lim; j += 2) {
+                    if (l.keys[j] && !actKeySet.has(l.keys[j])) { inactPk = l.keys[j]; break; }
+                }
+                if (inactPk) break;
             }
             POS_ERR = {
                 _migrated: 1,
@@ -1185,13 +1203,16 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
                 [actKeys[3]]: { streak: 3, lastOk: now - 1*DAY, moves: { a3: { cnt: 1, last: now - 4*DAY, first: now - 6*DAY } } },
                 orphan_old_pk: { streak: 0, lastOk: 0, moves: { h5: { cnt: 9, last: now - 1000, first: now - 2000 } } }
             };
+            if (inactPk) {
+                POS_ERR[inactPk] = { streak: 0, lastOk: 0, moves: { h6: { cnt: 4, last: now - 1000, first: now - 2000 } } };
+            }
 
-            // Seed 30d non-clean REVLOG across all 4 zones + 2 blanked (gf >= 2)
+            // Seed 30d non-clean REVLOG across all 4 zones using real active line IDs + 2 blanked (gf >= 2)
             REVLOG.push(
-                { ts: now - 1*DAY, id: 'sc1', gid: 'sc', q: 'again', zone: 'trunk', st: 'review', ivl: 1, S: 1, D: 6, sec: 18, maxSec: 8, mp: 2, gf: 3 },
-                { ts: now - 2*DAY, id: 'sc2', gid: 'sc', q: 'partial', zone: 'branch', st: 'review', ivl: 2, S: 2, D: 5.5, sec: 16, maxSec: 7, mp: 1, gf: 2 },
-                { ts: now - 3*DAY, id: 'sc3', gid: 'sc', q: 'again', zone: 'mid', st: 'review', ivl: 1, S: 1, D: 6, sec: 20, maxSec: 9, mp: 2 },
-                { ts: now - 4*DAY, id: 'sc4', gid: 'sc', q: 'partial', zone: 'tail', st: 'review', ivl: 4, S: 4, D: 5, sec: 15, maxSec: 6, mp: 1 }
+                { ts: now - 1*DAY, id: actIds[0], gid: 'sc', q: 'again', zone: 'trunk', st: 'review', ivl: 1, S: 1, D: 6, sec: 18, maxSec: 8, mp: 2, gf: 3 },
+                { ts: now - 2*DAY, id: actIds[1], gid: 'sc', q: 'partial', zone: 'branch', st: 'review', ivl: 2, S: 2, D: 5.5, sec: 16, maxSec: 7, mp: 1, gf: 2 },
+                { ts: now - 3*DAY, id: actIds[2], gid: 'sc', q: 'again', zone: 'mid', st: 'review', ivl: 1, S: 1, D: 6, sec: 20, maxSec: 9, mp: 2 },
+                { ts: now - 4*DAY, id: actIds[3], gid: 'sc', q: 'partial', zone: 'tail', st: 'review', ivl: 4, S: 4, D: 5, sec: 15, maxSec: 6, mp: 1 }
             );
             // Seed 10 clean review REVLOG entries decreasing 14.0 -> 4.2s (4 entries < 5s -> 40%)
             const cleanSecs = [14.0, 13.2, 11.8, 10.4, 9.0, 7.6, 4.8, 4.6, 4.4, 4.2];
@@ -1487,6 +1508,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
 
     # 4. Real backup import & reload persistence (v: 6 snap)
     if backup_raw:
+        saved_ls = page.evaluate("() => Object.assign({}, localStorage)")
         imp_ok = page.evaluate("(raw) => applySavePayload(raw)", backup_raw)
         page.wait_for_timeout(300)
         page.evaluate("() => { if (window.__flushStorageNow) window.__flushStorageNow(); }")
@@ -1500,6 +1522,11 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         st_after = page.evaluate("() => Object.keys(ST).length")
         snap_v_after = page.evaluate("() => DAILY_STAT.snap ? DAILY_STAT.snap.v : null")
         check("Backup + snap v6 persist across reload", st_after == st_before and snap_v_after == 6, f"st_after={st_after}, snap.v={snap_v_after}")
+
+        page.evaluate("(saved) => { window.__flushStorageNow = null; window.__flushStudyTime = null; if (typeof DIRTY_STORE !== 'undefined') DIRTY_STORE.clear(); if (typeof DIRTY_PENDING_BY_PROFILE !== 'undefined') DIRTY_PENDING_BY_PROFILE.clear(); if (typeof dirtyFlushTimer !== 'undefined' && dirtyFlushTimer) { clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; } if (typeof atomicMirrorTimer !== 'undefined' && atomicMirrorTimer) { clearTimeout(atomicMirrorTimer); atomicMirrorTimer = 0; } localStorage.clear(); for (const [k, v] of Object.entries(saved)) localStorage.setItem(k, v); }", saved_ls)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#board .sq", timeout=10000)
+        page.wait_for_timeout(300)
 
     # 5. Spot Drill toggle & exit (seed active POS_ERR if empty so both ON and OFF are genuinely exercised)
     spot_res = page.evaluate(

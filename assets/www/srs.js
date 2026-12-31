@@ -963,31 +963,30 @@ function seedPosM(){
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
     if(!e.last && (e.ok||0) >= 3){ e.last = now; ch = true; }
   });
+  const stKeysSeed = Object.keys(ST || {});
+  if(stKeysSeed.some(id => id.startsWith('sc_'))){
+    LEGACY_SC_DIVERGED_KEYS.forEach(pk=>{
+      const e = POS_M[pk];
+      if(e && typeof e === 'object' && !e.mv){
+        delete POS_M[pk];
+        ch = true;
+      }
+    });
+  }
   if(!POS_M._m33ScReconciled){
-    const hasLegacySc = Object.keys(ST || {}).some(id => id.startsWith('sc_'));
-    if(hasLegacySc){
-      LEGACY_SC_DIVERGED_KEYS.forEach(pk=>{
-        const e = POS_M[pk];
-        if(e && typeof e === 'object' && !e.mv){
-          delete POS_M[pk];
-          ch = true;
-        }
-      });
-    }
     POS_M._m33ScReconciled = 1;
     ch = true;
   }
+  if(stKeysSeed.some(id => id.startsWith('dr_'))){
+    LEGACY_DR_DIVERGED_KEYS.forEach(pk=>{
+      const e = POS_M[pk];
+      if(e && typeof e === 'object' && !e.mv){
+        delete POS_M[pk];
+        ch = true;
+      }
+    });
+  }
   if(!POS_M._m33DrReconciled){
-    const hasLegacyDr = Object.keys(ST || {}).some(id => id.startsWith('dr_'));
-    if(hasLegacyDr){
-      LEGACY_DR_DIVERGED_KEYS.forEach(pk=>{
-        const e = POS_M[pk];
-        if(e && typeof e === 'object' && !e.mv){
-          delete POS_M[pk];
-          ch = true;
-        }
-      });
-    }
     POS_M._m33DrReconciled = 1;
     ch = true;
   }
@@ -1787,15 +1786,21 @@ function computeConquestStats(now, opts){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
   const activeOnly = !!(opts && opts.activeOnly);
   let activePkSet = null;
+  let activeLineIdSet = null;
   if(activeOnly && typeof ALL !== 'undefined' && Array.isArray(ALL)){
     activePkSet = new Set();
+    activeLineIdSet = new Set();
     for(let i = 0; i < ALL.length; i++){
       const l = ALL[i];
-      if(!l || !Array.isArray(l.keys)) continue;
+      if(!l) continue;
       if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
       if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
-      for(let j = 0; j < l.keys.length; j++){
-        activePkSet.add(l.keys[j]);
+      if(l.id) activeLineIdSet.add(l.id);
+      if(!Array.isArray(l.keys)) continue;
+      const wt = l.side === 'w' ? 0 : 1;
+      const lim = Array.isArray(l.moves) ? l.moves.length : Math.max(0, l.keys.length - 1);
+      for(let j = wt; j < lim; j += 2){
+        if(l.keys[j]) activePkSet.add(l.keys[j]);
       }
     }
   }
@@ -1843,15 +1848,23 @@ function computeConquestStats(now, opts){
   const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object') ? GAME_SCAN : null;
   if(gs){
     if(gs.lapses instanceof Map){
-      gs.lapses.forEach(e => {
+      gs.lapses.forEach((e, mapKey) => {
         if(!e || typeof e !== 'object') return;
+        if(activePkSet){
+          const pk = (typeof e.pk === 'string' && e.pk) ? e.pk : (typeof mapKey === 'string' ? mapKey.replace(/^[wb]\|/, '') : '');
+          if(!pk || !activePkSet.has(pk)) return;
+        }
         otbTotal++;
         if(e.resolved) otbProven++;
       });
     }
     if(gs.hesitations instanceof Map){
-      gs.hesitations.forEach(h => {
+      gs.hesitations.forEach((h, mapKey) => {
         if(!h || typeof h !== 'object') return;
+        if(activePkSet){
+          const pk = (typeof h.pk === 'string' && h.pk) ? h.pk : (typeof mapKey === 'string' ? mapKey.replace(/^[wb]\|/, '') : '');
+          if(!pk || !activePkSet.has(pk)) return;
+        }
         otbTotal++;
         if(h.resolved) otbProven++;
       });
@@ -1865,6 +1878,7 @@ function computeConquestStats(now, opts){
   for(let i = 0; i < rlArr.length; i++){
     const e = rlArr[i];
     if(!e || typeof e !== 'object') continue;
+    if(activeLineIdSet && (typeof e.id !== 'string' || !activeLineIdSet.has(e.id))) continue;
     if(typeof e.ts !== 'number' || !Number.isFinite(e.ts) || e.ts < rlCutoff) continue;
     if(e.flag || e.ovr === 'easy') continue;
     const z = e.zone;
