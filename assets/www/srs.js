@@ -959,8 +959,15 @@ function isAutoPos(pk, now, expMove){
 function seedPosM(){
   let ch = false;
   const now = Date.now();
+  const stKeysSeed = Object.keys(ST || {});
+  const hasSc = stKeysSeed.some(id => id.startsWith('sc_'));
+  const hasDr = stKeysSeed.some(id => id.startsWith('dr_'));
+  const divergedSkip = new Set([
+    ...(hasSc ? LEGACY_SC_DIVERGED_KEYS : []),
+    ...(hasDr ? LEGACY_DR_DIVERGED_KEYS : [])
+  ]);
   Object.keys(POS_ERR).forEach(pk=>{
-    if(pk === '_migrated' || !isSafeMapKey(pk)) return;
+    if(pk === '_migrated' || !isSafeMapKey(pk) || divergedSkip.has(pk)) return;
     const e = POS_ERR[pk];
     if(isPlainObj(e) && (e.streak||0) >= 3 && !hasOwn(POS_M, pk)){
       const s0 = e.streak >= 5 ? 25 : e.streak >= 4 ? 12 : 6;
@@ -975,11 +982,10 @@ function seedPosM(){
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
     if(!e.last && (e.ok||0) >= 3){ e.last = now; ch = true; }
   });
-  const stKeysSeed = Object.keys(ST || {});
-  if(stKeysSeed.some(id => id.startsWith('sc_'))){
+  if(hasSc){
     LEGACY_SC_DIVERGED_KEYS.forEach(pk=>{
       const e = POS_M[pk];
-      if(e && typeof e === 'object' && !e.mv){
+      if(e && typeof e === 'object' && !e.mv && (e.ok || 0) > 0){
         delete POS_M[pk];
         ch = true;
       }
@@ -989,10 +995,10 @@ function seedPosM(){
     POS_M._m33ScReconciled = 1;
     ch = true;
   }
-  if(stKeysSeed.some(id => id.startsWith('dr_'))){
+  if(hasDr){
     LEGACY_DR_DIVERGED_KEYS.forEach(pk=>{
       const e = POS_M[pk];
-      if(e && typeof e === 'object' && !e.mv){
+      if(e && typeof e === 'object' && !e.mv && (e.ok || 0) > 0){
         delete POS_M[pk];
         ch = true;
       }

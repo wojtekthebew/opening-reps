@@ -13061,6 +13061,91 @@ test('Commit C regressions: retryQueuedAt spacing, learn/review interleave, age-
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Commit C regression failed: ' + k));
 });
 
+test('Audit fixup regressions: mergeMaps legacy flag guard & step/s, seedPosM diverged skip & ok===0 preserve, off-snap relearn fill, uiPauseOverride & restart copy', () => {
+  const env = createAppEnv({ deterministicRandom: true });
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const t1 = now - 50000, t2 = now - 10000;
+
+    // 1. P1: complete newer legacy record (hasState && !hasModTs) must NOT resurrect transient FSRS flags,
+    //    while keeping extPending/extFromPly; genuine partial (!hasState) DOES carry step & s.
+    const base = {
+      leg_complete: {
+        state: 'review', reps: 4, ivl: 10, S: 10, D: 5, step: 0, s: 2,
+        partialTs: t1, prePartialD: 4.8, pendingS: 12, partialRun: 1, hardRun: 1,
+        dDay: '2026-12-20', dDayBump: 0.1, warmupPending: 1, postRelearnS: 6, prevIvl: 8, learnTs: t1,
+        extPending: 1, extFromPly: 10, lastRev: t1, modTs: t1
+      },
+      partial_only: {
+        state: 'learning', reps: 2, ivl: 10/1440, S: 0, D: 5.5, step: 1, s: 3, lastRev: t1, modTs: t1
+      }
+    };
+    const inc = {
+      leg_complete: { state: 'review', reps: 5, ivl: 14, S: 14, D: 5.4, lastRev: t2, due: t2 + 14*DAY },
+      partial_only: { reps: 3, due: t2 + 10*MIN, lastRev: t2 }
+    };
+    const merged = mergeMaps(base, inc);
+    const lc = merged.leg_complete;
+    const po = merged.partial_only;
+    const mergeNoResurrect = lc.ivl === 14 && lc.S === 14 &&
+      lc.partialTs === undefined && lc.prePartialD === undefined && lc.pendingS === undefined &&
+      lc.partialRun === undefined && lc.hardRun === undefined && lc.dDay === undefined &&
+      lc.dDayBump === undefined && lc.warmupPending === undefined && lc.postRelearnS === undefined &&
+      lc.prevIvl === undefined && lc.learnTs === undefined &&
+      lc.extPending === 1 && lc.extFromPly === 10;
+    const partialKeepsStepAndS = po.state === 'learning' && po.step === 1 && po.s === 3 && po.D === 5.5;
+
+    // 2. seedPosM skips diverged keys when seeding from POS_ERR and preserves fresh ok===0 wrong-move records
+    const scKey = LEGACY_SC_DIVERGED_KEYS[0];
+    const drKey = LEGACY_DR_DIVERGED_KEYS[0];
+    ST = { sc_3d6: { reps: 3, ivl: 5, state: 'review' }, dr_yug_9bc4: { reps: 3, ivl: 5, state: 'review' } };
+    POS_ERR = { _migrated: 1, [scKey]: { streak: 4, lastOk: now - DAY, moves: {} } };
+    POS_M = { _m33ScReconciled: 1, _m33DrReconciled: 1, [drKey]: { ok: 0, S: 0.5, bad: now - 1000, last: now - 1000 } };
+    seedPosM();
+    const seedSkipChurnOk = !Object.prototype.hasOwnProperty.call(POS_M, scKey);
+    const preserveBadNoMvOk = !!POS_M[drKey] && POS_M[drKey].ok === 0 && POS_M[drKey].bad === now - 1000;
+
+    // 3. pickLine does NOT pull rolled learning cards when snap has 0 open work and only an off-snap relearning card is due
+    const core = ALL.filter(isQueueLine);
+    ST = {}; DAILY_STAT = { day: localDayKey(new Date(now)), streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.tab = 0; S.sel = 'random'; S.subtreeFilter = null; S.struct = 'all'; S.mode = 'drill';
+    S.retryQ = []; S.retryQueuedAt = {}; S.lastId = null; S.learnStreak = 0;
+    const offRelearn = core[0], rolledLearn = core[1], doneSnap = core[2];
+    ST[doneSnap.id] = { state:'review', reps:3, ivl:5, due: nextStudyDayStart(now) + DAY, S:5, D:5, step:0, seen:1, lastRev:now };
+    ST[offRelearn.id] = { state:'relearning', reps:3, ivl:10/1440, due: now - 5*MIN, S:2, D:6, step:0, lapses:1, seen:1, prevIvl:5, postRelearnS:2, lastRev:now - 10*MIN };
+    ST[rolledLearn.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 30*MIN, S:0, D:5, step:0, seen:1, learnTs: now - 40*MIN };
+    DAILY_STAT.snap = { v:6, ids:[doneSnap.id], revIds:[doneSnap.id], newIds:[], newAllow:0, rolled:1, rolledRev:0, rolledLearn:1 };
+    const snapRelPick1 = pickLine(now);
+    const offSnapRelearnDidNotPullRolled = !!snapRelPick1 && snapRelPick1.id === offRelearn.id;
+    // Even if offRelearn is excluded as lastId, rolledLearn must NOT fill when snap itself has no open work
+    S.lastId = offRelearn.id;
+    const snapRelPick2 = pickLine(now);
+    const noRolledAfterRelearn = !snapRelPick2 || snapRelPick2.id !== rolledLearn.id;
+
+    // 4. startLine() and finish() clear S.uiPauseOverride; requestRestartLine(false) copy when !S.graded
+    S.uiPauseOverride = true;
+    S.lastId = null; S.line = core[3]; S.mode = 'drill';
+    startLine(false);
+    const clearedOnStart = S.uiPauseOverride === false;
+    S.uiPauseOverride = true;
+    finish();
+    const clearedOnFinish = S.uiPauseOverride === false;
+    S.mode = 'drill'; S.spotDrill = false; S.intro = false; S.extIntro = false; S.done = false; S.graded = false; S.ungradedReplay = false;
+    S.line = core[3]; S.ply = 1; S.usedHint = true; S.mistakes = 0; S.plyMissed = new Set(); S.plyHinted = new Set();
+    S.restartArmedUntil = now + 5000;
+    requestRestartLine(false);
+    const smartRestartCopyOk = S.msg === 'Restarted line.';
+
+    return {
+      mergeNoResurrect, partialKeepsStepAndS,
+      seedSkipChurnOk, preserveBadNoMvOk,
+      offSnapRelearnDidNotPullRolled, noRolledAfterRelearn,
+      clearedOnStart, clearedOnFinish, smartRestartCopyOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Audit fixup regression failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 }).finally(cleanupSharedMainClasses);

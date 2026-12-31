@@ -2352,11 +2352,13 @@ function wireWorkoutFinishHandlers(idea){
 $('board').addEventListener('pointerdown', e=>{
   if(isTreeOpen()) return;
   if(e.button && e.button !== 0) return;
-  if(S) S.uiPauseOverride = true;
-  if(typeof syncDrillPauseState === 'function') syncDrillPauseState(false);
   if(S.restartArmedUntil) disarmRestartConfirm(false);
   const sqEl = e.target.closest('.sq');
   if(!sqEl) return;
+  if(S && !S.sandbox && userTurn()){
+    S.uiPauseOverride = true;
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState(false);
+  }
   const i = +sqEl.dataset.i;
   const shVirtual = !!(S.workout && S.workout.kind === 'shadow' && S.workout.virtualPos && !S.workout.shadowRevealed);
   const pqArrow = !!(S.workout && S.workout.kind === 'planquiz' && S.workout.cur && S.workout.cur.pqMode === 'arrow' && !S.workout.over);

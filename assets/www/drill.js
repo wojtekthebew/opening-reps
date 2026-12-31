@@ -252,6 +252,7 @@ function resetDrillTransientState(opts){
   S.moveHiddenAt = 0;
   S.linePausedMs = 0;
   S.lineHiddenAt = 0;
+  S.uiPauseOverride = false;
   S.runUndo = null;
   S.isFromRetry = false;
   S.ungradedReplay = false;
@@ -354,7 +355,7 @@ function requestRestartLine(forceFull){
     if(useFull) S.forceFullOnce = true;
     setMsg('', '');
     startLine(false);
-    setMsg('Restarted line from move 1.', '');
+    setMsg(useFull ? 'Restarted line from move 1.' : 'Restarted line.', '');
     render();
     return;
   }
@@ -940,7 +941,7 @@ function pickLine(nowOpt){
     const scopeAll = (TABS[S.tab] && TABS[S.tab].isDueTab)
       ? ALL.filter(l => isQueueLine(l) && passStruct(l) && passSubtree(l))
       : lines;
-    const snapHasOpenWork = reviewDue.length > 0 || scopeAll.some(l => snapSet.has(l.id) && !isNew(l) && isNewLearning(recOf(l)));
+    const snapHasOpenWork = reviewDue.some(l => snapSet.has(l.id)) || scopeAll.some(l => snapSet.has(l.id) && !isNew(l) && isNewLearning(recOf(l)));
     if(snapHasOpenWork){
       const snapDueLearnCnt = reviewDue.filter(l => isNewLearning(recOf(l))).length;
       const openSlots = Math.min(6, allDueLearn.length) - snapDueLearnCnt;
@@ -1175,6 +1176,7 @@ function startLine(fresh){
   S.lastWrong=null; S.firstWrong=null; S.tacDiff='';
   S.runUndo={ lineId:S.line.id, posM:new Map(), posErr:new Map(), pm:new Map(), addedTodayAuto:new Set(), stExisted:!!ST[S.line.id] };
   Object.assign(S,{ply:0,pos:startPos(),selSq:-1,mistakes:0,hint:0,usedHint:false,last:null,done:false,graded:false,flash:-1,planRevealed:false,planOpen:false,planCollapsed:false,autoTo:0,intro:false,extIntro:false,spot:false,startReason:'',lineT0:Date.now()});
+  S.uiPauseOverride = false;
   S.lineHiddenAt = isDrillUiPaused() ? S.lineT0 : 0;
   if(S.mode==='blitz') S.blitz.lineMistake=false;
 
@@ -1816,6 +1818,7 @@ function finish(){
   }
   if(S.mode==='drill') refreshLiveScan();
   if(S.mode==='drill'){
+    S.uiPauseOverride = false;
     cancelAutoNext();
     if(S.autoNext && !S.intro && !S.extIntro && shouldAutoNext){
       const tk = S.token;

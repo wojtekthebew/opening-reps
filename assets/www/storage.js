@@ -696,9 +696,10 @@ function mergeMaps(base, inc){
       }
       const hasState = typeof v.state === 'string' && VALID_ST_STATES.includes(v.state);
       const hasModTs = typeof v.modTs === 'number' && Number.isFinite(v.modTs) && v.modTs > 0;
+      const isPartial = !hasState;
       const isPartialOrLegacy = !hasState || !hasModTs;
-      if(isPartialOrLegacy){
-        const carryFields = ['state','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs'];
+      if(isPartial){
+        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs'];
         for(let i = 0; i < carryFields.length; i++){
           const f = carryFields[i];
           if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];
@@ -706,6 +707,8 @@ function mergeMaps(base, inc){
         if(!hasOwn(v, 'S') && !hasOwn(v, 'ivl') && cur.S !== undefined){
           merged.S = cur.S;
         }
+      }
+      if(isPartialOrLegacy){
         if(!hasOwn(v, 'extPending') && cur.extPending){
           merged.extPending = cur.extPending;
         }
