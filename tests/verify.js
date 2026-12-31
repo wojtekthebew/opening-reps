@@ -8596,29 +8596,37 @@ test('M1 cherry-picks create-2..6: nonCoreHits/blindSpots, loadBalancedFuzzIvl, 
     S.activeGids = origActive;
     rebuildRepertoire();
 
-    // create-3: ANKI_DEFAULTS.loadBalance false, loadBalancedFuzzIvl (2 AM +3h, excludes, earliest tie-break, maxIvl clamp), easyPreviewIvl unfuzzed
+    // create-3: ANKI_DEFAULTS.loadBalance false, loadBalancedFuzzIvl (2 AM +3h, active queue only, excludes, nearest-target tie-break, maxIvl clamp), easyPreviewIvl unfuzzed
     const c3DefaultOff = ANKI_DEFAULTS.loadBalance === false;
     const am2 = new Date(2026, 11, 27, 2, 0, 0).getTime(); // 2 AM -> +3h study-day boundary
     const lo = Math.max(3, Math.floor(10 * 0.9)), hi = Math.ceil(10 * 1.1);
+    const actQ = ALL.filter(isQueueLine);
+    const inactL = ALL.find(l => !isQueueLine(l));
     ST = {};
+    let qIdx = 0;
     for (let k = lo; k <= hi; k++) {
       if (k === 10) continue; // leave day +10 empty -> load 0
-      ST['load_' + k + '_a'] = { state: 'review', reps: 2, ivl: k, S: k, D: 5, due: snapToStudyDay(am2, k), lapses: 0, seen: 1 };
+      ST[actQ[qIdx++].id] = { state: 'review', reps: 2, ivl: k, S: k, D: 5, due: snapToStudyDay(am2, k), lapses: 0, seen: 1 };
     }
-    // Excluded entries on day 10 must NOT count against day 10 load
-    ST['excl_self'] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 1 };
-    ST['excl_bool'] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: true, lapses: 0, seen: 1 };
-    ST['excl_new'] = { state: 'new', reps: 0, ivl: 0, S: 0, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 0 };
-    const pickedDay = loadBalancedFuzzIvl(10, 180, am2, 'excl_self');
+    const exclSelfId = actQ[qIdx++].id;
+    const exclBoolId = actQ[qIdx++].id;
+    const exclNewId = actQ[qIdx++].id;
+    // Excluded entries (self, bool due, new, inactive opening, orphan) on day 10 must NOT count against day 10 load
+    ST[exclSelfId] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 1 };
+    ST[exclBoolId] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: true, lapses: 0, seen: 1 };
+    ST[exclNewId] = { state: 'new', reps: 0, ivl: 0, S: 0, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 0 };
+    if (inactL) ST[inactL.id] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 1 };
+    ST['orphan_dead_day10'] = { state: 'review', reps: 2, ivl: 10, S: 10, D: 5, due: snapToStudyDay(am2, 10), lapses: 0, seen: 1 };
+    const pickedDay = loadBalancedFuzzIvl(10, 180, am2, exclSelfId);
     const clampedDay = loadBalancedFuzzIvl(100, 105, am2, '');
     const huge16 = loadBalancedFuzzIvl(1e16, 0, am2, '');
     const huge308 = loadBalancedFuzzIvl(1e308, 0, am2, '');
     const hugeSpan = loadBalancedFuzzIvl(50000, 100000, am2, '');
-    // Earliest-day tie-break when all lo..hi have load 0
+    // Nearest-target tie-break when all lo..hi have load 0
     ST = {};
     const tieDay = loadBalancedFuzzIvl(10, 180, am2, '');
     const easyUnfuzzed = JSON.stringify(easyPreviewIvl({ state: 'review', reps: 4, ivl: 10, S: 10, D: 5, due: now - DAY, lastRev: now - 10*DAY, lapses: 0, seen: 1 }, now, Object.assign({}, ANKI_DEFAULTS, { loadBalance: true }))) === JSON.stringify(easyPreviewIvl({ state: 'review', reps: 4, ivl: 10, S: 10, D: 5, due: now - DAY, lastRev: now - 10*DAY, lapses: 0, seen: 1 }, now, Object.assign({}, ANKI_DEFAULTS, { loadBalance: false })));
-    const c3Ok = c3DefaultOff && pickedDay === 10 && clampedDay <= 105 && huge16 === 1e16 && huge308 === 1e308 && hugeSpan === 50000 && tieDay === lo && easyUnfuzzed;
+    const c3Ok = c3DefaultOff && !!inactL && pickedDay === 10 && clampedDay <= 105 && huge16 === 1e16 && huge308 === 1e308 && hugeSpan === 50000 && tieDay === 10 && easyUnfuzzed;
 
     // create-4: renderPlanArrows no-fallback on overrideArrows !== undefined + clearTreePreviewState
     const svg = $('planSvg');
@@ -12920,6 +12928,137 @@ test('Commit B regressions: P0 altBranch/posKey, requestRestartLine, blur/focus,
     };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Commit B regression failed: ' + k));
+});
+
+test('Commit C regressions: retryQueuedAt spacing, learn/review interleave, age-fair learningWorkingSet, cooldown fill, global new cap, trunk diversity & active-only loadBalancedFuzzIvl', () => {
+  const env = createAppEnv({ deterministicRandom: true });
+  const res = env.eval(`(() => {
+    const now = Date.now();
+    const core = ALL.filter(isQueueLine);
+    const scCore = core.filter(l => l.gid === 'sc');
+    const drCore = core.filter(l => l.gid === 'dr');
+
+    // 1. Per-card retryQueuedAt spacing (no A -> B -> A ping-pong)
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.tab = 0; S.sel = 'random'; S.subtreeFilter = null; S.struct = 'all'; S.mode = 'drill';
+    S.retryQ = []; S.retryQueuedAt = {}; S.runSeq = 10; S.runsSinceRetry = 5; S.lastId = null; S.learnStreak = 0;
+    const rA = core[0], rB = core[1], rC = core[2], rD = core[3];
+    ST[rA.id] = { state:'learning', reps:1, ivl:10/1440, due: now + 10*MIN, S:0, D:5, step:0, seen:1, learnTs:now };
+    ST[rB.id] = { state:'review', reps:3, ivl:4, due: now - DAY, S:4, D:5, step:0, seen:1, lastRev: now - 5*DAY };
+    ST[rC.id] = { state:'review', reps:3, ivl:4, due: now - DAY, S:4, D:5, step:0, seen:1, lastRev: now - 5*DAY };
+    ST[rD.id] = { state:'review', reps:3, ivl:4, due: now - DAY, S:4, D:5, step:0, seen:1, lastRev: now - 5*DAY };
+    ensureDailySnap(now);
+    enqueueRetry(rA.id); // stamped at runSeq=10
+    S.runSeq = 11; S.lastId = rB.id; // only 1 other card finished since A failed
+    const pickAfter1 = pickLine(now); // even though S.runsSinceRetry is 5, per-card gap is 11-10=1 < 2
+    S.runSeq = 12; S.lastId = rC.id; // 2nd other card finished -> gap 12-10=2 >= 2
+    const pickAfter2 = pickLine(now);
+    const retryGapOk = (!!pickAfter1 && pickAfter1.id !== rA.id) &&
+      (!!pickAfter2 && pickAfter2.id === rA.id) &&
+      !S.retryQ.includes(rA.id) &&
+      !Object.prototype.hasOwnProperty.call(S.retryQueuedAt, rA.id);
+
+    // 2. learnTier <-> normalRevTier 2:1 interleave + sister-line tie-break into normalRevTier
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.retryQ = []; S.retryQueuedAt = {}; S.lastId = null; S.runSeq = 0; S.runsSinceRetry = 0;
+    let sisA = null, sisB = null;
+    for (let i = 0; i < scCore.length && !sisA; i++) {
+      for (let j = i + 1; j < scCore.length; j++) {
+        if (isSisterLine(scCore[i], scCore[j])) { sisA = scCore[i]; sisB = scCore[j]; break; }
+      }
+    }
+    const revNonSis = drCore[0];
+    ST[sisB.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 10*MIN, S:0, D:5, step:0, seen:1, learnTs: now - 20*MIN };
+    ST[revNonSis.id] = { state:'review', reps:4, ivl:6, due: now - DAY, S:6, D:5, step:0, seen:1, lastRev: now - 7*DAY };
+    ensureDailySnap(now);
+    S.learnStreak = 0; S.lastId = null;
+    const pLearn0 = pickLine(now);
+    S.learnStreak = 2; S.lastId = null;
+    const pRevBreak = pickLine(now);
+    S.learnStreak = 0; S.lastId = sisA.id;
+    const pSisBreak = pickLine(now);
+    const interleaveOk = !!sisA && !!sisB &&
+      (!!pLearn0 && pLearn0.id === sisB.id) &&
+      (!!pRevBreak && pRevBreak.id === revNonSis.id) &&
+      (!!pSisBreak && pSisBreak.id === revNonSis.id);
+
+    // 3. Age-fair learningWorkingSet bucket 1 (stale >=2d learnTs or >=1.5d overdue beats newer lower-D)
+    ST = {};
+    const lFreshLowD = core[0], lStaleLearn = core[1], lStaleDue = core[2], lMidStep = core[3];
+    ST[lFreshLowD.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 10*MIN, S:0, D:1.5, step:0, seen:1, learnTs: now - 3600000 };
+    ST[lStaleLearn.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 10*MIN, S:0, D:9.5, step:0, seen:1, learnTs: now - 3*DAY };
+    ST[lStaleDue.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 2*DAY, S:0, D:9.2, step:0, seen:1, learnTs: now - 2*DAY - 1000 };
+    ST[lMidStep.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 5*MIN, S:0, D:8.0, step:1, seen:1, learnTs: now - 3600000 };
+    const wsRes = learningWorkingSet([lFreshLowD, lStaleLearn, lStaleDue, lMidStep], now, 4);
+    const wsOrder = wsRes.wsDueLearn.map(l => l.id);
+    const ageFairOk = wsOrder[0] === lMidStep.id && wsOrder[1] === lStaleLearn.id && wsOrder[2] === lStaleDue.id && wsOrder[3] === lFreshLowD.id;
+
+    // 4. Cooldown slot fill admits overdue rolled learning card without mutating DAILY_STAT.snap.ids
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    S.retryQ = []; S.retryQueuedAt = {}; S.lastId = null; S.learnStreak = 0;
+    const snapLearn = core[4], rolledLearn = core[5];
+    ST[snapLearn.id] = { state:'learning', reps:1, ivl:10/1440, due: now + 10*MIN, S:0, D:5, step:0, seen:1, learnTs: now };
+    ST[rolledLearn.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 30*MIN, S:0, D:5, step:0, seen:1, learnTs: now - 40*MIN };
+    DAILY_STAT.day = localDayKey(new Date(now));
+    DAILY_STAT.snap = { v:6, ids:[snapLearn.id], revIds:[], newIds:[], newAllow:0, rolled:1, rolledRev:0, rolledLearn:1 };
+    const snapIdsBefore = DAILY_STAT.snap.ids.slice();
+    const filledPick = pickLine(now);
+    const snapUnmutated = JSON.stringify(DAILY_STAT.snap.ids) === JSON.stringify(snapIdsBefore);
+    // When snap has NO open work (snapLearn already graduated to tomorrow), do NOT pull rolledLearn
+    ST[snapLearn.id] = { state:'review', reps:2, ivl:1, due: nextStudyDayStart(now) + DAY, S:2, D:5, step:0, seen:1, lastRev: now };
+    const closedPick = pickLine(now);
+    const cooldownFillOk = (!!filledPick && filledPick.id === rolledLearn.id) &&
+      snapUnmutated &&
+      (!closedPick || closedPick.id !== rolledLearn.id);
+
+    // 5. tabLocalNewCap throttles single-opening tab on global dueRev > 30 OR global learning >= 6
+    const scTab = TABS.findIndex(tb => tb && !tb.isDueTab && tb.gid === 'sc');
+    ST = {}; DAILY_STAT = { day:'', streak:0, lastGoalDay:'', bypassDay:'', bonusDay:'', bonusNew:0, snap:null, avgSec:50 };
+    const baseCap0 = tabLocalNewCap(scTab, now);
+    // 6 active learning lines in non-sc opening throttle scTab -> 0 (plus bonus)
+    drCore.slice(0, 6).forEach(l => {
+      ST[l.id] = { state:'learning', reps:1, ivl:10/1440, due: now - 10*MIN, S:0, D:5, step:0, seen:1, learnTs: now };
+    });
+    const capLearn6 = tabLocalNewCap(scTab, now);
+    DAILY_STAT.bonusDay = localDayKey(new Date(now)); DAILY_STAT.bonusNew = 2;
+    const capLearn6Bonus = tabLocalNewCap(scTab, now);
+    // 31 global due reviews in non-sc openings throttle scTab -> 0
+    ST = {}; DAILY_STAT.bonusDay = ''; DAILY_STAT.bonusNew = 0;
+    core.filter(l => l.gid !== 'sc').slice(0, 31).forEach(l => {
+      ST[l.id] = { state:'review', reps:3, ivl:5, due: now - DAY, S:5, D:5, step:0, seen:1, lastRev: now - 6*DAY };
+    });
+    const capRev31 = tabLocalNewCap(scTab, now);
+    const globalCapOk = scTab > 0 && baseCap0 > 0 && capLearn6 === 0 && capLearn6Bonus === 2 && capRev31 === 0;
+
+    // 6. Per-gid anti-sister pickNewLine spreads consecutive new lines across trunks while keeping urgent hits first
+    ST = {}; POS_M = {}; GAME_SCAN = null; S.lastNewByGid = {};
+    const firstDr = pickNewLine(drCore, false, now);
+    noteNewLineRotation(firstDr);
+    const remDr = drCore.filter(l => l.id !== firstDr.id);
+    const secondDr = pickNewLine(remDr, false, now);
+    const hasDiffTrunkDr = remDr.some(l => !isSisterLine(l, firstDr) && sharedPlies(l, firstDr) < 6);
+    const trunkSpreadOk = !!firstDr && !!secondDr && hasDiffTrunkDr &&
+      !isSisterLine(secondDr, firstDr) && sharedPlies(secondDr, firstDr) < 6;
+    // Urgent unseen hit overrides trunk diversity
+    const twinUrgent = remDr.find(l => isSisterLine(l, firstDr)) || remDr[0];
+    GAME_SCAN = { unseenByLineId: new Map([[twinUrgent.id, { count: 3, urgent: true, score: 9.9, lastTs: now, dev: 8, pk: twinUrgent.keys[8] }]]) };
+    const urgentPick = pickNewLine(remDr, false, now);
+    GAME_SCAN = null;
+    const urgentPreservedOk = !!urgentPick && urgentPick.id === twinUrgent.id;
+
+    // 7. loadBalancedFuzzIvl active-only filter + equidistant tie picks smaller k
+    const am2 = new Date(2026, 11, 27, 2, 0, 0).getTime();
+    ST = {};
+    const eqTie = loadBalancedFuzzIvl(10.5, 180, am2, '');
+    const inact = ALL.find(l => !isQueueLine(l));
+    if (inact) ST[inact.id] = { state:'review', reps:2, ivl:10, S:10, D:5, due: snapToStudyDay(am2, 10), lapses:0, seen:1 };
+    ST['dead_orphan_10'] = { state:'review', reps:2, ivl:10, S:10, D:5, due: snapToStudyDay(am2, 10), lapses:0, seen:1 };
+    const stillExact10 = loadBalancedFuzzIvl(10, 180, am2, '');
+    const loadBalOk = eqTie === 10 && stillExact10 === 10;
+
+    return { retryGapOk, interleaveOk, ageFairOk, cooldownFillOk, globalCapOk, trunkSpreadOk, urgentPreservedOk, loadBalOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Commit C regression failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

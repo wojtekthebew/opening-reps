@@ -2130,7 +2130,7 @@ function closeRepCustomizer(){
   const modal = $('repModal'); if(modal) modal.style.display = 'none';
   cancelBlitzRun();
   saveProfileTiers(); savePrefs();
-  S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
+  S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
   rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
   const gmOut = $('gmOut');
   if(gmOut && gmOut.style.display !== 'none' && typeof refreshGameScanAfterChange === 'function'){

@@ -66,10 +66,16 @@ function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
   const load = Object.create(null);
   if(typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)){
-    const ids = Object.keys(ST);
+    const useActive = (typeof ALL !== 'undefined' && Array.isArray(ALL) && ALL.length > 0 && typeof isQueueLine === 'function');
+    const ids = useActive ? ALL.filter(isQueueLine).map(l => l && l.id).filter(Boolean) : Object.keys(ST);
+    const seenIds = useActive ? new Set() : null;
     for(let i = 0; i < ids.length; i++){
       const id = ids[i];
       if(id === excludeLineId) continue;
+      if(seenIds){
+        if(seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
       const r = ST[id];
       if(!r || typeof r !== 'object' || Array.isArray(r)) continue;
       if(!(r.reps > 0) && !(r.lapses > 0) && !r.seen) continue;
@@ -84,11 +90,14 @@ function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
   }
   let bestDay = lo;
   let bestLoad = Infinity;
+  let bestDist = Infinity;
   for(let k = lo; k <= hi; k++){
     const dk = localDayKey(new Date(snapToStudyDay(t, k)));
     const cnt = load[dk] || 0;
-    if(cnt < bestLoad){
+    const dist = Math.abs(k - days);
+    if(cnt < bestLoad || (cnt === bestLoad && dist < bestDist - 1e-9)){
       bestLoad = cnt;
+      bestDist = dist;
       bestDay = k;
     }
   }
@@ -303,6 +312,7 @@ function syncSrsOnLineMoveChange(id, oldM, newM, forceReset){
     delete ST[id];
     if(typeof S !== 'undefined' && S){
       if(Array.isArray(S.retryQ)) S.retryQ = S.retryQ.filter(x => x !== id);
+      if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[id];
       if(S.retryPly && typeof S.retryPly === 'object') delete S.retryPly[id];
       if(S.retryLeft && typeof S.retryLeft === 'object') delete S.retryLeft[id];
       if(S.spotOnly && typeof S.spotOnly.delete === 'function') S.spotOnly.delete(id);
@@ -793,6 +803,7 @@ function overrideLastGrade(mode, opts){
     delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.extPending; delete r.extFromPly;
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
+    if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
     delete S.retryPly[lf.line.id];
     delete S.retryLeft[lf.line.id];
     S.spotOnly.delete(lf.line.id);
@@ -843,6 +854,7 @@ function overrideLastGrade(mode, opts){
     r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
     r.ease = mirrorEaseFromD(r.D);
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
+    if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
     delete S.retryPly[lf.line.id];
     delete S.retryLeft[lf.line.id];
     S.spotOnly.delete(lf.line.id);

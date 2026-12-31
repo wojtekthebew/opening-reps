@@ -34,6 +34,32 @@ const userTurn=()=>{
   return S.line&&!S.done&&!S.graded&&S.ply<S.line.moves.length&&((S.ply%2===0)?'w':'b')===S.line.side;
 };
 
+function enqueueRetry(id){
+  if(!id) return;
+  if(!Array.isArray(S.retryQ)) S.retryQ = [];
+  if(!S.retryQueuedAt || typeof S.retryQueuedAt !== 'object') S.retryQueuedAt = {};
+  if(!S.retryQ.includes(id)) S.retryQ.push(id);
+  S.retryQueuedAt[id] = S.runSeq || 0;
+}
+function dropRetry(id){
+  if(Array.isArray(S.retryQ)) S.retryQ = S.retryQ.filter(x => x !== id);
+  if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[id];
+}
+function sharedPlies(a, b){
+  if(!a || !b || !a.keys || !b.keys) return 0;
+  const minLen = Math.min(a.keys.length, b.keys.length);
+  let same = 0;
+  while(same < minLen && a.keys[same] === b.keys[same]) same++;
+  return same;
+}
+function isSisterLine(a, b){
+  if(!a || !b || a.id === b.id || a.gid !== b.gid || !a.keys || !b.keys) return false;
+  const minLen = Math.min(a.keys.length, b.keys.length);
+  if(minLen < 6) return false;
+  const same = sharedPlies(a, b);
+  return (same / minLen) >= 0.70 || (a.bp > 0 && a.bp === b.bp && a.keys[a.bp] === b.keys[b.bp]);
+}
+
 function penalizeIfDirty(){
   if(S.workout || S.spotDrill || S.ungradedReplay) return;
   if(S.mode==='drill'&&S.line&&!S.graded&&!S.intro&&!S.extIntro&&(S.mistakes>0||S.usedHint)){
@@ -59,10 +85,12 @@ function penalizeIfDirty(){
     if(recBefore.state === 'review' && effQ === 'partial' && remainingUserPlies > 1) effQ = 'again';
     const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true});
     S.graded = true;
+    S.runSeq = (S.runSeq || 0) + 1;
+    S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
     pushRevlog({ts:Date.now(), id:S.line.id, gid:S.line.gid, q:effQ, zone:gr.zone, st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5, sec:elapsedSec, maxSec:slowest?slowest.sec:0, mp:S.plyMissed?S.plyMissed.size:0, ...(gr.maxFail>=2?{gf:gr.maxFail}:{}), abandoned:1});
     const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || (effQ === 'partial' && (r.early || r.warmup)));
     if(!gr.isHesitation){
-      if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+      enqueueRetry(S.line.id);
       if(touched.size) S.retryPly[S.line.id] = Math.min(...touched);
       if(keptSched){ S.spotOnly.add(S.line.id); S.retryLeft[S.line.id] = 1; }
       else { S.spotOnly.delete(S.line.id); delete S.retryLeft[S.line.id]; }
@@ -232,6 +260,7 @@ function resetDrillTransientState(opts){
   S.extIntro = false;
   if(opts && opts.clearRetries){
     S.retryQ = [];
+    S.retryQueuedAt = {};
     S.retryPly = {};
     S.retryLeft = {};
     S.spotOnly = new Set();
@@ -607,22 +636,32 @@ function retryScopeLines(t){
 function tabLocalNewCap(tabIdx, now){
   const tb = TABS[tabIdx], t = now || Date.now();
   const isDueTab = !!(tb && tb.isDueTab);
-  if(isDueTab && typeof effectiveNewCap === 'function') return effectiveNewCap();
+  if(isDueTab && typeof effectiveNewCap === 'function') return effectiveNewCap(t);
   const baseNewCap = getDailyNewCap();
   const lines = tabLines(tabIdx);
   const tabDueRev = isDueTab ? queueDueReviews(t).length : lines.filter(l=>!isNew(l) && isDue(l,t)).length;
-  const autoCap = tabDueRev > 30 ? 0 : (tabDueRev > 15 ? Math.ceil(baseNewCap/2) : baseNewCap);
-  return autoCap + getTodayNewBonus();
+  const globalDueRev = (!isDueTab && typeof queueDueReviews === 'function') ? queueDueReviews(t).length : tabDueRev;
+  const globalLearning = !isDueTab ? ALL.filter(l=>isQueueLine(l) && !isNew(l) && isNewLearning(recOf(l))).length : 0;
+  const autoCap = (tabDueRev > 30 || globalDueRev > 30 || globalLearning >= 6) ? 0 : (tabDueRev > 15 ? Math.ceil(baseNewCap/2) : baseNewCap);
+  return autoCap + getTodayNewBonus(t);
 }
 function learningWorkingSet(lines, now, limit){
   const lim = limit || 6;
   const activeLearn = lines.filter(l=>!isNew(l) && isNewLearning(recOf(l)));
   const dueLearn = activeLearn.filter(l=>isDue(l, now));
+  const bucketOf = r => {
+    if((r.step||0) > 0 || (r.partialRun||0) > 0) return 0;
+    if((r.learnTs > 0 && (now - r.learnTs) >= 2 * DAY) || (r.due > 0 && (now - r.due) >= 1.5 * DAY)) return 1;
+    return 2;
+  };
   const ranked = dueLearn.slice().sort((a,b)=>{
     const ra = recOf(a), rb = recOf(b);
-    const pa = ((ra.step||0) > 0 || (ra.partialRun||0) > 0) ? 0 : 1;
-    const pb = ((rb.step||0) > 0 || (rb.partialRun||0) > 0) ? 0 : 1;
+    const pa = bucketOf(ra), pb = bucketOf(rb);
     if(pa !== pb) return pa - pb;
+    if(pa === 1){
+      const ta = ra.learnTs || ra.due || 0, tb = rb.learnTs || rb.due || 0;
+      if(ta !== tb) return ta - tb;
+    }
     const da = (ra.D || 5), db = (rb.D || 5);
     if(Math.abs(da - db) > 0.001) return da - db;
     const la = (ra.lapses || 0), lb = (rb.lapses || 0);
@@ -733,6 +772,8 @@ function noteNewLineRotation(line){
   nr.lastSide = side;
   nr.focusStreak[side] = isFocused ? Math.min(2, cur + 1) : 0;
   if(line.gid){
+    if(!S.lastNewByGid || typeof S.lastNewByGid !== 'object') S.lastNewByGid = {};
+    S.lastNewByGid[line.gid] = line.id;
     nr.recentNewGids = [line.gid].concat(nr.recentNewGids.filter(g => g !== line.gid)).slice(0, 32);
   }
   if(typeof savePrefs === 'function') savePrefs();
@@ -753,10 +794,39 @@ function pickNewLine(newPool, isMixed, now){
     byGid.get(gid).push(l);
   }
   byGid.forEach(arr => arr.sort((a, b) => compareNewLines(a, b, t, scoreCache)));
+  const pickDiverseInGid = (arr, gid) => {
+    if(!arr || !arr.length) return null;
+    const topSc = scoreCache.get(arr[0].id);
+    if(topSc && topSc.urgent) return arr[0];
+    let prevLine = null;
+    const lastIdInGid = (S && S.lastNewByGid && typeof S.lastNewByGid === 'object' && Object.prototype.hasOwnProperty.call(S.lastNewByGid, gid)) ? S.lastNewByGid[gid] : '';
+    if(lastIdInGid && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+      prevLine = ALL.find(x => x && x.id === lastIdInGid && x.gid === gid && x.keys) || null;
+    }
+    if(!prevLine && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+      let bestTs = 0;
+      for(let i = 0; i < ALL.length; i++){
+        const xl = ALL[i];
+        if(!xl || xl.gid !== gid || !xl.keys) continue;
+        const r = (typeof ST !== 'undefined' && ST) ? ST[xl.id] : null;
+        const ts = (r && typeof r.learnTs === 'number' && Number.isFinite(r.learnTs)) ? r.learnTs : 0;
+        if(ts > bestTs){ bestTs = ts; prevLine = xl; }
+      }
+    }
+    if(prevLine && prevLine.keys){
+      const trunkDiff = arr.find(l => !isSisterLine(l, prevLine) && sharedPlies(l, prevLine) < 6);
+      if(trunkDiff) return trunkDiff;
+      const nonSis = arr.find(l => !isSisterLine(l, prevLine));
+      if(nonSis) return nonSis;
+    }
+    return arr[0];
+  };
   if(!isMixed || byGid.size <= 1){
-    const sorted = byGid.size === 1
-      ? [...byGid.values()][0]
-      : newPool.slice().sort((a, b) => compareNewLines(a, b, t, scoreCache));
+    if(byGid.size === 1){
+      const gid = [...byGid.keys()][0];
+      return pickDiverseInGid(byGid.get(gid), gid);
+    }
+    const sorted = newPool.slice().sort((a, b) => compareNewLines(a, b, t, scoreCache));
     return sorted[0] || null;
   }
   const nr = ensureNewRot();
@@ -812,7 +882,7 @@ function pickNewLine(newPool, isMixed, now){
     return String(ga).localeCompare(String(gb));
   });
   const chosenGid = rankedGids[0];
-  return (byGid.get(chosenGid) && byGid.get(chosenGid)[0]) || null;
+  return pickDiverseInGid(byGid.get(chosenGid), chosenGid);
 }
 function pickLine(nowOpt){
   if(S.mode==='blitz') return pickBlitzLine();
@@ -829,20 +899,27 @@ function pickLine(nowOpt){
   if(S.retryQ.length){
     S.retryQ = S.retryQ.filter(id=>{
       const l = byId.get(id) || ALL.find(x=>x.id===id);
-      if(!l){ delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id]; return false; }
+      if(!l){ if(S.retryQueuedAt) delete S.retryQueuedAt[id]; delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id]; return false; }
       const r = recOf(l);
       if(!isNew(l) && r.due <= now){
-        delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id];
+        if(S.retryQueuedAt) delete S.retryQueuedAt[id]; delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id];
         return false;
       }
       return true;
     });
   }
   const popRetry = (minGap) => {
-    if(!S.retryQ.length || S.runsSinceRetry < minGap) return null;
-    const idx = S.retryQ.findIndex(id=>id!==S.lastId && byId.has(id));
+    if(!S.retryQ.length) return null;
+    const seq = S.runSeq || 0;
+    const idx = S.retryQ.findIndex(id=>{
+      if(id === S.lastId || !byId.has(id)) return false;
+      return (S.retryQueuedAt && Object.prototype.hasOwnProperty.call(S.retryQueuedAt, id))
+        ? ((seq - S.retryQueuedAt[id]) >= minGap)
+        : ((S.runsSinceRetry || 0) >= minGap);
+    });
     if(idx>=0){
       const rid = S.retryQ.splice(idx,1)[0];
+      if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[rid];
       S.runsSinceRetry = 0;
       S.isFromRetry = true;
       return byId.get(rid);
@@ -858,7 +935,27 @@ function pickLine(nowOpt){
   const newIdSet = new Set((snap && snap.newIds) || []);
   const snapSet = (!S.subtreeFilter && snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
   if(snapSet){
+    const allDueLearn = lines.filter(l => !isNew(l) && isDue(l, now) && isNewLearning(recOf(l)));
     reviewDue = reviewDue.filter(l => snapSet.has(l.id) || recOf(l).state === 'relearning' || !!recOf(l).extPending);
+    const scopeAll = (TABS[S.tab] && TABS[S.tab].isDueTab)
+      ? ALL.filter(l => isQueueLine(l) && passStruct(l) && passSubtree(l))
+      : lines;
+    const snapHasOpenWork = reviewDue.length > 0 || scopeAll.some(l => snapSet.has(l.id) && !isNew(l) && isNewLearning(recOf(l)));
+    if(snapHasOpenWork){
+      const snapDueLearnCnt = reviewDue.filter(l => isNewLearning(recOf(l))).length;
+      const openSlots = Math.min(6, allDueLearn.length) - snapDueLearnCnt;
+      if(openSlots > 0){
+        const rolledDueLearn = allDueLearn.filter(l => !snapSet.has(l.id));
+        const fill = learningWorkingSet(rolledDueLearn, now, openSlots).wsDueLearn;
+        const have = new Set(reviewDue.map(l => l.id));
+        for(let i = 0; i < fill.length; i++){
+          if(!have.has(fill[i].id)){
+            reviewDue.push(fill[i]);
+            have.add(fill[i].id);
+          }
+        }
+      }
+    }
   }
   const wsAll = learningWorkingSet(lines, now, 6);
   const ws = learningWorkingSet(reviewDue.filter(l => !newIdSet.has(l.id)), now, 6);
@@ -873,18 +970,23 @@ function pickLine(nowOpt){
   }
   if(reviewDue.length>1) reviewDue=reviewDue.filter(l=>l.id!==S.lastId);
   const lastLineObj = S.lastId ? ALL.find(x=>x.id===S.lastId) : null;
-  const isSisterLine = (a, b) => {
-    if(!a || !b || a.id===b.id || a.gid!==b.gid || !a.keys || !b.keys) return false;
-    const minLen = Math.min(a.keys.length, b.keys.length);
-    if(minLen < 6) return false;
-    let same = 0;
-    while(same < minLen && a.keys[same] === b.keys[same]) same++;
-    return (same / minLen) >= 0.70 || (a.bp > 0 && a.bp === b.bp && a.keys[a.bp] === b.keys[b.bp]);
-  };
   if(reviewDue.length>0){
     const relearnTier = reviewDue.filter(l => recOf(l).state === 'relearning');
-    const learnTier = reviewDue.filter(l => isNewLearning(recOf(l)) || !!recOf(l).extPending);
-    const activeTier = relearnTier.length ? relearnTier : (learnTier.length ? learnTier : reviewDue);
+    const learnTier = reviewDue.filter(l => recOf(l).state !== 'relearning' && (isNewLearning(recOf(l)) || !!recOf(l).extPending));
+    const normalRevTier = reviewDue.filter(l => recOf(l).state !== 'relearning' && !isNewLearning(recOf(l)) && !recOf(l).extPending);
+    let activeTier;
+    if(relearnTier.length){
+      const relearnOnlySister = lastLineObj && !relearnTier.some(l => !isSisterLine(l, lastLineObj)) && normalRevTier.some(l => !isSisterLine(l, lastLineObj));
+      activeTier = relearnOnlySister ? normalRevTier : relearnTier;
+    } else if(learnTier.length){
+      const needRevBreak = normalRevTier.length > 0 && (
+        (S.learnStreak || 0) >= 2 ||
+        (lastLineObj && !learnTier.some(l => !isSisterLine(l, lastLineObj)) && normalRevTier.some(l => !isSisterLine(l, lastLineObj)))
+      );
+      activeTier = needRevBreak ? normalRevTier : learnTier;
+    } else {
+      activeTier = reviewDue;
+    }
     const interleave = !!(TABS[S.tab] && TABS[S.tab].isDueTab && activeTier.length > 2);
     const rg = S.recentGids || [];
     const hasAlt = activeTier.some(l => !isSisterLine(l, lastLineObj));
@@ -894,7 +996,7 @@ function pickLine(nowOpt){
     activeTier.sort((a,b)=>scoreOf(b)-scoreOf(a));
     const nonSister = hasAlt ? activeTier.filter(l => !isSisterLine(l, lastLineObj)) : activeTier;
     const topPool = nonSister.length ? nonSister : activeTier;
-    const sliceN = relearnTier.length ? Math.min(2, topPool.length) : Math.min(4, topPool.length);
+    const sliceN = (activeTier === relearnTier && relearnTier.length) ? Math.min(2, topPool.length) : Math.min(4, topPool.length);
     const top = topPool.slice(0, sliceN);
     return top[Math.floor(Math.random()*top.length)];
   }
@@ -1512,20 +1614,20 @@ function finish(){
   let shouldAutoNext = false;
   S.planRevealed = (S.mode==='learn' || !S.recallMode);
   if(S.mode==='drill' && !S.graded && S.intro){
-    S.graded=true; S.runsSinceRetry++;
+    S.graded=true; S.runsSinceRetry++; S.runSeq = (S.runSeq || 0) + 1; S.learnStreak = 0;
     const cfg = ankiCfg(), now = Date.now();
     const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,S:0,D:5.0,ease:2.5,due:0,lastRev:0,lapses:0,s:0,state:'new',step:0,leech:0});
     bumpNewToday(S.line.id);
     if(S.sel === 'random' && isQueueLine(S.line) && S.line.id !== (S.newRot && S.newRot.lastLineId)) noteNewLineRotation(S.line);
     r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); delete r.dDay; delete r.dDayBump; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
-    if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+    enqueueRetry(S.line.id);
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     beep('ok'); haptic(20);
     S.planRevealed=true;
     S.lastFinish={mode:'intro', line:S.line, elapsedSec, cleanCnt:totalUser, totalUser, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto};
     setMsg('Moves seen — warm-up soon, then a '+cfg.learnSteps[0]+'m full lock-in check.','ok');
   } else if(S.mode==='drill' && !S.graded && S.extIntro){
-    S.graded=true; S.runsSinceRetry++;
+    S.graded=true; S.runsSinceRetry++; S.runSeq = (S.runSeq || 0) + 1; S.learnStreak = 0;
     const cfg = ankiCfg(), now = Date.now();
     const r = ST[S.line.id];
     if(r){
@@ -1537,7 +1639,7 @@ function finish(){
       r.due = now + cfg.learnSteps[0] * MIN;
       save();
     }
-    if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+    enqueueRetry(S.line.id);
     delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     beep('ok'); haptic(20);
@@ -1562,7 +1664,7 @@ function finish(){
         slowestMove, highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto
       };
     } else {
-    S.runsSinceRetry++;
+    S.runsSinceRetry++; S.runSeq = (S.runSeq || 0) + 1;
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     if(S.spotOnly.has(S.line.id) && S.isFromRetry){
       S.spotOnly.delete(S.line.id);
@@ -1578,7 +1680,7 @@ function finish(){
           const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
           if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
           S.retryLeft[S.line.id]=rem;
-          if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+          enqueueRetry(S.line.id);
           S.spotOnly.add(S.line.id);
           setMsg('Still shaky — queued one more slip retry.','bad');
         } else {
@@ -1620,6 +1722,7 @@ function finish(){
       const nowAllAuto = userPlies.length > 0 && userPlies.every(p => isAutoPos(S.line.keys && S.line.keys[p], nowFinish, S.line.moves && S.line.moves[p]));
       const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
       const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc});
+      S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
       const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : ''));
       const revlogIdx = pushRevlog({
         ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
@@ -1646,7 +1749,7 @@ function finish(){
       const nextPhrase = nextWhen === 'tomorrow' ? 'tomorrow' : ('in ' + nextWhen);
       if(q==='good'){
         beep('ok'); haptic(20);
-        S.retryQ = S.retryQ.filter(id=>id!==S.line.id);
+        dropRetry(S.line.id);
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
         const isMatureClean = !r.warmup && !r.retryCleared && (r.early || (r.state==='review' && (r.reps||0)>=3));
         S.planCollapsed = isMatureClean;
@@ -1662,14 +1765,14 @@ function finish(){
         }
       } else if(gr.isHesitation){
         beep('ok'); haptic(14);
-        S.retryQ = S.retryQ.filter(id=>id!==S.line.id);
+        dropRetry(S.line.id);
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
         S.planCollapsed = true;
         shouldAutoNext = false;
         if(r.sameDayRepeat) setMsg(gr.reason+' (same-day practice — schedule kept)','info');
         else setMsg(gr.reason+' — next review '+nextPhrase,'info');
       } else {
-        if(!S.retryQ.includes(S.line.id)) S.retryQ.push(S.line.id);
+        enqueueRetry(S.line.id);
         const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
         if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
         const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || (q === 'partial' && (r.early || r.warmup)));

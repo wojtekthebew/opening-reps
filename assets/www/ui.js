@@ -214,7 +214,7 @@ function resetAllSrsData(){
   ST={}; POS_M={}; POS_ERR={_migrated:1}; REVLOG=[];
   DAILY_STAT.snap=null; DAILY_STAT.bypassDay=''; DAILY_STAT.streak=0; DAILY_STAT.lastGoalDay=''; DAILY_STAT.bonusDay=''; DAILY_STAT.bonusNew=0; DAILY_STAT.done=0; DAILY_STAT.avgSec=50;
   if(typeof defaultWorkoutRec==='function') WORKOUT_REC = defaultWorkoutRec();
-  S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
+  S.retryQ=[]; S.retryQueuedAt={}; S.runSeq=0; S.runsSinceRetry=0; S.learnStreak=0; S.lastNewByGid={}; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.lastFinish=null; S.runUndo=null;
   S.uiPauseOverride=false;
   S.todayDay=''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
@@ -1102,7 +1102,7 @@ function renderActiveMixChips(){
     `</div>`;
   const applyChange = () => {
     penalizeIfDirty();
-    S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
+    S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
     savePrefs(); rebuildRepertoire(); refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
     if($('gmOut') && $('gmOut').style.display !== 'none') refreshGameScanAfterChange();
     if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
@@ -1867,7 +1867,7 @@ function switchProfile(pid){
   scheduleNativeMirror();
   abortGameFetch();
   if($('gmFetchBtn')) $('gmFetchBtn').disabled = false;
-  S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
+  S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryQueuedAt={}; S.runSeq=0; S.runsSinceRetry=0; S.learnStreak=0; S.lastNewByGid={}; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
   S.newRot = { lastSide:'', focusStreak:{w:0,b:0}, recentNewGids:[], lastLineId:'' };
   S.mode='drill';
   if(document.querySelectorAll){
@@ -3208,7 +3208,7 @@ $('clearPatchBtn').addEventListener('click',async()=>{
     if($('blitzHud')) $('blitzHud').style.display='none';
     if($('blitzOver')) $('blitzOver').style.display='none';
   }
-  S.retryQ=[]; S.retryPly={}; S.retryLeft={};
+  S.retryQ=[]; S.retryQueuedAt={}; S.retryPly={}; S.retryLeft={};
   if(S.spotOnly && S.spotOnly.clear) S.spotOnly.clear();
   if(typeof clearSubtreeFilter==='function') clearSubtreeFilter(); else S.subtreeFilter=null;
   S.treePath=[]; clearTreePreviewState();

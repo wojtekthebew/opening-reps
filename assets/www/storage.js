@@ -1485,7 +1485,7 @@ let S={
   gmFilter:{speeds:GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false},
   newRot:{lastSide:'', focusStreak:{w:0, b:0}, recentNewGids:[], lastLineId:''},
   theme:0,
-  retryQ:[], runsSinceRetry:0, recentGids:[],
+  retryQ:[], retryQueuedAt:{}, runSeq:0, runsSinceRetry:0, learnStreak:0, lastNewByGid:{}, recentGids:[],
   sandbox:false, sbSpar:false, sbBasePos:null, sbBasePly:0, sbHist:[], sbPly:0, sbSelSq:-1, sbEngineOn:true, flipped:false, altBranch:null,
   blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false},
   workout:null
@@ -1790,6 +1790,11 @@ async function applySavePayload(raw){
   }
   if(replacing){
     S.retryQ = [];
+    S.retryQueuedAt = {};
+    S.runSeq = 0;
+    S.runsSinceRetry = 0;
+    S.learnStreak = 0;
+    S.lastNewByGid = {};
     S.retryPly = {};
     S.retryLeft = {};
     if(S.spotOnly && typeof S.spotOnly.clear === 'function') S.spotOnly.clear();
