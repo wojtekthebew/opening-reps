@@ -115,6 +115,20 @@ function snapshotRunUndo(kind, key){
     }
   }
 }
+function restoreUndoLinePm(lineId, pmMap, stExisted){
+  if(!lineId || !pmMap || !pmMap.size) return false;
+  const r = ST[lineId];
+  if(!r) return false;
+  pmMap.forEach((val, pk) => {
+    if(val === null){ if(r.pm) delete r.pm[pk]; }
+    else { r.pm = r.pm || {}; r.pm[pk] = val; }
+  });
+  if(r.pm && !Object.keys(r.pm).length) delete r.pm;
+  if(!stExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && (!r.pm || !Object.keys(r.pm).length)){
+    delete ST[lineId];
+  }
+  return true;
+}
 function rollbackRunUndo(){
   const u = S.runUndo;
   if(!u || S.graded) return;
@@ -126,19 +140,7 @@ function rollbackRunUndo(){
     if(val === null) delete POS_ERR[key];
     else POS_ERR[key] = val;
   });
-  if(u.lineId && u.pm.size){
-    const r = ST[u.lineId];
-    if(r){
-      u.pm.forEach((val, pk) => {
-        if(val === null){ if(r.pm) delete r.pm[pk]; }
-        else { r.pm = r.pm || {}; r.pm[pk] = val; }
-      });
-      if(r.pm && !Object.keys(r.pm).length) delete r.pm;
-      if(!u.stExisted && (r.reps||0)===0 && !(r.lapses>0) && !r.seen && (!r.pm || !Object.keys(r.pm).length)){
-        delete ST[u.lineId];
-      }
-    }
-  }
+  const pmRestored = restoreUndoLinePm(u.lineId, u.pm, u.stExisted);
   if(u.addedTodayAuto && u.addedTodayAuto.size && S.todayNewAutoPks){
     u.addedTodayAuto.forEach(pk => S.todayNewAutoPks.delete(pk));
   }
@@ -146,7 +148,7 @@ function rollbackRunUndo(){
   S.lineNewAuto = 0;
   if(u.posM.size) savePosM();
   if(u.posErr.size) savePosErr();
-  if(u.pm.size) save();
+  if(pmRestored) save();
   S.runUndo = null;
 }
 function clearMisclickUndo(noRender){
@@ -899,6 +901,7 @@ function pickNewLine(newPool, isMixed, now){
   return pickDiverseInGid(byGid.get(chosenGid), chosenGid);
 }
 function pickLine(nowOpt){
+  S._emptyPickReason = '';
   if(S.mode==='blitz') return pickBlitzLine();
   const lines=tabLines(S.tab), now=nowOpt||Date.now();
   if(S.sel!=='random'){
@@ -1054,7 +1057,12 @@ function pickLine(nowOpt){
           : (otherLearned.length ? otherLearned
             : (learned.length ? learned
               : (otherAny.length ? otherAny : (newCapBlocked ? [] : lines)))))));
-  if(!pool.length) return null;
+  if(!pool.length){
+    if(lines.length > 0 && newCapBlocked){
+      S._emptyPickReason = !budgetOk ? 'budget_cap' : 'new_cap';
+    }
+    return null;
+  }
   const w=pool.map(l=>{
     const r=recOf(l);
     const curS = Math.max(0.5, r.S || r.ivl || 1);
@@ -1066,9 +1074,9 @@ function pickLine(nowOpt){
   return pool[pool.length-1];
 }
 
-function isDrillUiPaused(){
+function isDrillUiPaused(ignoreSandbox){
   if(typeof document !== 'undefined' && document.visibilityState === 'hidden') return true;
-  if(S && S.sandbox) return true;
+  if(!ignoreSandbox && S && S.sandbox) return true;
   const hardIds = ['repModal','helpModal','profileModal','workoutSheet','promoModal','treePanel'];
   for(let i = 0; i < hardIds.length; i++){
     const el = (typeof $ === 'function') ? $(hardIds[i]) : null;
@@ -1192,7 +1200,14 @@ function startLine(fresh, opts){
     S.plyFailCnt={}; S.plyHintLevel={}; S.runUndo=null; S.startReason=''; S.lastWrong=null; S.firstWrong=null;
     S.runPreLive=[]; S.runPreAllAuto=false; S.runNewAutoPks=new Set();
     if(S.mode==='blitz') cancelBlitzRun();
-    setMsg('No lines in this tab yet — add lines via AI Sync, PGN Study, or Sandbox.','info');
+    const emptyReason = S._emptyPickReason || '';
+    S._emptyPickReason = '';
+    const emptyMsg = emptyReason === 'budget_cap'
+      ? "Today's study time goal is reached and no learned lines exist in this tab yet — tap Keep Going above or browse in Learn mode."
+      : (emptyReason === 'new_cap'
+        ? 'Daily new-line cap reached for this tab — tap +3 new today above, practice another tab, or browse in Learn mode.'
+        : 'No lines in this tab yet — add lines via AI Sync, PGN Study, or Sandbox.');
+    setMsg(emptyMsg,'info');
     render(); return;
   }
   S.lastId=S.line.id; S.token++;
@@ -2033,7 +2048,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const altRec = recOf(alt.line);
       const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
       const canAutoSwitch = !S.workout && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
-        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && altScopeOk && passSubtree(alt.line) && (!S.hideName || alt.transposed) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
+        (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && altScopeOk && passSubtree(alt.line) && (!S.hideName || alt.transposed) && (!alt.transposed || (S.mistakes === 0 && !S.usedHint)) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
       if(canAutoSwitch){
         S.altBranch=null;
         dismissPromoModal();
@@ -2059,7 +2074,10 @@ function attemptMove(fromSq, toSq, chosenPromo){
           S.mistakes = S.plyMissed.size; S.usedHint = S.plyHinted.size > 0;
         }
         captureRunPreSnapshots(S.line, Date.now(), alt.transposed ? (alt.nextPly - 1) : S.autoTo, { preserveSharedPreAuto: !alt.transposed, sharedBeforePly: alt.nextPly - 1 });
-        const prevUndo = (!alt.transposed && S.runUndo) ? S.runUndo : null;
+        if(S.runUndo && S.runUndo.lineId && S.runUndo.pm && S.runUndo.pm.size){
+          if(restoreUndoLinePm(S.runUndo.lineId, S.runUndo.pm, S.runUndo.stExisted)) save();
+        }
+        const prevUndo = S.runUndo;
         S.runUndo={
           lineId:S.line.id,
           posM: prevUndo && prevUndo.posM instanceof Map ? prevUndo.posM : new Map(),
@@ -2068,6 +2086,19 @@ function attemptMove(fromSq, toSq, chosenPromo){
           addedTodayAuto: prevUndo && prevUndo.addedTodayAuto instanceof Set ? prevUndo.addedTodayAuto : new Set(),
           stExisted:!!ST[S.line.id]
         };
+        if(!alt.transposed && S.mode === 'drill' && !S.ungradedReplay && S.plyMissed && S.plyMissed.size > 0){
+          let pmTransferred = false;
+          for(const mp of S.plyMissed){
+            if(mp < alt.nextPly - 1){
+              snapshotRunUndo('pm', mp);
+              const rSw = ST[S.line.id] || (ST[S.line.id] = {reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0});
+              rSw.pm = rSw.pm || {};
+              rSw.pm[mp] = (rSw.pm[mp] || 0) + ((S.plyFailCnt && S.plyFailCnt[mp]) || 1);
+              pmTransferred = true;
+            }
+          }
+          if(pmTransferred) save();
+        }
         S.lastWrong=null; S.tacDiff='';
         if(alt.transposed || (S.firstWrong && S.firstWrong.ply >= alt.nextPly - 1)) S.firstWrong=null;
         setMsg('✅ '+alt.line.sans[S.ply]+tagTr+alt.line.n+'")','ok');
@@ -3337,11 +3368,16 @@ function applyCurveballFallbackDeviation(w, reason){
 function scheduleCurveballOppFallback(w){
   clearCurveballTimers();
   if(!w || w.over || !w.cb || w.cb.roundDone) return;
+  if(w.cb.waitingEvalBefore && typeof SF_CB_JOB !== 'undefined' && SF_CB_JOB) return;
   const tk = S.token;
   const delay = (typeof SF_LOAD_FAILED !== 'undefined' && SF_LOAD_FAILED) ? 160 : Math.max(200, (w.cfg && typeof w.cfg.sfTimeoutMs === 'number') ? w.cfg.sfTimeoutMs : 2800);
   w.cbOppTimerId = setTimeout(() => {
     if(S.workout !== w || w.over || tk !== S.token || !S.sandbox || !w.cb || w.cb.roundDone) return;
     w.cbOppTimerId = 0;
+    if((typeof SF_CB_JOB !== 'undefined' && SF_CB_JOB) || (typeof document !== 'undefined' && document.visibilityState === 'hidden') || (typeof isDrillUiPaused === 'function' && isDrillUiPaused(true))){
+      scheduleCurveballOppFallback(w);
+      return;
+    }
     const cur = sbCurrentPos();
     if(cur.turn === w.cb.userSide) return;
     const mv = pickCurveballFallbackOppMove(cur);
@@ -3376,6 +3412,8 @@ function commitCurveballRec(w){
   const cb = w.cb;
   const prevCbRuns = WORKOUT_REC.cbRuns || 0;
   const prevCbHeldBest = WORKOUT_REC.cbHeldBest || 0;
+  const curBestCp = (typeof WORKOUT_REC.cbBestCp === 'number' && Number.isFinite(WORKOUT_REC.cbBestCp)) ? WORKOUT_REC.cbBestCp : 0;
+  const hadEvalPb = prevCbRuns > 0 && curBestCp > -9999 && !(prevCbHeldBest === 0 && curBestCp === 0);
   WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
   WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
   if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
@@ -3387,11 +3425,13 @@ function commitCurveballRec(w){
   }
   const hasEvalScore = (cb.evalSource === 'stockfish' || cb.evalSource === 'terminal');
   if(cb.held && hasEvalScore && cb.deltaCp !== null){
-    const roundedDelta = Math.max(-9999, Math.min(9999, Math.round(cb.deltaCp)));
-    if(prevCbRuns === 0 || (prevCbHeldBest === 0 && (WORKOUT_REC.cbBestCp || 0) === 0) || roundedDelta > (WORKOUT_REC.cbBestCp || 0)){
+    const roundedDelta = Math.max(-9998, Math.min(9999, Math.round(cb.deltaCp)));
+    if(!hadEvalPb || roundedDelta > curBestCp){
       WORKOUT_REC.cbBestCp = roundedDelta;
       pbNew = true;
     }
+  } else if(cb.held && !hadEvalPb){
+    WORKOUT_REC.cbBestCp = -9999;
   }
   w.pbNew = pbNew;
   if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
@@ -3957,6 +3997,9 @@ function startWorkout(kind, cfg){
             cbState.evalBefore = curveballScoreToUserCp(pv1, cand.afterPos.turn, cand.side);
             woRef.evalBefore = cbState.evalBefore;
           }
+          if(!woRef.over && S.sandbox && !cbState.roundDone && sbCurrentPos().turn !== cbState.userSide){
+            scheduleCurveballOppFallback(woRef);
+          }
         });
         if(!started) cbState.waitingEvalBefore = false;
       }
@@ -4042,7 +4085,15 @@ function exitWorkout(silent){
   S.token++;
   S.workout = null;
   if(was.kind === 'curveball'){
-    if(was.cb){ was.cb.waitingEvalBefore = false; was.cb.waitingEval = false; }
+    if(was.cb){
+      if(was.over && was.cb.waitingEval){
+        was.cb.waitingEval = false;
+        was.cb.evalSource = 'unavailable';
+        commitCurveballRec(was);
+      }
+      was.cb.waitingEvalBefore = false;
+      was.cb.waitingEval = false;
+    }
     if(typeof stopSandboxEngine === 'function') stopSandboxEngine(true);
     exitSandbox(true);
     if(typeof was.prevSbEngineOn === 'boolean') S.sbEngineOn = was.prevSbEngineOn;

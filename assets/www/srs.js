@@ -564,7 +564,24 @@ function gradeAnki(l, quality, opts){
         r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
         r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         if(r.partialTs){
-          r.due = snapToStudyDay(r.partialTs, 1);
+          const pConfirmDue = snapToStudyDay(r.partialTs, 1);
+          if(!isSameStudyDay && now >= r.partialTs && now >= pConfirmDue){
+            const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
+            const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+            const baseTarget = (r.pendingS && r.pendingS > 0)
+              ? r.pendingS
+              : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
+            const targetS = Math.max(baseTarget, delayedS);
+            r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
+            let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
+            r.ivl = nextIvl;
+            r.due = snapToStudyDay(now, nextIvl);
+            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+            r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+          } else {
+            r.due = Math.max(pConfirmDue, snapToStudyDay(now, 1));
+          }
         } else {
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
@@ -626,7 +643,23 @@ function gradeAnki(l, quality, opts){
         r.S = Math.min(cfg.maxIvl * 2, Math.max(1, prevS));
         r.ivl = Math.min(cfg.maxIvl, Math.max(1, r.ivl || fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         if(r.partialTs){
-          r.due = snapToStudyDay(r.partialTs, 1);
+          const pConfirmDue = snapToStudyDay(r.partialTs, 1);
+          if(!isSameStudyDay && now >= r.partialTs && now >= pConfirmDue){
+            const baseD = (typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
+            const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
+            const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+            const basePending = Math.max((r.pendingS && r.pendingS > 0) ? r.pendingS : prevS, delayedS);
+            r.D = fsrsNextD(baseD, 2);
+            r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
+            let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
+            r.ivl = nextIvl;
+            r.due = snapToStudyDay(now, nextIvl);
+            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+            r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+          } else {
+            r.due = Math.max(pConfirmDue, snapToStudyDay(now, 1));
+          }
         } else {
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
@@ -1294,7 +1327,7 @@ function refreshDailySnap(nowOpt){
     if(oldNewSet.has(id)) return false;
     const l=byId.get(id); if(!l || !isQueueLine(l) || doneIds.includes(id)) return false;
     const r=recOf(l);
-    return !isNew(l) && r.due > now && (r.due < rollover || (!!r.extPending && oldIdSet.has(id)));
+    return !isNew(l) && r.due > now && (r.due < rollover || ((!!r.extPending || isWarmDeferredReview(r, now)) && oldIdSet.has(id)));
   });
   const doneRevCount=doneIds.filter(id=>oldRevSet.has(id)).length;
   const pendingRevIds=pendingIds.filter(id=>oldRevSet.has(id) || !!recOf(byId.get(id)).extPending);

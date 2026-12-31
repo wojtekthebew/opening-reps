@@ -2209,20 +2209,29 @@ function renderRepCustomizer(){
   $('repSummary').textContent = S.activeGids.length+'/'+allG.length+' openings active · '+coreCnt+' Core · '+sideCnt+' Sidelines'+(offCnt?' · '+offCnt+' skipped':'');
   const nMeta = (typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta('nara') : { shortLabel: '♞ Nara' };
   const yMeta = (typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta('yatta') : { shortLabel: '🐉 Yatta' };
+  const ysMeta = (typeof getProfilePresetMeta === 'function') ? getProfilePresetMeta('yatta_starter') : { shortLabel: '🐉 Starter' };
   $('repPresets').innerHTML =
     '<button data-rp="nara">' + escHtml(nMeta.shortLabel) + '</button>' +
     '<button data-rp="yatta">' + escHtml(yMeta.shortLabel) + '</button>' +
+    '<button data-rp="yatta_starter">' + escHtml(ysMeta.shortLabel) + '</button>' +
+    '<button data-rp="round_yatta">+ e4/e5 &amp; Reti</button>' +
     '<button data-rp="core_only">Essentials (Core only)</button>' +
     '<button data-rp="reset">Reset overrides</button>';
   $('repPresets').querySelectorAll('[data-rp]').forEach(b=>{
     b.onclick = () => {
       const k = b.dataset.rp;
-      if(k==='nara' || k==='yatta'){
+      if(k==='nara' || k==='yatta' || k==='yatta_starter'){
         if(!applyProfilePreset(k, { resetTiers: 'preset', confirmOnTiers: true })) return;
+      } else if(k==='round_yatta'){
+        const added = (typeof applyRoundOutOpenings === 'function') ? applyRoundOutOpenings() : [];
+        if(typeof showToast === 'function'){
+          showToast(added.length ? ('Added ' + added.length + ' opening' + (added.length > 1 ? 's' : '') + ' (' + added.join(', ') + ')') : 'Petroff, Philidor, e4/e5 Sidelines & Reti already active');
+        }
       } else if(k==='core_only'){
         ALL.forEach(l => {
           const bt = l.t||(l.k==='p'?'trap':'core');
-          if(bt!=='core') PROFILE_TIERS[l.id] = 'off';
+          const curT = tierOf(l);
+          if(bt!=='core' || curT==='extra' || curT==='alt') PROFILE_TIERS[l.id] = 'off';
           else if(hasOwn(PROFILE_TIERS, l.id)){
             const prevTier = PROFILE_TIERS[l.id];
             delete PROFILE_TIERS[l.id];

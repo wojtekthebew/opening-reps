@@ -3694,7 +3694,7 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         f"{cb_active} exited={cb_exited}",
     )
 
-    # #statsPanel WORKOUT_REC PB strip: verify '--' (0 runs / pending first), '-1.25' pawn units, '+1.45', 8 .st-wo-tile tiles, 0 undefined/NaN, 0px overflow
+    # #statsPanel WORKOUT_REC PB strip: verify '--' (0 runs / pending first / -9999 sentinel), '-0.25' / '-1.25' pawn units, '+1.45', 8 .st-wo-tile tiles, 0 undefined/NaN, 0px overflow
     cb_fmt_res = page.evaluate(
         """() => {
             const savedRec = JSON.parse(JSON.stringify(WORKOUT_REC));
@@ -3715,13 +3715,27 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
                 const finPendHtml = workoutFinishCard();
                 const pendDash = pbPendHtml.includes('-- · 0r') && finPendHtml.includes('<div class="k">Personal Best</div><div class="v">--</div>');
 
+                // Held non-SF run (cbBestCp: -9999 sentinel) -> '3 held · --' / 'best -- · 1r'
+                WORKOUT_REC = sanitizeWorkoutRec({ v: 1, lastDay: dk, totalRuns: 1, cbRuns: 1, cbHeldBest: 3, cbBestCp: -9999 });
+                S.workout = { kind: 'curveball', over: true, cleared: 1, total: 1, fails: 0, cb: { waitingEval: false, held: true, deltaCp: null, evalSource: 'unavailable' } };
+                const pbNoSfHtml = buildStatsWorkoutPbHtml();
+                const finNoSfHtml = workoutFinishCard();
+                const noSfSentinelOk = pbNoSfHtml.includes('best -- · 1r') && !pbNoSfHtml.includes('-99.99') && finNoSfHtml.includes('3 held · --') && !finNoSfHtml.includes('-99.99');
+
+                // Held -25cp SF run -> '-0.25'
+                WORKOUT_REC = sanitizeWorkoutRec({ v: 1, lastDay: dk, totalRuns: 2, cbRuns: 2, cbHeldBest: 3, cbBestCp: -25 });
+                S.workout = { kind: 'curveball', over: true, cleared: 1, total: 1, fails: 0, cb: { waitingEval: false, held: true, deltaCp: -25, evalSource: 'stockfish' } };
+                const pbNeg25Html = buildStatsWorkoutPbHtml();
+                const finNeg25Html = workoutFinishCard();
+                const neg25Ok = pbNeg25Html.includes('best -0.25 · 2r') && finNeg25Html.includes('3 held · -0.25') && !finNeg25Html.includes('-25cp');
+
                 // Negative held PB (-125 cp -> '-1.25', never '-125cp')
                 WORKOUT_REC = sanitizeWorkoutRec({ v: 1, lastDay: dk, totalRuns: 2, cbRuns: 2, cbHeldBest: 1, cbBestCp: -125 });
                 S.workout = { kind: 'curveball', over: true, cleared: 1, total: 1, fails: 0, cb: { waitingEval: false, held: true, deltaCp: -125, evalSource: 'stockfish' } };
                 const pbNegHtml = buildStatsWorkoutPbHtml();
                 const finNegHtml = workoutFinishCard();
                 const negPawnsOk = pbNegHtml.includes('best -1.25') && !pbNegHtml.includes('-125cp') && finNegHtml.includes('1 held · -1.25') && !finNegHtml.includes('-125cp');
-                return { pb0OneRun, zeroDash, pendDash, negPawnsOk, pbNegHtml: pbNegHtml.slice(0, 300), finNegHtml: finNegHtml.slice(0, 300) };
+                return { pb0OneRun, zeroDash, pendDash, noSfSentinelOk, neg25Ok, negPawnsOk, pbNoSfHtml: pbNoSfHtml.slice(0, 300), finNoSfHtml: finNoSfHtml.slice(0, 300), pbNegHtml: pbNegHtml.slice(0, 300), finNegHtml: finNegHtml.slice(0, 300) };
             } finally {
                 WORKOUT_REC = savedRec;
                 S.workout = savedWo;
@@ -3729,8 +3743,8 @@ def run_viewport_suite(browser, base_url, vp_w, vp_h, backup_raw, failures=None)
         }"""
     )
     check(
-        "M4 / Wave 2a cbBestCp pawn-unit formatting ('-1.25' / '--', pending '--', '1 run' pluralization)",
-        cb_fmt_res["pb0OneRun"] and cb_fmt_res["zeroDash"] and cb_fmt_res["pendDash"] and cb_fmt_res["negPawnsOk"],
+        "M4 / Wave 2a cbBestCp pawn-unit formatting ('-0.25' / '-1.25' / '--' sentinel, pending '--', '1 run' pluralization)",
+        cb_fmt_res["pb0OneRun"] and cb_fmt_res["zeroDash"] and cb_fmt_res["pendDash"] and cb_fmt_res["noSfSentinelOk"] and cb_fmt_res["neg25Ok"] and cb_fmt_res["negPawnsOk"],
         str(cb_fmt_res),
     )
 
@@ -4430,6 +4444,7 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
             const bakCs = bakBtn ? getComputedStyle(bakBtn) : null;
             const pgnCs = pgnBtn ? getComputedStyle(pgnBtn) : null;
             const bakH = bakBtn ? bakBtn.getBoundingClientRect().height : 0;
+            const bakDue = !!(bakBtn && bakBtn.classList.contains('bak-due'));
             return {
                 pid: PROFILE_ID,
                 naraKeys: Object.keys(localStorage).filter(k => k.startsWith('reps.p.nara.')),
@@ -4437,6 +4452,7 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
                 focusGids: S.focusGids,
                 bakVisible: !!(bakCs && bakCs.display !== 'none' && bakCs.visibility !== 'hidden'),
                 bakH,
+                bakDue,
                 pgnHidden: !!(pgnCs && pgnCs.display === 'none'),
                 sw: document.documentElement.scrollWidth,
                 iw: window.innerWidth
@@ -4444,13 +4460,14 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
         }"""
     )
     check(
-        "Cold-start Yatta pick leaves 0 reps.p.nara.* keys, advTools=false, focusGids=[], bak visible >=44px, pgn hidden",
+        "Cold-start Yatta pick leaves 0 reps.p.nara.* keys, advTools=false, focusGids=[], bak visible >=44px with .bak-due, pgn hidden",
         after_pick["pid"] == "yatta"
         and len(after_pick["naraKeys"]) == 0
         and after_pick["advTools"] is False
         and after_pick["focusGids"] == []
         and after_pick["bakVisible"]
         and after_pick["bakH"] >= 43.5
+        and after_pick["bakDue"] is True
         and after_pick["pgnHidden"]
         and after_pick["sw"] <= after_pick["iw"] + 1,
         str(after_pick),
@@ -4469,11 +4486,13 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
     after_reload = page.evaluate(
         """() => {
             const m = document.getElementById('profileModal');
+            const bakBtn = document.querySelector('.tb-tabs button[data-dr="bak"]');
             return {
                 pid: PROFILE_ID,
                 modalHidden: !!(m && m.style.display === 'none'),
                 advTools: S.advTools,
                 focusGids: S.focusGids,
+                bakDueBefore: !!(bakBtn && bakBtn.classList.contains('bak-due')),
                 naraKeys: Object.keys(localStorage).filter(k => k.startsWith('reps.p.nara.')),
                 sw: document.documentElement.scrollWidth,
                 iw: window.innerWidth
@@ -4481,14 +4500,151 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
         }"""
     )
     check(
-        "Reload after cold-start stays on Yatta with 0 reps.p.nara.* keys and 0 overflow",
+        "Reload after cold-start stays on Yatta with 0 reps.p.nara.* keys, .bak-due active, and 0 overflow",
         after_reload["pid"] == "yatta"
         and after_reload["modalHidden"]
         and after_reload["advTools"] is False
         and after_reload["focusGids"] == []
+        and after_reload["bakDueBefore"] is True
         and len(after_reload["naraKeys"]) == 0
         and after_reload["sw"] <= after_reload["iw"] + 1,
         str(after_reload),
+    )
+
+    bak_clear_res = page.evaluate(
+        """() => {
+            markBackupDone();
+            const bakBtn = document.querySelector('.tb-tabs button[data-dr="bak"]');
+            return {
+                bakDueAfter: !!(bakBtn && bakBtn.classList.contains('bak-due')),
+                hasBakTs: !!(localStorage.getItem(pKey('lastBak')) || (typeof pendingLastBakByProfile !== 'undefined' && pendingLastBakByProfile.has(PROFILE_ID)))
+            };
+        }"""
+    )
+    check(
+        "markBackupDone() clears .bak-due dot immediately on Share & Backup tab",
+        bak_clear_res["bakDueAfter"] is False and bak_clear_res["hasBakTs"] is True,
+        str(bak_clear_res),
+    )
+
+    # Capped new-card single-opening tab on fresh Yatta (0 learned lines in 'it')
+    new_cap_res = page.evaluate(
+        """() => {
+            const itTab = TABS.findIndex(t => t.gid === 'it');
+            if (itTab < 0) return { ok: false, reason: 'no it tab' };
+            const prevNewDay = localStorage.getItem(pKey('newDay'));
+            const prevTab = S.tab, prevSel = S.sel, prevFilt = S.filt, prevStruct = S.struct, prevMode = S.mode, prevBudget = S.budgetMin;
+            try {
+                const cap = Math.max(1, tabLocalNewCap(itTab));
+                if (typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile) pendingNewDayByProfile.delete(PROFILE_ID);
+                localStorage.setItem(pKey('newDay'), JSON.stringify({ date: localDayKey(), count: cap }));
+                S.budgetMin = 60;
+                S.tab = itTab; S.sel = 'random'; S.filt = 'all'; S.struct = 'all';
+                S.mode = 'drill'; S.workout = null; S.spotDrill = false; S.sandbox = false; S.lesson = null;
+                startLine(true);
+                const msgEl = document.getElementById('msg');
+                const msgTxt = msgEl ? (msgEl.textContent || '') : (S.msg || '');
+                return {
+                    ok: msgTxt.includes('Daily new-line cap reached') && !msgTxt.includes('No lines in this tab yet'),
+                    msgTxt,
+                    cap,
+                    newToday: getNewToday()
+                };
+            } finally {
+                if (prevNewDay === null) localStorage.removeItem(pKey('newDay'));
+                else localStorage.setItem(pKey('newDay'), prevNewDay);
+                if (typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile) pendingNewDayByProfile.delete(PROFILE_ID);
+                S.tab = prevTab; S.sel = prevSel; S.filt = prevFilt; S.struct = prevStruct; S.mode = prevMode; S.budgetMin = prevBudget;
+                startLine(true);
+            }
+        }"""
+    )
+    check(
+        "Capped new-card single-opening tab on fresh Yatta shows 'Daily new-line cap reached'",
+        new_cap_res.get("ok") is True,
+        str(new_cap_res),
+    )
+
+    # #filterPanel <720px coarse touch targets (>=44px), yatta_starter (121 Core / 33 dr), and round_yatta (+pe,ph,ot,ret)
+    page.click("#filterTogBtn")
+    page.wait_for_timeout(120)
+    fp_coarse = page.evaluate(
+        """() => {
+            const fp = document.getElementById('filterPanel');
+            const btns = [...document.querySelectorAll('#filterPanel .act-pre')];
+            const badPre = btns.filter(el => {
+                const cs = getComputedStyle(el);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getBoundingClientRect().height < 43.5;
+            }).map(el => ({ k: el.dataset.pre || el.id || el.textContent.trim(), h: el.getBoundingClientRect().height }));
+            return {
+                open: !!(fp && fp.style.display !== 'none'),
+                preCnt: btns.length,
+                hasStarter: !!document.querySelector('#filterPanel [data-pre="yatta_starter"]'),
+                hasRound: !!document.querySelector('#filterPanel [data-pre="round_yatta"]'),
+                badPre,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    check(
+        "#filterPanel .act-pre buttons reach >=44px on <720px coarse viewport with Starter & + e4/e5 & Reti chips",
+        fp_coarse["open"] and fp_coarse["preCnt"] >= 6 and fp_coarse["hasStarter"] and fp_coarse["hasRound"] and len(fp_coarse["badPre"]) == 0 and fp_coarse["sw"] <= fp_coarse["iw"] + 1,
+        str(fp_coarse),
+    )
+
+    page.click('#filterPanel [data-pre="yatta_starter"]')
+    page.wait_for_timeout(160)
+    starter_res = page.evaluate(
+        """() => {
+            const coreLines = ALL.filter(l => isActiveLine(l) && tierOf(l) === 'core' && l.k !== 'p');
+            const drCore = ALL.filter(l => l.gid === 'dr' && tierOf(l) === 'core' && l.k !== 'p');
+            const drExtra = ALL.filter(l => l.gid === 'dr' && tierOf(l) === 'extra');
+            const conflicts = findActiveConflicts().conflicts;
+            return {
+                coreCnt: coreLines.length,
+                drCoreCnt: drCore.length,
+                drExtraCnt: drExtra.length,
+                focusGids: Array.isArray(S.focusGids) ? S.focusGids.slice() : [],
+                conflicts: conflicts.length,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    check(
+        "yatta_starter chip sets 121 Core lines (33 dr Core, focusGids ['it','dr'], 0 conflicts, 0 overflow)",
+        starter_res["coreCnt"] == 121
+        and starter_res["drCoreCnt"] == 33
+        and starter_res["drExtraCnt"] == 52
+        and starter_res["focusGids"] == ["it", "dr"]
+        and starter_res["conflicts"] == 0
+        and starter_res["sw"] <= starter_res["iw"] + 1,
+        str(starter_res),
+    )
+
+    page.click('#filterPanel [data-pre="round_yatta"]')
+    page.wait_for_timeout(160)
+    round_res = page.evaluate(
+        """() => {
+            const needed = ['pe', 'ph', 'ot', 'ret'];
+            const hasAll = needed.every(g => Array.isArray(S.activeGids) && S.activeGids.includes(g));
+            const conflicts = findActiveConflicts().conflicts;
+            return {
+                hasAll,
+                activeGids: Array.isArray(S.activeGids) ? S.activeGids.slice() : [],
+                conflicts: conflicts.length,
+                sw: document.documentElement.scrollWidth,
+                iw: window.innerWidth
+            };
+        }"""
+    )
+    page.click("#filterTogBtn")
+    page.wait_for_timeout(80)
+    check(
+        "round_yatta chip adds pe, ph, ot, ret with 0 conflicts and 0 overflow",
+        round_res["hasAll"] and round_res["conflicts"] == 0 and round_res["sw"] <= round_res["iw"] + 1,
+        str(round_res),
     )
 
     # Yatta p-less (si) Contrast check (0 false 'Diff struct')
@@ -4616,6 +4772,9 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
             S.activeGids = ['it','dr','qg','si','sd','fr','cw'];
             S.focusGids = [];
             S.advTools = false;
+            S.budgetMin = 42;
+            S.anki = Object.assign({}, ANKI_DEFAULTS, { fsrsRet: 0.85 });
+            S.hideName = false;
             save(); saveProfileTiers(); savePrefs();
             const naraPayload = {
                 v: 4,
@@ -4623,7 +4782,7 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
                 ts: now,
                 st: { [scL.id]: { reps: 6, ivl: 20, S: 20, D: 4.5, ease: 2.5, due: now + 20*DAY, lastRev: now - 500, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 } },
                 tiers: { [scL.id]: 'trap' },
-                prefs: { activeGids: ['sc','dr'], focusGids: ['sc','dr'], advTools: true }
+                prefs: { activeGids: ['sc','dr'], focusGids: ['sc','dr'], advTools: true, budgetMin: 15, anki: { fsrsRet: 0.93 }, hideName: true }
             };
             const code = 'REPS_V4:' + btoa(unescape(encodeURIComponent(JSON.stringify(naraPayload))));
             return { code, scId: scL.id, itId: itL.id };
@@ -4640,6 +4799,9 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
                 activeGids: S.activeGids.slice(),
                 focusGids: S.focusGids.slice(),
                 advTools: S.advTools,
+                budgetMin: S.budgetMin,
+                fsrsRet: S.anki ? S.anki.fsrsRet : null,
+                hideName: S.hideName,
                 tiers: Object.assign({}, PROFILE_TIERS)
             };
         }""",
@@ -4656,6 +4818,9 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
                 activeGids: S.activeGids.slice(),
                 focusGids: S.focusGids.slice(),
                 advTools: S.advTools,
+                budgetMin: S.budgetMin,
+                fsrsRet: S.anki ? S.anki.fsrsRet : null,
+                hideName: S.hideName,
                 tiers: Object.assign({}, PROFILE_TIERS)
             };
         }""",
@@ -4669,17 +4834,23 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
         and cancel_res["activeGids"] == ["it", "dr", "qg", "si", "sd", "fr", "cw"]
         and cancel_res["focusGids"] == []
         and cancel_res["advTools"] is False
+        and cancel_res["budgetMin"] == 42
+        and cancel_res["fsrsRet"] == 0.85
+        and cancel_res["hideName"] is False
         and cancel_res["tiers"].get(xp_setup["itId"]) == "extra",
         str(cancel_res),
     )
     check(
-        "Cross-profile REPS_V4 nara->yatta confirm preserves Yatta activeGids/focusGids/advTools/PROFILE_TIERS",
+        "Cross-profile REPS_V4 nara->yatta confirm preserves Yatta prefs and PROFILE_TIERS",
         confirm_res["ok"] is True
         and confirm_res["hasSc"]
         and confirm_res["hasIt"]
         and confirm_res["activeGids"] == ["it", "dr", "qg", "si", "sd", "fr", "cw"]
         and confirm_res["focusGids"] == []
         and confirm_res["advTools"] is False
+        and confirm_res["budgetMin"] == 42
+        and confirm_res["fsrsRet"] == 0.85
+        and confirm_res["hideName"] is False
         and confirm_res["tiers"].get(xp_setup["itId"]) == "extra"
         and xp_setup["scId"] not in confirm_res["tiers"],
         str(confirm_res),

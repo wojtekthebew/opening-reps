@@ -8750,7 +8750,7 @@ test('M1 cherry-picks create-2..6: nonCoreHits/blindSpots, loadBalancedFuzzIvl, 
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'M1 create-2..6 failed: ' + k));
   const srsSrc = fs.readFileSync(path.join(WWW, 'srs.js'), 'utf8');
-  assert.strictEqual((srsSrc.match(/loadBalancedFuzzIvl\(/g) || []).length, 6, 'srs.js must define and wire loadBalancedFuzzIvl at all 5 gradeAnki() sites');
+  assert.strictEqual((srsSrc.match(/loadBalancedFuzzIvl\(/g) || []).length, 8, 'srs.js must define and wire loadBalancedFuzzIvl at all 7 gradeAnki() sites');
 });
 
 console.log('\n=== 8. Milestone 2 Training Studio Phase 1 MVP (S.workout, WORKOUT_REC, pressure, cram, gauntlet) ===');
@@ -13860,11 +13860,15 @@ test('Wave 1 P0/P1/CP-1..5 & Yatta: circular PATCHES.groups, scoped DISK_MODE, n
     const rWarmP = gradeAnki(l, 'partial', { now });
     const cp1WarmOk = rWarmP.warmup === true && ST[l.id].state === 'review' && ST[l.id].lapses === 0;
 
-    // CP-2: extPending completes while partialTs is set -> preserves partialTs/prePartialD/pendingS/lastRev/s and sets due=snapToStudyDay(partialTs,1)
+    // CP-2 (updated Phase 2): overdue extPending+partialTs resolves immediately; same-day preserves partialTs/prePartialD/pendingS/lastRev/s and sets due=snapToStudyDay(partialTs,1)
     const pTs = now - 2 * DAY;
     ST[l.id] = { state: 'review', extPending: 1, extFromPly: 4, reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - MIN, lastRev: pTs - DAY, partialTs: pTs, prePartialD: 4.5, pendingS: 7.2, lapses: 0, s: 2, seen: 1 };
     gradeAnki(l, 'good', { now });
-    const cp2ExtOk = !ST[l.id].extPending && ST[l.id].partialTs === pTs && ST[l.id].prePartialD === 4.5 && ST[l.id].pendingS === 7.2 && ST[l.id].due === snapToStudyDay(pTs, 1) && ST[l.id].s === 2;
+    const cp2OverdueOk = !ST[l.id].extPending && !ST[l.id].partialTs && !ST[l.id].prePartialD && !ST[l.id].pendingS && ST[l.id].lastRev === now && ST[l.id].due >= nextStudyDayStart(now) && ST[l.id].s === 3;
+    const pTsSame = now - MIN;
+    ST[l.id] = { state: 'review', extPending: 1, extFromPly: 4, reps: 4, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - 1000, lastRev: now - 2 * DAY, partialTs: pTsSame, prePartialD: 4.5, pendingS: 7.2, lapses: 0, s: 2, seen: 1 };
+    gradeAnki(l, 'good', { now });
+    const cp2ExtOk = cp2OverdueOk && !ST[l.id].extPending && ST[l.id].partialTs === pTsSame && ST[l.id].prePartialD === 4.5 && ST[l.id].pendingS === 7.2 && ST[l.id].due === snapToStudyDay(pTsSame, 1) && ST[l.id].s === 2;
 
     // ys-bug-2 #2: seedPosM uses pre-today sentinel (never now)
     POS_ERR = { 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq': { streak: 3, lastOk: 0, moves: {} } };
@@ -14048,6 +14052,289 @@ test('Wave 1 P0/P1/CP-1..5 & Yatta: circular PATCHES.groups, scoped DISK_MODE, n
     return { unsafeOk, rej1, rej2, rej3, updAddErr, coerceOk, spotBlocked, mmOk, ppOk, noFalseDiff, clearedLesson, urgOk, dueBlocksExtraSwitch, branchUndoOk, presetOk, crossOk };
   })()`);
   Object.entries(repRes).forEach(([k, v]) => assert.strictEqual(v, true, 'Rep/Storage/Drill/Yatta check failed: ' + k));
+});
+
+test('Phase 2 F1: overdue partialTs+extPending, 4AM warm-deferral, auto-switch pm/transposed, capped-day copy, full cross-profile prefs, Curveball sentinel/timers/exit, yatta_starter & round_yatta', async () => {
+  const env = createAppEnv();
+  const res = await env.eval(`(async () => {
+    // 1. Overdue partialTs + extPending (good & hard) + same-day / clock-skew guard
+    const l1 = ALL.find(x => x.gid === 'sc' && x.t === 'core');
+    const day1 = new Date(2026, 11, 20, 12, 0, 0).getTime();
+    const day1Later = day1 + 2 * 3600000;
+    const day3 = new Date(2026, 11, 22, 12, 0, 0).getTime();
+    const baseExtPartial = (due, pTs) => ({
+      state: 'review', reps: 4, ivl: 5, S: 5, D: 5, ease: 2.5,
+      due, lastRev: day1 - 6 * DAY, partialTs: pTs, prePartialD: 5, pendingS: 6,
+      extPending: 1, extFromPly: 4, lapses: 0, s: 0, seen: 1
+    });
+    ST[l1.id] = baseExtPartial(snapToStudyDay(day1, 1), day1);
+    const rGoodOverdue = gradeAnki(l1, 'good', { now: day3 });
+    const extPartialGoodOverdueOk = !rGoodOverdue.extPending && !rGoodOverdue.partialTs &&
+      !rGoodOverdue.prePartialD && !rGoodOverdue.pendingS && !rGoodOverdue.partialConfirm &&
+      rGoodOverdue.lastRev === day3 && rGoodOverdue.due >= nextStudyDayStart(day3);
+    ST[l1.id] = baseExtPartial(snapToStudyDay(day1, 1), day1);
+    const rHardOverdue = gradeAnki(l1, 'hard', { now: day3 });
+    const extPartialHardOverdueOk = !rHardOverdue.extPending && !rHardOverdue.partialTs &&
+      !rHardOverdue.prePartialD && !rHardOverdue.pendingS && !rHardOverdue.partialConfirm &&
+      rHardOverdue.lastRev === day3 && rHardOverdue.due >= nextStudyDayStart(day3);
+    const pDay1Due = snapToStudyDay(day1, 1);
+    ST[l1.id] = baseExtPartial(day1Later - MIN, day1);
+    const rSameDayGood = gradeAnki(l1, 'good', { now: day1Later });
+    ST[l1.id] = baseExtPartial(day1Later - MIN, day1);
+    const rSameDayHard = gradeAnki(l1, 'hard', { now: day1Later });
+    const extPartialSameDayOk = !rSameDayGood.extPending && rSameDayGood.partialTs === day1 &&
+      rSameDayGood.due === pDay1Due && rSameDayGood.due > day1Later &&
+      !rSameDayHard.extPending && rSameDayHard.partialTs === day1 &&
+      rSameDayHard.due === pDay1Due && rSameDayHard.due > day1Later;
+    const skewDue = Math.max(snapToStudyDay(day3, 1), snapToStudyDay(day1, 1));
+    ST[l1.id] = baseExtPartial(day1 - MIN, day3);
+    const rSkew = gradeAnki(l1, 'good', { now: day1 });
+    const extPartialSkewOk = rSkew.partialTs === day3 && rSkew.due === skewDue && rSkew.due > day1;
+
+    // 2. 4 AM warm-deferral (03:58 -> due = 04:03) retained in DAILY_STAT.snap.ids
+    const t358 = new Date(2026, 11, 20, 3, 58, 0).getTime();
+    const t359 = t358 + MIN;
+    const t403 = t358 + 5 * MIN;
+    ST = { [l1.id]: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: t403, learnTs: t358, lapses: 0, s: 1, seen: 1 } };
+    DAILY_STAT = {
+      day: localDayKey(new Date(t358)), streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0,
+      snap: { v: 6, ids: [l1.id], revIds: [l1.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 }, avgSec: 50
+    };
+    refreshDailySnap(t359);
+    const warmSnapRetainOk = isWarmDeferredReview(ST[l1.id], t359) && DAILY_STAT.snap && DAILY_STAT.snap.ids.includes(l1.id);
+
+    // 3. canAutoSwitch: early trunk miss restores ST[lineA].pm & transfers to lineB (+ rollback); dirty blocks transposed; clean transposed preserves prevUndo.posM
+    const now = Date.now();
+    PATCHES.added.push({ id: 'f1_sw_a', gid: 'sc', n: 'F1 Sw A', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5 4.a3 Nf6', t: 'core' });
+    PATCHES.added.push({ id: 'f1_sw_b', gid: 'sc', n: 'F1 Sw B', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5 4.b4 Bxb4', t: 'extra' });
+    PATCHES.added.push({ id: 'f1_tr_a', gid: 'sc', n: 'F1 Tr A', m: '1.e4 e5 2.Nf3 Nc6 3.h3 Bc5 4.d3 Nf6', t: 'extra' });
+    PATCHES.added.push({ id: 'f1_tr_b', gid: 'sc', n: 'F1 Tr B', m: '1.e4 e5 2.h3 Bc5 3.Nf3 Nc6 4.a4 Nf6', t: 'extra' });
+    rebuildRepertoire(); buildTabs();
+    const swA = ALL.find(x => x.id === 'f1_sw_a'), swB = ALL.find(x => x.id === 'f1_sw_b');
+    const trA = ALL.find(x => x.id === 'f1_tr_a'), trB = ALL.find(x => x.id === 'f1_tr_b');
+    ST[swA.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1, pm: { 2: 3 } };
+    ST[swB.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.tab = TABS.length - 1; S.filt = 'all'; S.struct = 'all'; S.mode = 'drill'; S.sel = 'random'; S.hideName = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.done = false; S.graded = false;
+    S.line = swA; S.ply = 6; S.pos = startPos();
+    for (let p = 0; p < 6; p++) S.pos = makeMove(S.pos, swA.moves[p]);
+    S.plyMissed = new Set([2]); S.plyFailCnt = { 2: 2 }; S.mistakes = 1; S.usedHint = false;
+    S.runUndo = { lineId: swA.id, posM: new Map([['k_m', { ok: 1 }]]), posErr: new Map(), pm: new Map([['2', 1]]), addedTodayAuto: new Set(), stExisted: true };
+    attemptMove(swB.moves[6].from, swB.moves[6].to, swB.moves[6].promo);
+    const pmTransferredOk = S.line.id === swB.id && ST[swA.id].pm[2] === 1 && ST[swB.id].pm[2] === 2 && S.runUndo.lineId === swB.id && S.runUndo.pm.get('2') === null;
+    rollbackRunUndo();
+    const pmRollbackOk = !ST[swB.id].pm;
+
+    ST[trA.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    ST[trB.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, ease: 2.5, due: now - DAY, lastRev: now - 11*DAY, lapses: 0, s: 2, seen: 1 };
+    S.line = trA; S.ply = 6; S.pos = startPos();
+    for (let p = 0; p < 6; p++) S.pos = makeMove(S.pos, trA.moves[p]);
+    const trAltCheck = altLine(trB.moves[6]);
+    const trIsRealTransposed = !!trAltCheck && trAltCheck.line.id === trB.id && trAltCheck.transposed === true;
+    S.done = false; S.graded = false; S.plyMissed = new Set([0]); S.mistakes = 1; S.usedHint = false;
+    S.runUndo = { lineId: trA.id, posM: new Map([['tr_k', { ok: 1 }]]), posErr: new Map(), pm: new Map(), addedTodayAuto: new Set(), stExisted: true };
+    attemptMove(trB.moves[6].from, trB.moves[6].to, trB.moves[6].promo);
+    const dirtyBlocksTrOk = trIsRealTransposed && S.line.id === trA.id;
+    // Now clean transposed switches and preserves prevUndo.posM
+    S.line = trA; S.ply = 6; S.pos = startPos();
+    for (let p = 0; p < 6; p++) S.pos = makeMove(S.pos, trA.moves[p]);
+    S.done = false; S.graded = false; S.plyMissed = new Set(); S.plyHinted = new Set(); S.mistakes = 0; S.usedHint = false;
+    S.runUndo = { lineId: trA.id, posM: new Map([['tr_k', { ok: 1 }]]), posErr: new Map(), pm: new Map(), addedTodayAuto: new Set(), stExisted: true };
+    attemptMove(trB.moves[6].from, trB.moves[6].to, trB.moves[6].promo);
+    const cleanTrOk = trIsRealTransposed && S.line.id === trB.id && S.runUndo.posM.has('tr_k');
+    PATCHES.added = PATCHES.added.filter(x => !x.id.startsWith('f1_'));
+    rebuildRepertoire(); buildTabs();
+
+    // 4. Capped-day empty-state copy (new_cap and budget_cap vs empty custom group)
+    S.filt = 'core'; S.struct = 'all'; S.mode = 'drill'; S.sel = 'random'; S.spotDrill = false;
+    S.activeGids = ['sc'];
+    PATCHES.groups.push({ id: 'f1_empty', name: 'EmptyG', side: 'w', lines: [] });
+    rebuildRepertoire(); buildTabs();
+    ST = {};
+    const setNewDayCnt = (cnt, ts) => {
+      pendingNewDayByProfile.delete(PROFILE_ID);
+      localStorage.setItem(pKey('newDay'), JSON.stringify({ date: localDayKey(new Date(ts)), count: cnt }));
+    };
+    const scTab = TABS.findIndex(t => t.gid === 'sc');
+    const emptyTab = TABS.findIndex(t => t.gid === 'f1_empty');
+    S.tab = scTab;
+    setNewDayCnt(effectiveNewCap(now), now);
+    startLine(true);
+    const newCapMsg = $('msg').textContent;
+    const newCapCopyOk = newCapMsg.includes('Daily new-line cap reached');
+    S.tab = 0; S.budgetMin = 1;
+    STUDY_TIME = { totalSec: 600, days: { [localDayKey(new Date(now))]: 600 } };
+    DAILY_STAT.snap = null;
+    setNewDayCnt(0, now);
+    startLine(true);
+    const budgetMsg = $('msg').textContent;
+    const budgetCapCopyOk = budgetMsg.includes("Today's study time goal is reached");
+    S.tab = emptyTab; S.budgetMin = 0;
+    startLine(true);
+    const emptyMsg = $('msg').textContent;
+    const emptyTabCopyOk = emptyMsg.includes('No lines in this tab yet');
+    PATCHES.groups = PATCHES.groups.filter(g => g.id !== 'f1_empty');
+    rebuildRepertoire(); buildTabs();
+
+    // 5. Full cross-profile REPS_V4 import isolation
+    PROFILE_ID = 'nara'; PROFILES.active = 'nara';
+    S.anki = Object.assign({}, ANKI_DEFAULTS, { fsrsRet: 0.93 });
+    S.budgetMin = 30; S.maxRevDay = 40; S.sparDiff = 1800; S.hideName = true; S.autoNext = true; S.haptics = false;
+    S.activeGids = PROFILE_PRESETS.nara.slice(); S.focusGids = ['sc', 'dr']; S.advTools = true; S.theme = 1;
+    const naraFull = encodeSave();
+    PROFILE_ID = 'yatta'; PROFILES.active = 'yatta';
+    S.anki = Object.assign({}, ANKI_DEFAULTS, { fsrsRet: 0.85 });
+    S.budgetMin = 10; S.maxRevDay = 15; S.sparDiff = 1100; S.hideName = false; S.autoNext = false; S.haptics = true;
+    S.activeGids = PROFILE_PRESETS.yatta.slice(); S.focusGids = []; S.advTools = false; S.theme = 2;
+    PROFILE_TIERS = { it_main: 'extra' };
+    const origC = window.confirm; window.confirm = () => true;
+    const impFullOk = await applySavePayload(naraFull);
+    window.confirm = origC;
+    const crossIsoOk = impFullOk === true &&
+      S.anki.fsrsRet === 0.85 && S.budgetMin === 10 && S.maxRevDay === 15 && S.sparDiff === 1100 &&
+      S.hideName === false && S.autoNext === false && S.haptics === true &&
+      JSON.stringify(S.activeGids) === JSON.stringify(PROFILE_PRESETS.yatta) &&
+      S.focusGids.length === 0 && S.advTools === false && S.theme === 2 &&
+      PROFILE_TIERS.it_main === 'extra';
+
+    // 6. Curveball cbBestCp -9999 sentinel, cbOppTimerId defer/re-arm, early exitWorkout commit
+    const origSetTimeout = window.setTimeout;
+    const origClearTimeout = window.clearTimeout;
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    const origProto = location.protocol;
+    const origSf = window.STOCKFISH;
+    let nextTid = 50000;
+    const cbTimers = new Map();
+    let visState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visState });
+    window.setTimeout = (fn, ms) => { const id = nextTid++; cbTimers.set(id, { id, fn, ms }); return id; };
+    window.clearTimeout = (id) => { cbTimers.delete(id); };
+    location.protocol = 'file:';
+    let cbSentinelOk = false, cbTimerDeferOk = false, cbExitCommitOk = false;
+    try {
+      WORKOUT_REC = defaultWorkoutRec();
+      const unavailW = { total: 3, cleared: 3, pbNew: false, cb: { held: true, evalSource: 'unavailable', deltaCp: null } };
+      commitCurveballRec(unavailW);
+      const step1Ok = WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbHeldBest === 3 && WORKOUT_REC.cbBestCp === -9999 && hasCurveballCpPb(WORKOUT_REC) === false;
+      const sfW = { total: 3, cleared: 2, pbNew: false, cb: { held: true, evalSource: 'stockfish', deltaCp: -25 } };
+      commitCurveballRec(sfW);
+      const step2Ok = WORKOUT_REC.cbRuns === 2 && WORKOUT_REC.cbHeldBest === 3 && WORKOUT_REC.cbBestCp === -25 && hasCurveballCpPb(WORKOUT_REC) === true && sfW.pbNew === true;
+      cbSentinelOk = step1Ok && step2Ok;
+
+      // cbOppTimerId defers while waitingEvalBefore && SF_CB_JOB, re-arms on evalBefore completion and on hidden
+      let fireEvalBefore = null;
+      window.STOCKFISH = () => {
+        const api = { onmessage: null };
+        api.postMessage = (cmd) => {
+          if (cmd === 'isready' && api.onmessage) api.onmessage('readyok');
+          if (cmd.startsWith('go ') && api.onmessage) {
+            fireEvalBefore = () => {
+              const cur = sbCurrentPos();
+              const lm = pickCurveballFallbackOppMove(cur);
+              const u = lm ? (sqNameOf(lm.from) + sqNameOf(lm.to) + (lm.promo ? lm.promo.toLowerCase() : '')) : 'e2e4';
+              api.onmessage('info depth 8 multipv 1 score cp 20 pv ' + u);
+              api.onmessage('bestmove ' + u);
+            };
+          }
+        };
+        return api;
+      };
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      cbTimers.clear();
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      const wo = S.workout;
+      // Case A: real evalBefore job sets waitingEvalBefore && SF_CB_JOB -> playing user move leaves cbOppTimerId === 0
+      const userMv = pickCurveballFallbackOppMove(sbCurrentPos());
+      if (userMv) sbPlayMove(userMv);
+      const blockedWhileJob = wo.cb.waitingEvalBefore === true && !!SF_CB_JOB && wo.cbOppTimerId === 0 && !!fireEvalBefore;
+      // Completing evalBefore clears waitingEvalBefore and automatically re-arms cbOppTimerId on opponent's turn
+      if (fireEvalBefore) fireEvalBefore();
+      const rearmedOnDone = wo.cb.waitingEvalBefore === false && wo.cbOppTimerId !== 0;
+      // Case B: when visibilityState === 'hidden' (with no modal open), firing timer re-arms instead of playing
+      $('profileModal').style.display = 'none';
+      const plyBeforeHidden = S.sbPly;
+      visState = 'hidden';
+      const tHid = wo.cbOppTimerId;
+      const entryHid = cbTimers.get(tHid);
+      if (entryHid) entryHid.fn();
+      const deferredWhenHidden = S.sbPly === plyBeforeHidden && wo.cbOppTimerId !== 0 && wo.cbOppTimerId !== tHid;
+      // Case C: when visible (and no modal open) & !SF_CB_JOB, firing timer plays opponent move
+      visState = 'visible';
+      const entryVis = cbTimers.get(wo.cbOppTimerId);
+      if (entryVis) entryVis.fn();
+      const playedWhenVisible = S.sbPly > plyBeforeHidden;
+      cbTimerDeferOk = blockedWhileJob && rearmedOnDone && deferredWhenHidden && playedWhenVisible;
+      exitWorkout(true);
+
+      // Early exitWorkout() on w.over && w.cb.waitingEval commits run as unavailable
+      WORKOUT_REC = defaultWorkoutRec();
+      SF_LOAD_FAILED = false; SF_CB_JOB = null;
+      startWorkout('curveball', { source: 'trap', targetPlies: 3, sfTimeoutMs: 500 });
+      S.workout.cb.evalBefore = 0;
+      S.workout.cb.userMoves = ['a3', 'b3', 'c3'];
+      S.workout.cb.matDeltaCp = 0;
+      finishCurveballRound();
+      const pendingBeforeExit = S.workout.over === true && S.workout.cb.waitingEval === true && WORKOUT_REC.cbRuns === 0;
+      exitWorkout(true);
+      cbExitCommitOk = pendingBeforeExit && WORKOUT_REC.cbRuns === 1 && WORKOUT_REC.cbHeldBest === 3 &&
+        WORKOUT_REC.cbBestCp === -9999 && hasCurveballCpPb(WORKOUT_REC) === false;
+    } finally {
+      location.protocol = origProto;
+      if (origSf !== undefined) window.STOCKFISH = origSf; else delete window.STOCKFISH;
+      SF_WORKER = null; SF_LOAD_FAILED = false; SF_INLINE_LOADING = false; SF_CB_JOB = null;
+      window.setTimeout = origSetTimeout;
+      window.clearTimeout = origClearTimeout;
+      if (origVisDesc) Object.defineProperty(document, 'visibilityState', origVisDesc);
+      else delete document.visibilityState;
+    }
+
+    // 7. yatta_starter preset, yatta focusGids untouched, applyRoundOutOpenings(), core_only preserves extra/alt as off
+    PROFILE_TIERS = {};
+    const yattaFocusUntouched = Array.isArray(PROFILE_PRESET_META.yatta.focusGids) && PROFILE_PRESET_META.yatta.focusGids.length === 0;
+    const ysOk = applyProfilePreset('yatta_starter', { resetTiers: 'preset' });
+    rebuildRepertoire();
+    const ysActCore = ALL.filter(l => isActiveLine(l) && tierOf(l) === 'core');
+    const ysW = ysActCore.filter(l => l.side === 'w').length;
+    const ysB = ysActCore.filter(l => l.side === 'b').length;
+    const ysDrCore = ALL.filter(l => l.gid === 'dr' && tierOf(l) === 'core');
+    const ysDrExtra = ALL.filter(l => l.gid === 'dr' && (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core' && tierOf(l) === 'extra');
+    const ysHasYug = ['dr_yug_9bc4_11kb1', 'dr_yug_9ooo_10nxc6_exd5', 'dr_yug_9g4_10ooo'].every(id => ysDrCore.some(l => l.id === id));
+    const ysConflicts = findActiveConflicts().conflicts.length;
+    const yattaStarterOk = ysOk && yattaFocusUntouched && ysActCore.length === 121 && ysW === 68 && ysB === 53 &&
+      ysDrCore.length === 33 && ysDrExtra.length === 52 && ysHasYug && ysConflicts === 0;
+
+    const addedGids = applyRoundOutOpenings();
+    rebuildRepertoire();
+    const roundConflicts = findActiveConflicts().conflicts.length;
+    const roundAgain = applyRoundOutOpenings();
+    const roundOutOk = JSON.stringify(addedGids) === JSON.stringify(['pe', 'ph', 'ot', 'ret']) &&
+      roundConflicts === 0 && roundAgain.length === 0;
+
+    // Test core_only button preserves extra & alt demotions as off
+    PROFILE_TIERS['eng_2nc3_d5'] = 'alt';
+    const repPresetsEl = $('repPresets');
+    const origRepQsa = repPresetsEl.querySelectorAll;
+    const coreOnlyBtn = { dataset: { rp: 'core_only' }, onclick: null };
+    repPresetsEl.querySelectorAll = (sel) => sel === '[data-rp]' ? [coreOnlyBtn] : [];
+    let coreOnlyPreservesOk = false;
+    try {
+      renderRepCustomizer();
+      const hasBtns = (repPresetsEl.innerHTML || '').includes('data-rp="yatta_starter"') && (repPresetsEl.innerHTML || '').includes('data-rp="round_yatta"');
+      if (coreOnlyBtn.onclick) coreOnlyBtn.onclick();
+      const sampleDrExtraId = ysDrExtra[0].id;
+      coreOnlyPreservesOk = hasBtns && PROFILE_TIERS[sampleDrExtraId] === 'off' && PROFILE_TIERS['eng_2nc3_d5'] === 'off';
+    } finally {
+      repPresetsEl.querySelectorAll = origRepQsa;
+    }
+
+    return {
+      extPartialGoodOverdueOk, extPartialHardOverdueOk, extPartialSameDayOk, extPartialSkewOk,
+      warmSnapRetainOk, pmTransferredOk, pmRollbackOk, dirtyBlocksTrOk, cleanTrOk,
+      newCapCopyOk, budgetCapCopyOk, emptyTabCopyOk, crossIsoOk,
+      cbSentinelOk, cbTimerDeferOk, cbExitCommitOk,
+      yattaStarterOk, roundOutOk, coreOnlyPreservesOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 2 F1 failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

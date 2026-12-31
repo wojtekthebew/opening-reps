@@ -989,6 +989,9 @@ function updateBackupStatus(){
   if(!ts){
     try{ ts = +(localStorage.getItem(lastBakKey()) || 0); }catch(e){}
   }
+  const isOverdue = !ts || Math.floor((Date.now() - ts) / DAY) >= 7;
+  const bakTabBtn = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('.tb-tabs button[data-dr="bak"]') : null;
+  if(bakTabBtn && bakTabBtn.classList) bakTabBtn.classList.toggle('bak-due', isOverdue);
   const span = el.querySelector('span');
   if(!ts){
     el.classList.add('warn');
@@ -1099,12 +1102,16 @@ function renderActiveMixChips(){
     : '';
   const naraMeta = (typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && PROFILE_PRESET_META.nara) || null;
   const yattaMeta = (typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && PROFILE_PRESET_META.yatta) || null;
+  const starterMeta = (typeof PROFILE_PRESET_META !== 'undefined' && PROFILE_PRESET_META && PROFILE_PRESET_META.yatta_starter) || null;
   const naraLbl = (naraMeta && (naraMeta.label || naraMeta.shortLabel)) || '♞ Nara (Scotch+Dragon)';
   const yattaLbl = (yattaMeta && (yattaMeta.label || yattaMeta.shortLabel)) || '🐉 Yatta (Italian+Dragon)';
+  const starterLbl = (starterMeta && (starterMeta.shortLabel || starterMeta.label)) || '🐉 Starter';
   box.innerHTML = `<div class="act-mix-hd"><span>Active Openings (${escHtml(currentProfile().name)})</span><span>${S.activeGids.length}/${allG.length}</span></div>` +
     `<div class="act-presets">` +
       `<button class="act-pre" data-pre="nara">${escHtml(naraLbl)}</button>` +
       `<button class="act-pre" data-pre="yatta">${escHtml(yattaLbl)}</button>` +
+      `<button type="button" class="act-pre" data-pre="yatta_starter">${escHtml(starterLbl)}</button>` +
+      `<button type="button" class="act-pre" data-pre="round_yatta">+ e4/e5 &amp; Reti</button>` +
       `<button class="act-pre" data-pre="all">All</button>` +
       `<button class="act-pre" id="mixCustomizeBtn" style="color:var(--acc);border-color:rgba(227,168,87,.5)">✏️ Pick Core &amp; Sidelines</button>` +
     `</div>` + warnHtml +
@@ -1141,12 +1148,20 @@ function renderActiveMixChips(){
     b.onclick = () => {
       const k = b.dataset.pre;
       const validGids = new Set(allG.map(g=>g.id));
-      if(k==='nara' || k==='yatta'){
+      if(k==='nara' || k==='yatta' || k==='yatta_starter'){
         if(typeof applyProfilePreset === 'function'){
           if(applyProfilePreset(k, { resetTiers: 'ask', validGids })) applyChange();
         } else {
-          S.focusGids = k==='nara' ? ['sc','dr'] : [];
-          applyPreset(PROFILE_PRESETS[k]);
+          S.focusGids = k==='nara' ? ['sc','dr'] : (k==='yatta_starter' ? ['it','dr'] : []);
+          applyPreset(PROFILE_PRESETS[k==='yatta_starter' ? 'yatta' : k]);
+        }
+      } else if(k==='round_yatta'){
+        const added = (typeof applyRoundOutOpenings === 'function') ? applyRoundOutOpenings(validGids) : [];
+        if(added.length > 0){
+          showToast('Added ' + added.length + ' conflict-free openings');
+          applyChange();
+        } else {
+          showToast('Petroff, Philidor, e4/e5 Sidelines & Reti already active');
         }
       } else {
         applyPreset(allG.map(g=>g.id));
@@ -2243,8 +2258,10 @@ function workoutFinishCard(){
     if(cbRuns === 0 || waitingFirst){
       pbTxt = '--';
     } else {
-      const cpVal = Number.isFinite(rec.cbBestCp) ? rec.cbBestCp : 0;
-      pbTxt = (rec.cbHeldBest || 0) + ' held · ' + fmtPawns(cpVal);
+      const hasCp = (typeof hasCurveballCpPb === 'function')
+        ? hasCurveballCpPb(rec)
+        : (cbRuns > 0 && Number.isFinite(rec.cbBestCp) && rec.cbBestCp > -9999 && !((rec.cbHeldBest || 0) === 0 && rec.cbBestCp === 0));
+      pbTxt = (rec.cbHeldBest || 0) + ' held · ' + (hasCp ? fmtPawns(rec.cbBestCp) : '--');
     }
   } else if(kind === 'warmup'){
     pbTxt = ((rec.wuBestSec || 0) > 0 ? (rec.wuBestSec + 's') : '--') + ' · streak ' + (rec.wuStreak || 0) + 'd';
@@ -4197,11 +4214,13 @@ function buildStatsWorkoutPbHtml(){
   const rec = (typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC) ? WORKOUT_REC : {};
   const n = v => (typeof v === 'number' && Number.isFinite(v)) ? v : 0;
   const fmtFast = ms => { const v = n(ms); return v > 0 ? ((v / 1000).toFixed(2) + 's fast') : 'no clock PB'; };
-  const fmtCp = (runs, cp) => n(runs) > 0 ? fmtPawns(cp) : '--';
   const cbRuns = n(rec.cbRuns);
   const cbPendingFirst = !!(S && S.workout && S.workout.kind === 'curveball' && S.workout.cb && S.workout.cb.waitingEval && cbRuns === 0);
+  const hasCp = (typeof hasCurveballCpPb === 'function')
+    ? hasCurveballCpPb(rec)
+    : (cbRuns > 0 && Number.isFinite(rec.cbBestCp) && rec.cbBestCp > -9999 && !((rec.cbHeldBest || 0) === 0 && rec.cbBestCp === 0));
   const cbVal = (cbRuns > 0 && !cbPendingFirst) ? (n(rec.cbHeldBest) + ' held') : '--';
-  const cbSub = (cbRuns > 0 && !cbPendingFirst) ? ('best ' + fmtCp(cbRuns, rec.cbBestCp) + ' · ' + cbRuns + 'r') : ('-- · ' + cbRuns + 'r');
+  const cbSub = (cbRuns > 0 && !cbPendingFirst) ? ('best ' + (hasCp ? fmtPawns(rec.cbBestCp) : '--') + ' · ' + cbRuns + 'r') : ('-- · ' + cbRuns + 'r');
   const tiles = [
     ['Pressure', 'B:' + n(rec.prBulletBest) + ' Z:' + n(rec.prBlitzBest) + ' R:' + n(rec.prRapidBest), 'strk ' + n(rec.prStreakBest) + ' · ' + fmtFast(rec.prFastMs)],
     ['Cram', String(n(rec.crClearedBest)), n(rec.crCleanPctBest) + '% clean · ' + n(rec.crRuns) + 'r'],

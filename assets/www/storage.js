@@ -61,9 +61,38 @@ const PROFILE_PRESETS = {
   nara:  ['sc','dr','qg','si','fr','sd','pi','nc','ak','ow','pe','ph','ot','cw'],
   yatta: ['it','dr','qg','si','sd','fr','cw']
 };
+const ROUND_YATTA_GIDS = ['pe','ph','ot','ret'];
+function buildYattaStarterTiers(){
+  const dr = allGroups().find(g => g.id === 'dr');
+  if(!dr || !Array.isArray(dr.lines)) return {};
+  const core = dr.lines.filter(l => (l.t || (l.k === 'p' ? 'trap' : 'core')) === 'core');
+  const kept = new Set();
+  const bySig = new Map();
+  for(const l of core){
+    const t = String(l.m || '').trim().split(/\s+/).map(x => x.replace(/^\d+\.(\.\.)?/, '')).filter(Boolean);
+    const len = (Array.isArray(l.moves) && l.moves.length) ? l.moves.length : t.length;
+    if(len <= 20) kept.add(l.id);
+    const isOpen = t[0]==='e4' && t[1]==='c5' && t[2]==='Nf3' && t[3]==='d6' && t[4]==='d4' && t[5]==='cxd4' && t[6]==='Nxd4';
+    const sig = (isOpen && t[10]==='Be3') ? t.slice(0, Math.min(17, t.length)).join(' ') : (isOpen ? t.slice(0, Math.min(11, t.length)).join(' ') : t.slice(0, Math.min(5, t.length)).join(' '));
+    if(!bySig.has(sig)) bySig.set(sig, []);
+    bySig.get(sig).push({ id: l.id, len });
+  }
+  bySig.forEach(arr => {
+    if(!arr.some(x => kept.has(x.id))){
+      arr.sort((a, b) => a.len - b.len);
+      kept.add(arr[0].id);
+    }
+  });
+  const tiers = {};
+  for(const l of core){
+    if(!kept.has(l.id)) tiers[l.id] = 'extra';
+  }
+  return tiers;
+}
 const PROFILE_PRESET_META = {
   nara:  { label: '♞ Nara (Scotch+Dragon)', shortLabel: '♞ Nara', desc: 'Scotch + Sicilian Dragon + active mix', activeGids: PROFILE_PRESETS.nara, focusGids: ['sc','dr'], defaultAdvTools: true },
-  yatta: { label: '🐉 Yatta (7-opening mix)', shortLabel: '🐉 Yatta', desc: 'Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro', activeGids: PROFILE_PRESETS.yatta, focusGids: [], defaultAdvTools: false }
+  yatta: { label: '🐉 Yatta (7-opening mix)', shortLabel: '🐉 Yatta', desc: 'Italian + Dragon + QGD + Alapin + Scandi/French/vs Caro', activeGids: PROFILE_PRESETS.yatta, focusGids: [], defaultAdvTools: false },
+  yatta_starter: { label: '🐉 Yatta Starter', shortLabel: '🐉 Starter', desc: 'Yatta 7-opening mix with 52 deep Dragon sub-branches moved to Sidelines (121 Core)', activeGids: PROFILE_PRESETS.yatta, focusGids: ['it','dr'], defaultAdvTools: false, buildTiers: buildYattaStarterTiers }
 };
 function getProfilePresetMeta(keyOrProf){
   const key = (keyOrProf && typeof keyOrProf === 'object') ? (keyOrProf.preset || keyOrProf.id) : keyOrProf;
@@ -78,20 +107,28 @@ function applyProfilePreset(key, opts){
     : new Set(grps.map(g => g.id));
   const resetTiers = o.resetTiers || 'keep';
   const hasTierOverrides = Object.keys(PROFILE_TIERS || {}).length > 0;
-  let clearTiers = false;
+  const customPresetTiers = (typeof meta.buildTiers === 'function') ? meta.buildTiers() : null;
   if(resetTiers === 'ask'){
-    if(hasTierOverrides && typeof confirm === 'function' && confirm('Reset custom Core/Sideline line overrides for this preset?')){
-      clearTiers = true;
+    if(hasTierOverrides && typeof confirm === 'function'){
+      if(confirm('Reset custom Core/Sideline line overrides for this preset?')){
+        PROFILE_TIERS = customPresetTiers || {};
+        saveProfileTiers();
+      }
+    } else if(!hasTierOverrides && customPresetTiers){
+      PROFILE_TIERS = customPresetTiers;
+      saveProfileTiers();
     }
   } else if(resetTiers === 'preset'){
     if(o.confirmOnTiers && hasTierOverrides && typeof confirm === 'function' && !confirm('Reset custom Core/Sideline line overrides for this preset?')){
       return false;
     }
-    clearTiers = hasTierOverrides;
-  }
-  if(clearTiers){
-    PROFILE_TIERS = {};
-    saveProfileTiers();
+    if(customPresetTiers){
+      PROFILE_TIERS = customPresetTiers;
+      saveProfileTiers();
+    } else if(hasTierOverrides){
+      PROFILE_TIERS = {};
+      saveProfileTiers();
+    }
   }
   let nextActive = Array.isArray(meta.activeGids) ? meta.activeGids.filter(id => validSet.has(id)) : [];
   if(!nextActive.length && grps.length && grps[0] && grps[0].id) nextActive = [grps[0].id];
@@ -99,6 +136,59 @@ function applyProfilePreset(key, opts){
   S.focusGids = Array.isArray(meta.focusGids) ? meta.focusGids.slice() : [];
   savePrefs();
   return true;
+}
+function applyRoundOutOpenings(validGidsOpt){
+  const grps = allGroups();
+  const validSet = (validGidsOpt && typeof validGidsOpt.has === 'function')
+    ? validGidsOpt
+    : new Set(grps.map(g => g.id));
+  const curActive = Array.isArray(S.activeGids) ? S.activeGids.slice() : [];
+  const added = [];
+  const addedPos = { w: new Map(), b: new Map() };
+  for(const gid of ROUND_YATTA_GIDS){
+    if(!validSet.has(gid) || curActive.includes(gid)) continue;
+    const g = grps.find(x => x.id === gid);
+    if(!g) continue;
+    const compiled = (typeof ALL !== 'undefined' && Array.isArray(ALL))
+      ? ALL.filter(l => l.gid === gid)
+      : [];
+    const lines = compiled.length ? compiled : (Array.isArray(g.lines) ? g.lines : []);
+    let conflict = false;
+    const groupPos = [];
+    for(const l of lines){
+      const t = (typeof tierOf === 'function') ? tierOf(l) : (l.t || (l.k === 'p' ? 'trap' : 'core'));
+      if(t !== 'core' || l.k === 'p') continue;
+      if(!l.keys || !l.moves) continue;
+      const side = l.side || g.side;
+      if(typeof findCoreConflictRaw === 'function' && findCoreConflictRaw(side, l.keys, l.moves, l.id)){
+        conflict = true;
+        break;
+      }
+      const seenSide = addedPos[side];
+      if(seenSide){
+        for(let ply = (side === 'w' ? 0 : 1); ply < l.moves.length; ply += 2){
+          const pk = l.keys[ply];
+          const mv = l.moves[ply];
+          const mk = mv.from + '-' + mv.to + (mv.promo || '');
+          const prev = seenSide.get(pk);
+          if(prev && prev !== mk){ conflict = true; break; }
+          groupPos.push([side, pk, mk]);
+        }
+        if(conflict) break;
+      }
+    }
+    if(conflict) continue;
+    for(const [side, pk, mk] of groupPos){
+      if(!addedPos[side].has(pk)) addedPos[side].set(pk, mk);
+    }
+    curActive.push(gid);
+    added.push(gid);
+  }
+  if(added.length){
+    S.activeGids = curActive;
+    savePrefs();
+  }
+  return added;
 }
 const DEFAULT_PROFILES = {
   active: 'nara',
@@ -309,6 +399,13 @@ function sanitizeWorkoutRec(raw){
     }
   }
   return out;
+}
+function hasCurveballCpPb(rec){
+  if(!isPlainObj(rec)) return false;
+  const runs = (typeof rec.cbRuns === 'number' && Number.isFinite(rec.cbRuns)) ? rec.cbRuns : 0;
+  const held = (typeof rec.cbHeldBest === 'number' && Number.isFinite(rec.cbHeldBest)) ? rec.cbHeldBest : 0;
+  const cp = rec.cbBestCp;
+  return runs > 0 && typeof cp === 'number' && Number.isFinite(cp) && cp > -9999 && !(held === 0 && cp === 0);
 }
 function sanitizeRevlog(arr){
   if(!Array.isArray(arr)) return [];
@@ -1921,14 +2018,8 @@ async function applySavePayload(raw){
   }
 
   let updatePrefs = false, nextPrefs = null;
-  if(isPlainObj(obj.prefs)){
+  if(!isCrossProfile && isPlainObj(obj.prefs)){
     nextPrefs = parsePrefsObj(obj.prefs);
-    if(isCrossProfile){
-      delete nextPrefs.activeGids;
-      delete nextPrefs.focusGids;
-      delete nextPrefs.advTools;
-      delete nextPrefs.theme;
-    }
     updatePrefs = Object.keys(nextPrefs).length > 0;
   }
   const prevActiveGidsStr = JSON.stringify(Array.isArray(S.activeGids) ? S.activeGids : []);
