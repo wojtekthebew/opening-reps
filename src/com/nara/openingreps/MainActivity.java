@@ -219,8 +219,8 @@ public class MainActivity extends Activity {
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
         String ua = ws.getUserAgentString();
-        if (ua != null && !ua.contains("OpeningReps/1.37")) {
-            ws.setUserAgentString(ua + " OpeningReps/1.37");
+        if (ua != null && !ua.contains("OpeningReps/1.38")) {
+            ws.setUserAgentString(ua + " OpeningReps/1.38");
         }
 
         captureLaunchIntent(getIntent());

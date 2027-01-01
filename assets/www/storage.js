@@ -1,5 +1,5 @@
-// ======================= OPENING REPS v37 — STORAGE, PROFILES & PREFS =======================
-// ======================= OPENING REPS v37 — STATS, PERSISTENCE & RETRY QUEUE =======================
+// ======================= OPENING REPS v38 — STORAGE, PROFILES & PREFS =======================
+// ======================= OPENING REPS v38 — STATS, PERSISTENCE & RETRY QUEUE =======================
 const THEMES = [
   {name:'Classic Wood', lt:'#efdab7', dk:'#b4875f', llt:'#f2e38c', ldk:'#d0b04c', crd:'#4a3826'},
   {name:'Tournament Green', lt:'#eeeed2', dk:'#769656', llt:'#f6f669', ldk:'#baca2b', crd:'#2d3d1e'},
@@ -2073,7 +2073,7 @@ function serializePrefs(){
     startMode:S.startMode, hideName:S.hideName, autoNext:S.autoNext, activeGids:S.activeGids,
     focusGids:S.focusGids, gmFilter:S.gmFilter, newRot:S.newRot,
     theme:S.theme, budgetMin:S.budgetMin, maxRevDay:S.maxRevDay, showPlans:S.showPlans, showAllTabs:S.showAllTabs,
-    sparDiff:S.sparDiff, advTools:S.advTools, pgnFmt:S.pgnFmt, anki:S.anki, v19:1, v20:1, v21:1, v22:1, v23:1, v24:1, v25:1, v26:1, v27:1, v28:1, v29:1, v30:1, v31:1, v32:1, v33:1, v34:1, v35:1, v36:1, v37:1
+    sparDiff:S.sparDiff, advTools:S.advTools, pgnFmt:S.pgnFmt, anki:S.anki, v19:1, v20:1, v21:1, v22:1, v23:1, v24:1, v25:1, v26:1, v27:1, v28:1, v29:1, v30:1, v31:1, v32:1, v33:1, v34:1, v35:1, v36:1, v37:1, v38:1
   });
 }
 loadPrefsForProfile();
