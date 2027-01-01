@@ -1,7 +1,7 @@
 # Opening Reps - Project Spec & Live Invariants
 
 - **Repo:** `wojtekthebew/opening-reps` on GitHub (`main` branch).
-- **Live app version:** `v38` = `versionCode 54` / `versionName "1.38.0"` (check `AndroidManifest.xml` as source of truth).
+- **Live app version:** `v39` = `versionCode 55` / `versionName "1.39.0"` (check `AndroidManifest.xml` as source of truth).
   - Ships post-`v37` unification (`ce62813`), SRS Phase 1 (`77ac9de`), and SRS Phase 2 (`4deea9d`).
 - **Package:** `com.nara.openingreps` (offline Android WebView chess opening trainer, raw Android SDK, zero bundler/Gradle/AndroidX).
 - **Keystore:** `nara-release.jks` stays **outside** Git and **outside** all source `.zip` exports.
@@ -100,7 +100,7 @@
 - **Keep unchanged in `MainActivity.java` / `storage.js`:** `reps_atomic_v29.json`, `origin_migrated_v29.flag`, `legacy_file_origin_v28.json`, `'__v29_origin_migrated'`.
 - **Keep `@Override` omitted** above `shouldOverrideUrlLoading(WebView, WebResourceRequest)` for `android-23` compatibility.
 - **`DISK_LOCK` & `.bak` recovery:** All 6 `ioPool` tasks go through `submitIo()`; `writeFileAtomicallyLocked()` preserves valid `<target>.bak` on rename failure; `SnapshotKvInspector` rejects empty `kv: {}`/missing-`.st` overwrites unless forced; script-free `assets/www/migrate.html` uses injected Retry/Continue recovery UI; `DOWNLOAD_FALLBACK_SHIM_JS` never overwrites `saveFileWithCallback` `Promise<boolean>`.
-- **`APP_CSP` & manifest:** `connect-src` includes `https://lichess.org` and `https://api.chess.com`, `form-action 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `usesCleartextTraffic="false"`, `android:allowBackup="true"`, zero new permissions (no `VIBRATE`), UA appends `OpeningReps/1.38`.
+- **`APP_CSP` & manifest:** `connect-src` includes `https://lichess.org` and `https://api.chess.com`, `form-action 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `usesCleartextTraffic="false"`, `android:allowBackup="true"`, zero new permissions (no `VIBRATE`), UA appends `OpeningReps/1.39`.
 - **Widget & clipboard (`StreakWidgetProvider.java`, `MainActivity.java`):** `onStreakLockedInForProfile(int, String, String)` (2-arg preserved) writes `profile_name` into `or_widget_prefs` subtitle; synced from `resetAllSrsData()`, `applySavePayload()`, `switchProfile()`, and `#profCustomizeBtn` first-launch exit. `PREFS_CLIP = "or_clip_prefs"` persists `lastOwnCopiedText` & `lastSeenClipTimestamp`, suppresses cold-launch external clip popups (`-1L`), recognizes `OR1`/`OR2`/`OR_BLITZ` labels, and resets API `<26` clip signature in `onPause()`.
 
 ---
