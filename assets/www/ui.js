@@ -380,7 +380,7 @@ function render(){
     }
   }
   const shBlindMeta = !!(S.workout && S.workout.kind === 'shadow' && S.workout.fullBlind && !S.workout.over);
-  if((hideNm && !S.intro && !S.extIntro) || shBlindMeta){
+  if((hideNm && !S.intro && !S.extIntro && !S.stageIntro) || shBlindMeta){
     $('submeta').textContent = (S.line.side==='w'?'White':'Black') + (shBlindMeta ? ' · Blindfold' : ' · Blind Recall');
     $('submeta').title = '';
   } else {
@@ -396,10 +396,10 @@ function render(){
     let noteTxt='';
     if(cMap && !S.sandbox && S.mode!=='blitz' && !(S.workout && !S.workout.over)){
       if(S.mode==='learn') noteTxt = cMap[S.ply] || (S.ply>0 ? cMap[S.ply-1] : '') || '';
-      else if(S.mode==='drill' && (S.intro || S.extIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
+      else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
     }
-    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
+    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.stageIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
     const tacTxt = (tacAllowed && typeof S.tacDiff === 'string') ? S.tacDiff : '';
     if(!noteTxt && !tacTxt && !S.sandbox && !(S.workout && !S.workout.over) && !(S.lesson && !S.lesson.revealed)){
       if(S.mode === 'learn' && S.ply <= (S.line.bp || 2) && S.line.i){
@@ -502,9 +502,9 @@ function render(){
     } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && S.subtreeFilter){
       shBar.style.display='flex'; shBar.className='';
       const subCnt = tabLines(S.tab).length;
-      const reasonPart = (!S.intro && !S.extIntro && S.startReason) ? (' · ' + S.startReason) : '';
+      const reasonPart = (!S.intro && !S.extIntro && !S.stageIntro && S.startReason) ? (' · ' + S.startReason) : '';
       const extraFocus = S.learnFocusNote ? (' · ' + S.learnFocusNote) : '';
-      const canCleanFrom1 = !S.intro && !S.extIntro && S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
+      const canCleanFrom1 = !S.intro && !S.extIntro && !S.stageIntro && S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
       shBar.innerHTML='<span class="sh-txt">'+escHtml('Subtree: ' + S.subtreeFilter.label + ' (' + subCnt + ')' + reasonPart + extraFocus)+'</span>' +
         (canCleanFrom1 ? '<button id="shFrom1Btn">Move 1</button>' : '') +
         '<button id="shExitSubtreeBtn">✕ All</button>';
@@ -514,14 +514,14 @@ function render(){
         buildTabs(); buildStructSel(); buildSel(); if(window.__syncFilterBtn) window.__syncFilterBtn();
         setMsg('Exited Subtree Drill.', ''); startLine(true);
       };
-    } else if(!S.sandbox && S.mode==='drill' && !S.intro && !S.extIntro && S.startReason){
+    } else if(!S.sandbox && S.mode==='drill' && !S.intro && !S.extIntro && !S.stageIntro && S.startReason){
       shBar.style.display='flex'; shBar.className='';
       const extraFocus = S.learnFocusNote ? (' · ' + S.learnFocusNote) : '';
       const canCleanFrom1 = S.autoTo > 0 && S.mistakes === 0 && !S.usedHint && S.ply <= firstUserPlyOf();
       shBar.innerHTML='<span class="sh-txt">'+escHtml(S.startReason + extraFocus)+'</span>' +
         (canCleanFrom1 ? '<button id="shFrom1Btn">From move 1</button>' : '');
       if(canCleanFrom1 && $('shFrom1Btn')) $('shFrom1Btn').onclick=()=>requestRestartLine(true);
-    } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro && S.learnFocusNote && S.sel==='random'){
+    } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && !S.intro && !S.extIntro && !S.stageIntro && S.learnFocusNote && S.sel==='random'){
       shBar.style.display='flex'; shBar.className='';
       shBar.innerHTML='<span class="sh-txt">'+escHtml(S.learnFocusNote)+'</span>';
     } else {
@@ -2358,10 +2358,10 @@ function buildFinishCardHtml(){
   const accCls = (effQ==='good' || effQ==='easy') ? 'ok' : ((effQ==='hard'||effQ==='partial') ? 'warn' : 'bad');
   const accTxt = lf.q==='easy'
     ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+(r && r.autoEasy ? 'Fluent' : 'Easy'))
-    : (lf.q==='good'
-      ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+pct+'%')
-      : (lf.isHesitation
-        ? (lf.cleanCnt+'/'+lf.totalUser+' clean · slow recall')
+    : (lf.isHesitation
+      ? (lf.cleanCnt+'/'+lf.totalUser+' clean · slow recall')
+      : (lf.q==='good'
+        ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+pct+'%')
         : (lf.cleanCnt+'/'+lf.totalUser+' · '+(lf.q==='partial'?'Partial':(lf.q==='hard'?'Hard':'Again'))+(slipMv?' at '+slipMv:''))));
   const chipCls = st => st==='review'?'rev':(st==='relearning'?'rel':'lrn');
   let srsHtml = '<span class="fc-chip '+chipCls(b.state)+'">'+escHtml(fmtStateLabel(b.state, b.ivl))+'</span>' +
@@ -2533,6 +2533,12 @@ function wireFinishCardHandlers(idea){
     const l = S.line; if(!l) return;
     PROFILE_TIERS[l.id] = 'extra';
     saveProfileTiers();
+    if(typeof dropRetry === 'function') dropRetry(l.id);
+    if(S.retryPly) delete S.retryPly[l.id];
+    if(S.retryLeft) delete S.retryLeft[l.id];
+    if(S.spotOnly && typeof S.spotOnly.delete === 'function') S.spotOnly.delete(l.id);
+    if(S.sel === l.id) S.sel = 'random';
+    if(typeof rebuildRepertoire === 'function') rebuildRepertoire();
     refreshDailySnap();
     buildTabs(); buildSel();
     showToast('Parked to Sideline: ' + l.n);
@@ -2996,7 +3002,7 @@ $('sandboxBtn').addEventListener('click',()=>{
     const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
     if(wasWorkout){
       exitWorkout();
-      if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill) S.ungradedReplay = true;
+      if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill) S.ungradedReplay = true;
     }
     if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
     enterSandbox();
@@ -3023,7 +3029,7 @@ $('hintBtn').addEventListener('click',()=>{
   if(S.workout && S.workout.cur) S.workout.cur.missed = true;
   if(S.mode==='drill' && !S.workout){
     S.usedHint=true;
-    if(!S.intro && !S.extIntro){
+    if(!S.intro && !S.extIntro && !S.stageIntro){
       if(S.plyHinted) S.plyHinted.add(S.ply);
       S.plyHintLevel = S.plyHintLevel || {};
       S.plyHintLevel[S.ply] = Math.max(S.plyHintLevel[S.ply] || 0, S.hint);
@@ -3872,7 +3878,7 @@ if($('sparBtn2')) $('sparBtn2').addEventListener('click', ()=>{
   const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
   if(wasWorkout){
     exitWorkout();
-    if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill) S.ungradedReplay = true;
+    if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill) S.ungradedReplay = true;
   }
   enterSandbox(true);
 });
@@ -4702,7 +4708,7 @@ function buildStatsWorkoutPbHtml(){
       }
     });
     const rl30 = (REVLOG||[]).filter(e=>e && e.ts >= now - 30*DAY && !e.flag && !e.ovr && !e.abandoned && e.st==='review');
-    const retTxt = rl30.length >= 10 ? (' · 30d Clean: ' + Math.round(100 * rl30.filter(e=>e.q==='good').length / rl30.length) + '%') : '';
+    const retTxt = rl30.length >= 10 ? (' · 30d Clean: ' + Math.round(100 * rl30.filter(e=>e.q==='good'||e.q==='easy').length / rl30.length) + '%') : '';
     const mistakes = collectMistakes(scopeLines);
 
     const header = '<div class="tree-hd"><span>'+escHtml(currentProfile().icon+' '+currentProfile().name)+' · Stats &amp; Settings</span><button id="stCloseBtn" type="button" aria-label="Close">✕</button></div>' +

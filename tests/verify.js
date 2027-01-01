@@ -15976,6 +15976,243 @@ test('SRS Phase 2: progressive depth scaffolding (r.depthPly), decoupled unlock,
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS Phase 2 failed: ' + k));
 });
 
+test('SRS v39 audit hardening (#1-#9): stageIntro warm-up shield, Auto-Easy stats, staged eval, UI guards, _m38CoreReconciled, override & syncSrs hygiene, fcParkBtn', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const origNow = Date.now;
+    const t0 = new Date(2027, 0, 2, 12, 0, 0).getTime();
+    try {
+      Date.now = () => t0;
+      const core = ALL.filter(isQueueLine);
+      const longCore = core.find(l => l.k !== 'p' && getUserTurnPlies(l).length >= 12);
+      const up = getUserTurnPlies(longCore);
+      const initDepth = up[5] + 1;
+      const nextDepth = computeNextStageDepthPly(longCore, initDepth);
+
+      // 1a. stageIntroMissOnly protects brand-new stage moves during <5m warm-up retry
+      ST = {};
+      ST[longCore.id] = {
+        state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 + 10*MIN, lastRev: t0 - 5*DAY,
+        learnTs: t0 - MIN, lapses: 0, s: 2, seen: 1, depthPly: nextDepth, stageIntroFromPly: initDepth, m38: 1
+      };
+      const rSiWarm = gradeAnki(longCore, 'again', { now: t0, stageIntroMissOnly: true });
+      const siWarmShieldOk = rSiWarm.stageIntroRetry === true &&
+        ST[longCore.id].state === 'review' &&
+        ST[longCore.id].lapses === 0 &&
+        ST[longCore.id].S === 4 &&
+        ST[longCore.id].D === 5.0 &&
+        ST[longCore.id].stageIntroFromPly === initDepth;
+
+      // 1b. General isReviewWarm 'again' defers with warmup=true and zero lapse
+      const lWarm = core.find(l => l.id !== longCore.id);
+      ST[lWarm.id] = {
+        state: 'review', reps: 4, ivl: 6, S: 6, D: 5.0, due: t0 - MIN, lastRev: t0 - 7*DAY,
+        learnTs: t0 - MIN, lapses: 0, s: 2, seen: 1, m38: 1
+      };
+      const rGenWarm = gradeAnki(lWarm, 'again', { now: t0 });
+      const genWarmDeferOk = rGenWarm.warmup === true &&
+        ST[lWarm.id].state === 'review' &&
+        ST[lWarm.id].lapses === 0 &&
+        ST[lWarm.id].due >= t0 + 5*MIN;
+
+      // 1c. isWarmDeferredReview covers 10m post-stageIntro deferral across 4 AM rollover
+      const t355 = new Date(2027, 0, 2, 3, 55, 0).getTime();
+      ST[longCore.id] = {
+        state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t355 + 10*MIN, lastRev: t355 - 5*DAY,
+        learnTs: t355, lapses: 0, s: 2, seen: 1, depthPly: nextDepth, stageIntroFromPly: initDepth, m38: 1
+      };
+      DAILY_STAT = {
+        day: localDayKey(new Date(t355)), streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0,
+        snap: { v: 6, ids: [longCore.id], revIds: [longCore.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 }, avgSec: 50
+      };
+      const dp355 = dailyProgress(t355);
+      const warmRolloverOk = isWarmDeferredReview(ST[longCore.id], t355) === true && dp355.done === 0 && dp355.left === 1;
+
+      // 2. Auto-Easy (q === 'easy') parity across pickBreakthroughCue, computeReflexStats, computeConquestStats, 30d Clean %
+      const cueEasy = pickBreakthroughCue({
+        mode: 'drill', q: 'easy', overridden: null, line: longCore,
+        before: { state: 'review', S: 5, ivl: 5, D: 5, leech: 0 },
+        res: { state: 'review', S: 8.5, ivl: 9, D: 4.5, leech: 0, warmup: false, retryCleared: false, sameDayRepeat: false, partialConfirm: false },
+        highlights: [], newAuto: 0, cleanCnt: 6, totalUser: 6, elapsedSec: 8, priorCleanCnt: 0, priorCleanBestSec: 0
+      });
+      REVLOG = [];
+      for (let i = 0; i < 10; i++) {
+        REVLOG.push({ ts: t0 - (i + 1) * 3600000, id: longCore.id, gid: longCore.gid, q: 'easy', zone: 'mid', st: 'review', ivl: 9, S: 9, D: 4.5, sec: 6, maxSec: 1.8, mp: 0 });
+      }
+      const conq = computeConquestStats(t0, { activeOnly: false });
+      const refl = computeReflexStats(t0, { activeOnly: false });
+      const uiPanel = $('statsPanel');
+      let clean30Ok = false;
+      if (uiPanel && typeof renderStatsPanel === 'function') {
+        uiPanel.style.display = 'block';
+        renderStatsPanel();
+        clean30Ok = (uiPanel.innerHTML || '').includes('30d Clean: 100%');
+        uiPanel.style.display = 'none';
+      } else {
+        clean30Ok = true;
+      }
+      const autoEasyStatsOk = !!(cueEasy && cueEasy.kind === 'firm') &&
+        conq.zoneTotal === 0 &&
+        refl.sampleCnt === 10 &&
+        clean30Ok;
+
+      // 3. evaluateDrillGrade respects effectiveEndPly on staged lines (no 10+-move leniency on 6-move Stage 1)
+      const stgRec = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, lapses: 0, s: 2, depthPly: initDepth };
+      const midPly = up[3];
+      const critPly = up[0];
+      const grMidBlank = evaluateDrillGrade(longCore, new Set([midPly]), new Set(), null, stgRec, ankiCfg(), {
+        attemptedCount: 6, testedUserMoves: 6, endPly: initDepth, plyFailCnt: { [midPly]: 3 }, plyHintLevel: {}
+      });
+      const grCrit1 = evaluateDrillGrade(longCore, new Set([critPly]), new Set(), null, stgRec, ankiCfg(), {
+        attemptedCount: 6, testedUserMoves: 6, endPly: initDepth, plyFailCnt: { [critPly]: 1 }, plyHintLevel: {}
+      });
+      const stagedEvalOk = grMidBlank.q === 'again' && grCrit1.q === 'again';
+
+      // 4. S.stageIntro UI & engine parity (#startHintBar/#shFrom1Btn hidden, #submeta unmasked, cMap shown, enterSandbox & #hintBtn don't taint plyHinted)
+      let cLine = null, uPly0 = 0;
+      for (const l of ALL) {
+        if (!isQueueLine(l) || !l.c || !l.moves || l.moves.length < 6) continue;
+        const upL = getUserTurnPlies(l);
+        const cp = upL.find(p => l.c[p]);
+        if (cp !== undefined) { cLine = l; uPly0 = cp; break; }
+      }
+      if (!cLine) { cLine = core.find(l => l.side === 'w' && l.moves.length >= 6) || longCore; uPly0 = cLine.side === 'w' ? 0 : 1; }
+      const hadC = !!(cLine.c && cLine.c[uPly0]);
+      S.mode = 'drill'; S.sandbox = false; S.workout = null; S.spotDrill = false; S.done = false; S.graded = false;
+      S.intro = false; S.extIntro = false; S.stageIntro = true; S.ungradedReplay = false;
+      S.hideName = true; S.line = cLine; S.pos = startPos();
+      for (let k = 0; k < uPly0; k++) S.pos = makeMove(S.pos, cLine.moves[k]);
+      S.ply = uPly0; S.autoTo = uPly0; S.startReason = 'New stage (from m1)';
+      S.mistakes = 0; S.usedHint = false; S.plyHinted = new Set(); S.plyHintLevel = {}; S.plyMissed = new Set(); S.hint = 0;
+      S.side = cLine.side;
+      render();
+      const shHidden = $('startHintBar').style.display === 'none' && !($('startHintBar').innerHTML || '').includes('shFrom1Btn');
+      const submetaUnmasked = ($('submeta').innerHTML || '').length > 0 && !$('submeta').textContent.includes('Blind Recall');
+      const mvNoteShown = !hadC || $('mvNoteBox').style.display === 'block';
+      // #hintBtn skips plyHinted/plyHintLevel during stageIntro
+      const hb = $('hintBtn');
+      if (hb && typeof hb.dispatchEvent === 'function') hb.dispatchEvent({ type: 'click' });
+      else if (hb && typeof hb.click === 'function') hb.click();
+      const hintUntainted = S.hint === 1 && S.plyHinted.size === 0 && Object.keys(S.plyHintLevel).length === 0;
+      S.usedHint = false; S.hint = 0;
+      enterSandbox(false);
+      const sbUntainted = !S.usedHint && S.plyHinted.size === 0 && Object.keys(S.plyHintLevel).length === 0;
+      exitSandbox(true);
+      S.stageIntro = false; S.hideName = false; S.startReason = '';
+      const stageIntroUiOk = shHidden && submetaUnmasked && mvNoteShown && hintUntainted && sbUntainted;
+
+      // 5. Finish Card shows 'clean · slow recall' when q==='good' && isHesitation===true
+      S.mode = 'drill'; S.line = longCore; S.done = true; S.graded = true;
+      S.lastFinish = {
+        mode: 'drill', line: longCore,
+        before: { state: 'review', ivl: 5, S: 5, D: 5, lapses: 0, s: 2, reps: 3 },
+        res: { state: 'review', ivl: 9, S: 9, D: 4.9, lapses: 0, s: 3, reps: 4 },
+        elapsedSec: 18, cleanCnt: 6, totalUser: 6, q: 'good', isHesitation: true,
+        gradeReason: 'Slow recall at 1.e4 (14.2s)', highlights: [], newAuto: 0, overridden: null
+      };
+      const fcHesHtml = buildFinishCardHtml();
+      const hesLabelOk = fcHesHtml.includes('clean · slow recall') && !fcHesHtml.includes('clean · 100%');
+
+      // 6. sanitizePosMMap and mergePosMInto preserve _m38CoreReconciled
+      const sanM = sanitizePosMMap({ _m38CoreReconciled: 1, _m33ScReconciled: 1 });
+      const mrgM = mergePosMInto({}, { _m38CoreReconciled: 1, _m33DrReconciled: 1 });
+      const m38FlagOk = sanM._m38CoreReconciled === 1 && mrgM._m38CoreReconciled === 1;
+
+      // 7. overrideLastGrade('shaky') clears stageIntroFromPly; startLine refuses stageIntro on relearning;
+      //    overrideLastGrade('easy') refuses unlock on same-day review; 3-stage line consolidates before Stage 3
+      const l3st = core.find(l => {
+        if (l.k === 'p') return false;
+        const lUp = getUserTurnPlies(l);
+        if (lUp.length < 15) return false;
+        const d1 = lUp[5] + 1;
+        const d2 = computeNextStageDepthPly(l, d1);
+        return d2 > d1 && d2 < l.moves.length;
+      }) || longCore;
+      const d1 = getUserTurnPlies(l3st)[5] + 1;
+      const d2 = computeNextStageDepthPly(l3st, d1);
+      ST[l3st.id] = {
+        state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 - DAY, lastRev: t0 - 5*DAY,
+        lapses: 0, s: 2, seen: 1, depthPly: d2, stageIntroFromPly: d1, m38: 1
+      };
+      const rConsolidate = gradeAnki(l3st, 'good', { now: t0 });
+      const consolidateOk = rConsolidate.stageUnlocked === false && !ST[l3st.id].stageIntroFromPly && (d2 >= l3st.moves.length || ST[l3st.id].depthPly === d2);
+
+      // Same-day/early review overrideLastGrade('easy') must NOT unlock stage
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 + 3*DAY, lastRev: t0, lapses: 0, s: 2, seen: 1, depthPly: initDepth, m38: 1 };
+      S.lastFinish = {
+        mode: 'drill', line: longCore,
+        before: { ...ST[longCore.id] }, res: { ...ST[longCore.id] },
+        q: 'good', elapsedSec: 10, cleanCnt: 6, totalUser: 6, highlights: [], newAuto: 0, overridden: null, revlogIdx: null
+      };
+      overrideLastGrade('easy', { now: t0 });
+      const easySameDayBlocked = !ST[longCore.id].stageIntroFromPly && ST[longCore.id].depthPly === initDepth && S.lastFinish.stageUnlocked === false;
+
+      // overrideLastGrade('shaky') clears stageIntroFromPly on relearning and startLine refuses stageIntro on relearning
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 - DAY, lastRev: t0 - 5*DAY, lapses: 0, s: 2, seen: 1, depthPly: nextDepth, stageIntroFromPly: initDepth, m38: 1 };
+      S.lastFinish = {
+        mode: 'drill', line: longCore,
+        before: { ...ST[longCore.id] }, res: { ...ST[longCore.id] },
+        q: 'good', elapsedSec: 10, cleanCnt: 6, totalUser: 6, highlights: [], newAuto: 0, overridden: null, revlogIdx: null
+      };
+      overrideLastGrade('shaky', { now: t0 });
+      const shakyClearedStageIntro = ST[longCore.id].state === 'relearning' && !ST[longCore.id].stageIntroFromPly;
+      ST[longCore.id].stageIntroFromPly = initDepth;
+      ST[longCore.id].due = t0 - MIN;
+      ST[longCore.id].learnTs = 0;
+      S.mode = 'drill'; S.sel = longCore.id; S.line = longCore; S.isFromRetry = false; S.ungradedReplay = false; S.forceFullOnce = false;
+      startLine(false);
+      const relearnBlockedStageIntro = S.stageIntro === false;
+      const stageOvrHygieneOk = consolidateOk && easySameDayBlocked && shakyClearedStageIntro && relearnBlockedStageIntro;
+
+      // 8. syncSrsOnLineMoveChange handles pure tail extend on Stage 1 (no extPending) & edit/shorten (clears depthPly/stageIntroFromPly)
+      const oldMoves = longCore.moves.slice(0, longCore.moves.length - 2);
+      const oldM = longCore.sans.slice(0, oldMoves.length).join(' ');
+      const newM = longCore.sans.join(' ');
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 + 3*DAY, lastRev: t0 - DAY, lapses: 0, s: 2, seen: 1, depthPly: initDepth, stageIntroFromPly: 4, m38: 1 };
+      const extRes = syncSrsOnLineMoveChange(longCore.id, oldM, newM, false);
+      const extStageOk = extRes === 'extended' && !ST[longCore.id].extPending && !ST[longCore.id].extFromPly && ST[longCore.id].depthPly === initDepth;
+      const editM = longCore.sans.slice(0, 6).join(' ');
+      const editRes = syncSrsOnLineMoveChange(longCore.id, newM, editM, false);
+      const editClearsStageOk = editRes === 'edited' && !ST[longCore.id].depthPly && !ST[longCore.id].stageIntroFromPly;
+      const syncStageOk = extStageOk && editClearsStageOk;
+
+      // 9. #fcParkBtn resets pinned S.sel, drops retryQ, and refreshes CORE_PK_MV
+      const parkLine = core.find(l => l.id !== longCore.id && l.keys && l.keys[l.keys.length - 1] && !core.some(o => o.id !== l.id && o.keys && o.keys.includes(l.keys[l.keys.length - 1]))) || core[1];
+      const origTier = PROFILE_TIERS[parkLine.id];
+      ST[parkLine.id] = { state: 'review', reps: 6, ivl: 2, S: 2, D: 7.0, due: t0 - DAY, lastRev: t0 - 3*DAY, lapses: 4, leech: 0, s: 0, seen: 1 };
+      S.mode = 'drill'; S.line = parkLine; S.sel = parkLine.id; S.done = true; S.graded = true;
+      S.retryQ = [parkLine.id]; S.retryPly = { [parkLine.id]: 2 }; S.retryLeft = { [parkLine.id]: 1 }; S.spotOnly = new Set([parkLine.id]);
+      S.lastFinish = {
+        mode: 'drill', line: parkLine,
+        before: { state: 'review', ivl: 2, S: 2, D: 7.0, lapses: 4, leech: 0, s: 0, reps: 6 },
+        res: { ...ST[parkLine.id] }, elapsedSec: 12, cleanCnt: 3, totalUser: 5, q: 'again', highlights: [], newAuto: 0, overridden: null
+      };
+      render();
+      const parkBtn = $('fcParkBtn');
+      let parkOk = false;
+      if (parkBtn && typeof parkBtn.onclick === 'function') {
+        parkBtn.onclick();
+        parkOk = PROFILE_TIERS[parkLine.id] === 'extra' &&
+          S.sel === 'random' &&
+          !S.retryQ.includes(parkLine.id) &&
+          !S.spotOnly.has(parkLine.id) &&
+          !CORE_PK_MV.has(parkLine.side + '|' + parkLine.keys[parkLine.keys.length - 1]);
+      }
+      if (origTier === undefined) delete PROFILE_TIERS[parkLine.id];
+      else PROFILE_TIERS[parkLine.id] = origTier;
+
+      return {
+        siWarmShieldOk, genWarmDeferOk, warmRolloverOk,
+        autoEasyStatsOk, stagedEvalOk, stageIntroUiOk,
+        hesLabelOk, m38FlagOk, stageOvrHygieneOk, syncStageOk, parkOk
+      };
+    } finally {
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS v39 audit failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 }).finally(cleanupSharedMainClasses);

@@ -312,6 +312,7 @@ function sanitizePosMMap(raw){
     if(!isSafeMapKey(pk)) return;
     if(pk === '_m33ScReconciled'){ if(raw[pk]) out._m33ScReconciled = 1; return; }
     if(pk === '_m33DrReconciled'){ if(raw[pk]) out._m33DrReconciled = 1; return; }
+    if(pk === '_m38CoreReconciled'){ if(raw[pk]) out._m38CoreReconciled = 1; return; }
     const entry = sanitizePosMEntry(raw[pk]);
     if(entry) out[pk] = entry;
   });
@@ -2046,7 +2047,7 @@ let S={
   showArrows:true, recallMode:false, planRevealed:false, muted:false, haptics:true,
   startMode:'smart', startReason:'', forceFullOnce:false, showAllTabs:false, sparDiff:'club', advTools:true, pgnFmt:'tree',
   hideName:true, autoNext:true, autoNextTimer:0, budgetMin:25, maxRevDay:0, showPlans:false,
-  retryPly:{}, retryLeft:{}, autoTo:0, intro:false, extIntro:false, spot:false, spotOnly:new Set(), isFromRetry:false,
+  retryPly:{}, retryLeft:{}, autoTo:0, intro:false, extIntro:false, stageIntro:false, stageIntroEndPly:0, stageFullOverride:false, spot:false, spotOnly:new Set(), isFromRetry:false,
   spotDrill:false, spotQueue:[], spotCur:null, spotCleared:0, spotTotal:0, spotAvail:0, spotScopeLabel:'', spotEndPly:0,
   runUndo:null, lastWrong:null, firstWrong:null, tacDiff:'', learnFocusNote:'',
   treePath:[], treeSide:'all', treePreviewPos:null, treePreviewLast:null, treePreviewSide:null, treePreviewArrows:null, treeView:'tree', treeContrast:null, lesson:null, subtreeFilter:null,

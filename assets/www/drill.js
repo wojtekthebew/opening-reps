@@ -290,7 +290,7 @@ function penalizeIfDirty(){
     const reachedCnt = Math.max(1, reachedPlies.length);
     const acc = reachedPlies.filter(p => !touched.has(p)).length / reachedCnt;
     const recBefore = recOf(S.line);
-    const gr = evaluateDrillGrade(S.line, S.plyMissed, S.plyHinted, slowest, recBefore, ankiCfg(), {attemptedCount: Math.max(4, reachedPlies.length), plyFailCnt: S.plyFailCnt, plyHintLevel: S.plyHintLevel});
+    const gr = evaluateDrillGrade(S.line, S.plyMissed, S.plyHinted, slowest, recBefore, ankiCfg(), {attemptedCount: Math.max(4, reachedPlies.length), endPly: effEnd, plyFailCnt: S.plyFailCnt, plyHintLevel: S.plyHintLevel});
     let effQ = gr.q;
     if(recBefore.state === 'review' && effQ === 'partial' && remainingUserPlies > 1) effQ = 'again';
     const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true});
@@ -1616,6 +1616,7 @@ function startLine(fresh, opts){
       S.ungradedReplay = false;
       S.intro = false;
       S.extIntro = false;
+      S.stageIntro = false;
       jumpPly = getLockInSafeSkipPly(L, S.lockIn.playedPrefixes);
       S.startReason = activeLockPip.label || ('Pip ' + (S.lockIn.idx + 1) + '/' + S.lockIn.queue.length + ' · Due');
     } else {
@@ -1641,7 +1642,7 @@ function startLine(fresh, opts){
     } else if(r.extFromPly > 0 && r.extFromPly < L.moves.length){
       S.extIntro=true; S.isFromRetry=false;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
-    } else if(!S.ungradedReplay && !S.isFromRetry && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !((r.learnTs || 0) > (r.lastRev || 0))){
+    } else if(!S.ungradedReplay && !S.isFromRetry && !S.forceFullOnce && r.state === 'review' && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !((r.learnTs || 0) > (r.lastRev || 0))){
       S.stageIntro = true;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
     }
@@ -1978,7 +1979,7 @@ function step(){
         waitPool.forEach(xl=>{
           const xr = recOf(xl);
           if(snapNow && !snapNow.has(xl.id) && xr.state!=='relearning' && !xr.extPending) return;
-          if(!isNew(xl) && (isLearning(xr) || xr.extPending || (xr.learnTs && (xr.due - nowStep) <= 6*MIN)) && xr.due > nowStep && xr.due < soonest) soonest = xr.due;
+          if(!isNew(xl) && (isLearning(xr) || xr.extPending || (xr.learnTs && (xr.due - nowStep) <= 6*MIN) || (typeof isWarmDeferredReview === 'function' && isWarmDeferredReview(xr, nowStep))) && xr.due > nowStep && xr.due < soonest) soonest = xr.due;
         });
         if(soonest < Infinity) waitHint = '⏳ Next check in ' + Math.max(1, Math.ceil((soonest - nowStep) / MIN)) + 'm · practicing ahead · ';
       }
@@ -2473,6 +2474,7 @@ function finish(){
       const gr = evaluateDrillGrade(S.line, missedSet, S.plyHinted, slowestMove, recOf(S.line), cfg, {
         attemptedCount: Math.max(4, testedPlies.length + autoSkippedCnt),
         testedUserMoves: testedPlies.length,
+        endPly: effEndFinish,
         autoTo: S.autoTo,
         usedHint: !!S.usedHint,
         misclickUsed: !!S.misclickUsed,
@@ -2540,41 +2542,35 @@ function finish(){
       const nextWhen = fmtDueOffset(r.due, Date.now(), r.state);
       const nextPhrase = nextWhen === 'tomorrow' ? 'tomorrow' : ('in ' + nextWhen);
       if(q==='good' || q==='easy'){
-        beep('ok'); haptic(20);
+        beep('ok'); haptic(gr.isHesitation ? 14 : 20);
         dropRetry(S.line.id);
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
         const isMatureClean = !r.warmup && !r.retryCleared && (r.early || (r.state==='review' && (r.reps||0)>=3));
         S.planCollapsed = isMatureClean;
         shouldAutoNext = isMatureClean && !r.leechHit && !gr.isHesitation;
-        if(r.warmup) setMsg((r.state==='review' && !r.extPending) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
+        if(r.warmup) setMsg((r.state==='review' && !r.extPending && !(r.stageIntroFromPly > 0)) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
         else if(r.retryCleared) setMsg('Retry cleared — '+cfg.learnSteps[0]+'m full pass next to graduate.','ok');
+        else if(gr.isHesitation) setMsg(r.sameDayRepeat ? (gr.reason+' (same-day practice — schedule kept)') : (gr.reason+' — next review '+nextPhrase),'info');
         else if(r.sameDayRepeat) setMsg('Clean (same-day practice — schedule kept at '+fmtInterval(r.ivl)+')','ok');
         else if(r.early) setMsg('Clean (early — next review '+nextPhrase+')','ok');
-        else if(gr.isHesitation) setMsg(gr.reason+' — next review '+nextPhrase,'info');
         else if(gr.autoEasy) setMsg('Fluent - next review '+nextPhrase,'ok');
         else setMsg('Clean — next review '+nextPhrase,'ok');
         if(r.before.state !== 'review' && r.state === 'review'){
           S.sessionStats.lockedIn++;
           toastMsg = 'Locked in: '+S.line.n+' → '+nextWhen;
         }
-      } else if(gr.isHesitation){
-        beep('ok'); haptic(14);
-        dropRetry(S.line.id);
-        delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
-        S.planCollapsed = true;
-        shouldAutoNext = false;
-        if(r.sameDayRepeat) setMsg(gr.reason+' (same-day practice — schedule kept)','info');
-        else setMsg(gr.reason+' — next review '+nextPhrase,'info');
       } else {
         enqueueRetry(S.line.id);
         const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
         if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
-        const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || r.stageIntroRetry || (q === 'partial' && (r.early || r.warmup)));
+        const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || r.stageIntroRetry || (q === 'partial' && r.early) || ((q === 'partial' || q === 'again') && r.warmup));
         if(keptSched){ S.spotOnly.add(S.line.id); S.retryLeft[S.line.id] = 1; }
         else { S.spotOnly.delete(S.line.id); delete S.retryLeft[S.line.id]; }
         const back=fmtInterval(Math.max(0,(r.due-Date.now())/DAY));
         if(r.stageIntroRetry){
           setMsg('New stage still settling - '+cfg.learnSteps[0]+'m retry (schedule kept).','info');
+        } else if(r.warmup){
+          setMsg((gr.reason || 'Warm-up slip')+' - retry queued (schedule kept).','info');
         } else if(r.tailGrad){
           S.sessionStats.lockedIn++;
           toastMsg = 'Provisional check (tail retry): '+S.line.n+' → '+nextWhen;

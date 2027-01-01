@@ -13,7 +13,7 @@ function enterSandbox(sparMode, opts){
   if(typeof clearRewindState === 'function') clearRewindState();
   if(typeof clearBoardComboFlash === 'function') clearBoardComboFlash();
   if(S.mode==='blitz' && (S.blitz.active || S.blitz.over)) cancelBlitzRun();
-  if(!S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
+  if(!S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill && !S.ungradedReplay){
     const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);
     if(peekPly >= 0 && peekPly < S.line.moves.length && ((peekPly % 2 === 0 ? 'w' : 'b') === S.line.side)){
       S.usedHint = true;
