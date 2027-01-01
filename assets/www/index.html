@@ -89,9 +89,11 @@
         <option value="learned" selected>Learned lines</option>
         <option value="active">Core lines</option>
         <option value="traps">Traps &amp; Extras</option>
+        <option value="daily_seed">⚔️ Daily Bro Seed (60s)</option>
         <option value="all">All lines</option>
       </select>
       <button id="bhStartBtn" class="go">▶ Start Run</button>
+      <button id="bhChallengeBtn" type="button">📋 Bro Code</button>
       <span id="bhBest" style="font-size:11.5px;color:var(--mute);margin-left:auto"></span>
     </div>
     <div id="blitzOver"></div>
@@ -120,6 +122,7 @@
     <div id="msg"></div>
     <div id="mvNoteBox" class="mv-note" style="display:none"></div>
     <div id="altBranchBar"></div>
+    <div id="duelClipBar" class="duel-clip-bar" style="display:none"></div>
     <div id="dailyBar" style="display:none"></div>
     <div id="startHintBar" style="display:none"></div>
     <div id="turnProg" style="display:none"></div>
@@ -178,6 +181,9 @@
         <button type="button" id="gmLoadBtn">📂 Load .pgn</button>
         <button type="button" id="gmClearBtn" style="display:none" title="Clear locally cached Lichess games">Clear</button>
         <input type="file" id="gmFile" accept=".pgn,.txt,text/plain" style="display:none">
+      </div>
+      <div class="drow gm-cc-row">
+        <button type="button" id="gmChessComBtn" class="pri">♟️ Sync Chess.com (Revenge &amp; Book Kills)</button>
       </div>
       <div id="gmFilterRow" class="gm-filter">
         <div class="gm-chips" role="group" aria-label="Game speed and rated filters">
@@ -372,6 +378,25 @@
     <div class="modal-hd"><span id="workoutSheetTitle">Training Studio</span><button id="woCloseBtn" type="button" class="iconBtn" aria-label="Close">✕</button></div>
     <div class="wo-sub">Zero-SRS tactical sprints to sharpen recall speed, horizon edges &amp; branching hubs.</div>
     <div id="woEmptyMsg" class="wo-empty" role="status" aria-live="polite" style="display:none"></div>
+
+    <div id="woLockInSec" class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">90s 5-Pip Streak Lock-In</span><span class="wo-sec-tag">Widget rescue</span></div>
+      <div class="wo-sec-desc">Fast 5-line streak saver (bounty, shortest due lines, and a trap closer). Locks in today&apos;s streak and updates the home widget.</div>
+      <div class="wo-fin-btns">
+        <button id="woStartLockInBtn" type="button" class="wo-btn pri">🔥 Start 5-Pip Lock-In</button>
+        <button id="woPinWidgetBtn" type="button" class="wo-btn">📌 Add 2x1 Widget</button>
+      </div>
+    </div>
+
+    <div id="woDuelSec" class="wo-sec">
+      <div class="wo-sec-hd"><span class="wo-sec-t">Brother Rivalry</span><span class="wo-sec-tag">2-Phone Duel</span></div>
+      <div class="wo-sec-desc">Paste an OR1: Ghost Duel code or OR-YYYYMMDD-NN Daily Blitz code, or race today&apos;s shared 60s deck.</div>
+      <div class="wo-duel-row">
+        <input id="woDuelInput" type="text" aria-label="Paste OR1 or Daily Blitz challenge code" placeholder="Paste OR1:... or OR-YYYYMMDD-NN" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <button id="woAcceptDuelBtn" type="button" class="wo-btn pri">⚔️ Play Code</button>
+      </div>
+      <button id="woDailyBlitzBtn" type="button" class="wo-btn" style="margin-top:6px">⚡ 60s Daily Bro Seed</button>
+    </div>
 
     <div id="woWarmupSec" class="wo-sec wo-sec-warmup">
       <div class="wo-sec-hd"><span class="wo-sec-t">5-Min Warmup</span><span class="wo-sec-tag">8-card circuit</span></div>

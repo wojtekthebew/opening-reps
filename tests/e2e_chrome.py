@@ -91,10 +91,11 @@ def attach_lichess_blocker(page, lichess_api_reqs):
         route.abort()
 
     page.route("**/lichess.org/api/**", _block)
+    page.route("**/api.chess.com/**", _block)
     page.on(
         "request",
         lambda r: lichess_api_reqs.append(r.url)
-        if "lichess.org/api" in r.url and r.url not in lichess_api_reqs
+        if ("lichess.org/api" in r.url or "api.chess.com" in r.url) and r.url not in lichess_api_reqs
         else None,
     )
 
@@ -4864,6 +4865,237 @@ def run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures=None
     context.close()
 
 
+def run_phase3_rivalry_check(browser, base_url, failures=None):
+    print("\n=== Chrome E2E Phase 3: 5-Pip Lock-In, Ghost Duel, Daily Bro Seed & Chess.com Sync ===")
+    context = browser.new_context(viewport={"width": 360, "height": 800})
+    page = context.new_page()
+    errors, bad_http, console_errs, req_failed, ext_reqs = [], [], [], [], []
+
+    def check(label, ok, detail=""):
+        if ok:
+            print(f"  PASS: {label}")
+        else:
+            msg = f"FAIL [phase3]: {label}" + (f" ({detail})" if detail else "")
+            print(f"  {msg}")
+            if failures is not None:
+                failures.append(msg)
+            else:
+                context.close()
+                raise AssertionError(msg)
+
+    page.on("dialog", lambda d: d.dismiss())
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 and r.url.startswith(base_url) else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+
+    def _block_ext(route):
+        ext_reqs.append(route.request.url)
+        route.abort()
+
+    page.route("**/lichess.org/api/**", _block_ext)
+    page.route("**/api.chess.com/**", _block_ext)
+
+    page.goto(base_url, wait_until="domcontentloaded")
+    page.wait_for_function("() => document.querySelectorAll('#board .sq').length === 64")
+    page.evaluate(
+        """() => {
+            if (typeof SHOW_FIRST_LAUNCH !== 'undefined' && SHOW_FIRST_LAUNCH) {
+                const pick = document.querySelector('#profList [data-pid="nara"]');
+                if (pick) pick.click();
+            }
+        }"""
+    )
+    page.wait_for_timeout(150)
+
+    # 1. Boot fold check at 360x800 with #duelClipBar hidden and 0 external requests
+    boot_ok = page.evaluate(
+        """() => {
+            const clip = document.getElementById('duelClipBar');
+            const mv = document.getElementById('moves');
+            const r = mv ? mv.getBoundingClientRect() : null;
+            return {
+                clipHidden: !!(clip && getComputedStyle(clip).display === 'none'),
+                mvBot: r ? r.bottom : 9999,
+                noOvf: document.documentElement.scrollWidth <= window.innerWidth + 1
+            };
+        }"""
+    )
+    check("Phase 3 360x800 boot keeps #duelClipBar hidden, #moves <= 800, 0 overflow", boot_ok["clipHidden"] and boot_ok["mvBot"] <= 800 and boot_ok["noOvf"], str(boot_ok))
+    check("Phase 3 boot zero unsolicited external API requests", len(ext_reqs) == 0, str(ext_reqs))
+
+    # 2. 5-Pip Lock-In deep-link via window.onNativeLaunchFivePipRun()
+    lock_res = page.evaluate(
+        """() => {
+            window.onNativeLaunchFivePipRun();
+            const slot = document.querySelector('#dailyBar .or-pips-slot');
+            const exitBtn = document.getElementById('dbExitPipBtn');
+            const pipCnt = slot ? slot.querySelectorAll('.or-pip').length : 0;
+            const role = slot ? slot.getAttribute('role') : '';
+            const noOvf = document.documentElement.scrollWidth <= window.innerWidth + 1;
+            return { active: !!(S.lockIn && S.lockIn.active), hasSlot: !!slot, pipCnt, role, hasExit: !!exitBtn, noOvf };
+        }"""
+    )
+    check("Phase 3 onNativeLaunchFivePipRun renders .or-pips-slot progressbar with 0 overflow", lock_res["active"] and lock_res["hasSlot"] and 2 <= lock_res["pipCnt"] <= 5 and lock_res["role"] == "progressbar" and lock_res["hasExit"] and lock_res["noOvf"], str(lock_res))
+    page.click("#dbExitPipBtn")
+    page.wait_for_timeout(80)
+    check("Phase 3 #dbExitPipBtn exits 5-Pip Lock-In cleanly", page.evaluate("() => !S.lockIn"))
+
+    # 3. Toast-free clipboard prompt + OR1 Ghost Duel (masked title -> finish card)
+    clip_res = page.evaluate(
+        """() => {
+            window.onFreshExternalClipAvailable();
+            const bar = document.getElementById('duelClipBar');
+            const hasCheck = !!document.getElementById('duelClipCheckBtn');
+            const line = ALL.find(l => l.gid === 'sc' && l.moves.length >= 6) || ALL[0];
+            const code = encodeOr1GhostCode({ line, slips: 0, elapsedMs: 9500 });
+            const shown = window.onGhostClipDetected(code);
+            return { hasCheck, shown, barVis: !!(bar && getComputedStyle(bar).display !== 'none'), hasPlay: !!document.getElementById('duelClipPlayBtn'), noOvf: document.documentElement.scrollWidth <= window.innerWidth + 1 };
+        }"""
+    )
+    check("Phase 3 toast-free clip bar & OR1 detection render cleanly", clip_res["hasCheck"] and clip_res["shown"] and clip_res["barVis"] and clip_res["hasPlay"] and clip_res["noOvf"], str(clip_res))
+    page.click("#duelClipPlayBtn")
+    page.wait_for_timeout(120)
+    ghost_mid = page.evaluate(
+        """() => ({
+            active: !!(S.ghostDuel && S.ghostDuel.active),
+            titleMasked: (document.getElementById('title').textContent || '').includes('Name Hidden'),
+            bannerVis: (document.getElementById('startHintBar').textContent || '').includes('Beat Bro'),
+            noOvf: document.documentElement.scrollWidth <= window.innerWidth + 1
+        })"""
+    )
+    check("Phase 3 Ghost Duel masks title and shows Beat Bro banner", ghost_mid["active"] and ghost_mid["titleMasked"] and ghost_mid["bannerVis"] and ghost_mid["noOvf"], str(ghost_mid))
+    ghost_fin = page.evaluate(
+        """() => {
+            let p = startPos();
+            for (let i = 0; i < S.line.moves.length; i++) p = makeMove(p, S.line.moves[i]);
+            S.pos = p;
+            S.ply = S.line.moves.length;
+            finish();
+            return {
+                hasReply: !!document.getElementById('fcCopyReplyDuelBtn'),
+                hasRematch: !!document.getElementById('fcRematchDuelBtn'),
+                noOvf: document.documentElement.scrollWidth <= window.innerWidth + 1
+            };
+        }"""
+    )
+    check("Phase 3 Ghost Duel Finish Card renders reply & rematch buttons with 0 overflow", ghost_fin["hasReply"] and ghost_fin["hasRematch"] and ghost_fin["noOvf"], str(ghost_fin))
+
+    # 4. Daily Bro Seed (60s) Blitz HUD & receipt
+    daily_res = page.evaluate(
+        """() => {
+            startDailySeedBlitz({ ymd: '2026-12-31', broScore: 10 });
+            const isDaily = !!(S.blitz && S.blitz.isDailySeed && S.blitz.timeLeft === 60);
+            const hudTxt = document.getElementById('bhScore').textContent || '';
+            endBlitzRun('Time!');
+            const hasShare = !!document.getElementById('bhShareSeedBtn');
+            const hasRcpt = !!document.querySelector('#blitzOver .bh-rcpt');
+            const noOvf = document.documentElement.scrollWidth <= window.innerWidth + 1;
+            return { isDaily, hudTxt, hasShare, hasRcpt, noOvf };
+        }"""
+    )
+    check("Phase 3 Daily Bro Seed Blitz renders Bro HUD, receipt & #bhShareSeedBtn with 0 overflow", daily_res["isDaily"] and "Bro:" in daily_res["hudTxt"] and daily_res["hasShare"] and daily_res["hasRcpt"] and daily_res["noOvf"], str(daily_res))
+    page.evaluate("() => { cancelBlitzRun(); S.mode = 'drill'; startLine(true); }")
+
+    # 5. Mocked Chess.com sync via #gmChessComBtn -> #gmBountyBox + Revenge Bounty launch
+    page.unroute("**/api.chess.com/**", _block_ext)
+    cc_pgn_sample = page.evaluate(
+        """() => {
+            const sc = ALL.find(l => l.gid === 'sc' && l.side === 'w' && l.sans.length >= 14 && tierOf(l) === 'core');
+            ST[sc.id] = { reps: 2, ivl: 5, S: 5, D: 5, ease: 2.5, due: Date.now() - 1000, lastRev: Date.now() - 5 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+            const toPgn = sans => {
+                const out = [];
+                for (let i = 0; i < sans.length; i += 2) out.push((Math.floor(i / 2) + 1) + '. ' + sans[i] + (sans[i + 1] ? (' ' + sans[i + 1]) : ''));
+                return out.join(' ');
+            };
+            const firstLegal = (pos, ban) => {
+                for (let r = 0; r < 64; r++) {
+                    const pc = pos.b[r];
+                    if (pc && colorOf(pc) === pos.turn) {
+                        for (let t = 0; t < 64; t++) {
+                            const mv = userMove(pos, r, t);
+                            if (mv && !ban.has(moveKeyOf(mv))) return mv;
+                        }
+                    }
+                }
+                return null;
+            };
+            const lSans = sc.sans.slice(0, 6);
+            let lp = startPos();
+            for (let i = 0; i < lSans.length; i++) lp = makeMove(lp, parseSAN(lp, lSans[i]));
+            const lKey = posKey(lp);
+            const ban = new Set();
+            ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && l.side === 'w' && l.keys && l.keys[6] === lKey && l.moves && l.moves[6])
+                .forEach(l => ban.add(moveKeyOf(l.moves[6])));
+            const dm = firstLegal(lp, ban);
+            lSans.push(moveToSAN(lp, dm));
+            lp = makeMove(lp, dm);
+            while (lSans.length < 12) {
+                const nm = firstLegal(lp, new Set());
+                if (!nm) break;
+                lSans.push(moveToSAN(lp, nm));
+                lp = makeMove(lp, nm);
+            }
+            const kSans = sc.sans.slice(0, 12);
+            return {
+                lapse: `[Event "Live Chess"]\\n[White "BroE2E"]\\n[Black "Rival1400"]\\n[Result "0-1"]\\n[TimeControl "300"]\\n\\n${toPgn(lSans)} 0-1\\n`,
+                kill: `[Event "Live Chess"]\\n[White "BroE2E"]\\n[Black "Victim1100"]\\n[Result "1-0"]\\n[TimeControl "300"]\\n\\n${toPgn(kSans)} 1-0\\n`
+            };
+        }"""
+    )
+
+    def _mock_cc(route):
+        body = {
+            "games": [
+                {
+                    "uuid": "e2e-cc-lapse",
+                    "rules": "chess",
+                    "end_time": 1798000000,
+                    "pgn": cc_pgn_sample["lapse"],
+                    "white": {"username": "BroE2E", "rating": 1150, "result": "resigned"},
+                    "black": {"username": "Rival1400", "rating": 1400, "result": "win"},
+                },
+                {
+                    "uuid": "e2e-cc-kill",
+                    "rules": "chess",
+                    "end_time": 1798003600,
+                    "pgn": cc_pgn_sample["kill"],
+                    "white": {"username": "BroE2E", "rating": 1150, "result": "win"},
+                    "black": {"username": "Victim1100", "rating": 1100, "result": "resigned"},
+                },
+            ]
+        }
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api.chess.com/**", _mock_cc)
+    page.click('.tb-tabs button[data-dr="games"]')
+    page.fill("#gmUser", "BroE2E")
+    page.click("#gmChessComBtn")
+    page.wait_for_function("() => !!document.getElementById('gmBountyBox')")
+    cc_res = page.evaluate(
+        """() => {
+            const box = document.getElementById('gmBountyBox');
+            const out = document.getElementById('gmOut');
+            const nestedSecHd = box ? box.querySelectorAll('.gm-sec-hd').length : -1;
+            const bountyBtns = box ? box.querySelectorAll('[data-cc-bounty]').length : 0;
+            const killPills = box ? box.querySelectorAll('.gm-kill-pill').length : 0;
+            const noOvf = document.documentElement.scrollWidth <= window.innerWidth + 1 && out.scrollWidth <= out.clientWidth + 2;
+            return { nestedSecHd, bountyBtns, killPills, noOvf };
+        }"""
+    )
+    check("Phase 3 Chess.com #gmBountyBox renders bounties & kills without .gm-sec-hd and 0 overflow", cc_res["nestedSecHd"] == 0 and cc_res["bountyBtns"] >= 1 and cc_res["killPills"] >= 1 and cc_res["noOvf"], str(cc_res))
+    page.click('#gmBountyBox [data-cc-bounty="0"]')
+    page.wait_for_timeout(120)
+    rev_res = page.evaluate("() => ({ active: !!S.revengeBounty, banner: (document.getElementById('startHintBar').textContent || '').includes('Revenge vs') })")
+    check("Phase 3 clicking Revenge launches Revenge Bounty banner", rev_res["active"] and rev_res["banner"], str(rev_res))
+
+    check("Phase 3 suite zero pageerror", len(errors) == 0, str(errors))
+    check("Phase 3 suite zero HTTP >=400", len(bad_http) == 0, str(bad_http))
+    check("Phase 3 suite zero local requestfailed", len(req_failed) == 0, str(req_failed))
+    check("Phase 3 suite zero console.error", len(console_errs) == 0, str(console_errs))
+    context.close()
+
+
 def main():
     backup_raw = Path(BACKUP_PATH).read_text(encoding="utf-8") if os.path.exists(BACKUP_PATH) else ""
     if backup_raw:
@@ -4897,6 +5129,7 @@ def main():
                     run_coarse_tablet_check(browser, base_url, cw, ch, failures)
                 run_reps_v4_roundtrip_check(browser, base_url, failures)
                 run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures)
+                run_phase3_rivalry_check(browser, base_url, failures)
             finally:
                 browser.close()
     finally:

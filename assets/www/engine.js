@@ -10,6 +10,8 @@ function enterSandbox(sparMode, opts){
   if(!S.line) return; S.altBranch=null;
   if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
   if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
+  if(typeof clearRewindState === 'function') clearRewindState();
+  if(typeof clearBoardComboFlash === 'function') clearBoardComboFlash();
   if(S.mode==='blitz' && (S.blitz.active || S.blitz.over)) cancelBlitzRun();
   if(!S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay){
     const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);

@@ -1396,6 +1396,7 @@ function checkDailyGoal(){
     newlyHit=true;
   }
   saveDailyStat();
+  if(typeof syncNativeStreakWidget === 'function') syncNativeStreakWidget(now);
   return newlyHit;
 }
 

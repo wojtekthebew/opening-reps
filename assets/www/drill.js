@@ -20,6 +20,36 @@ function dismissPromoModal(){
     if(pm){ pm.style.display = 'none'; pm.remove(); }
   }
 }
+function clearBoardComboFlash(){
+  if(S.boardFlashTimer){ clearTimeout(S.boardFlashTimer); S.boardFlashTimer = 0; }
+  if(typeof document !== 'undefined' && document.getElementById){
+    const bw = document.getElementById('boardWrap');
+    if(bw && bw.classList){
+      bw.classList.remove('combo-ok', 'combo-hot', 'combo-bad');
+    }
+  }
+}
+function triggerBoardComboFlash(kind){
+  clearBoardComboFlash();
+  if(typeof document === 'undefined' || !document.getElementById) return;
+  const bw = document.getElementById('boardWrap');
+  if(!bw || !bw.classList) return;
+  const cls = kind === 'bad' ? 'combo-bad' : (kind === 'hot' ? 'combo-hot' : 'combo-ok');
+  bw.classList.add(cls);
+  const ms = kind === 'bad' ? 300 : 180;
+  S.boardFlashTimer = setTimeout(()=>{
+    S.boardFlashTimer = 0;
+    if(bw && bw.classList) bw.classList.remove('combo-ok', 'combo-hot', 'combo-bad');
+  }, ms);
+}
+function clearRewindState(){
+  if(S.rewindTimer){ clearTimeout(S.rewindTimer); S.rewindTimer = 0; }
+  S.inRewindPhase = false;
+  S.rewindSlipPly = -1;
+  S.rewindEndPly = 0;
+  S.rewindClean = true;
+  S.rewindSavedFinish = null;
+}
 
 const userTurn=()=>{
   if(S.sandbox) return true;
@@ -63,7 +93,7 @@ function isSisterLine(a, b){
 }
 
 function penalizeIfDirty(){
-  if(S.workout || S.spotDrill || S.ungradedReplay) return;
+  if(S.workout || S.spotDrill || S.ungradedReplay || S.inRewindPhase || S.ghostDuel || S.revengeBounty) return;
   if(S.mode==='drill'&&S.line&&!S.graded&&!S.intro&&!S.extIntro&&(S.mistakes>0||S.usedHint)){
     if(S.spotOnly.has(S.line.id) && S.isFromRetry){
       S.spotOnly.delete(S.line.id); delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
@@ -179,6 +209,8 @@ function applyMisclickUndo(){
   S.tacDiff = '';
   S.hint = sn.prevHint;
   S.flash = -1;
+  if(typeof sn.prevComboStreak === 'number') S.comboStreak = sn.prevComboStreak;
+  clearBoardComboFlash();
   if(!sn.hadPlyTime && S.plyTimeRecorded){
     S.plyTimeRecorded.delete(sn.ply);
     if(Array.isArray(S.moveTimes) && S.moveTimes.length > sn.prevThinkLen){
@@ -235,6 +267,8 @@ function resetDrillTransientState(opts){
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
+  clearBoardComboFlash();
+  clearRewindState();
   S.altBranch = null;
   S.tacDiff = '';
   S.lastWrong = null;
@@ -280,7 +314,7 @@ function firstUserPlyOf(){
   return ((a % 2 === 0 ? 'w' : 'b') !== S.line.side) ? (a + 1) : a;
 }
 function needsRestartConfirm(){
-  if(S.workout) return false;
+  if(S.workout || S.inRewindPhase || S.ghostDuel || S.revengeBounty) return false;
   if(!S.line || S.done || S.sandbox) return false;
   if(S.mode === 'blitz') return false;
   return (S.ply > firstUserPlyOf()) || (S.mistakes > 0) || !!S.usedHint;
@@ -288,6 +322,9 @@ function needsRestartConfirm(){
 function requestRestartLine(forceFull){
   if(!S.line || S.sandbox) return;
   if(S.workout){ restartWorkoutCard(); return; }
+  if(S.ghostDuel && S.ghostDuel.active){ startGhostDuel(S.ghostDuel); return; }
+  if(S.revengeBounty){ startRevengeBounty(S.revengeBounty); return; }
+  if(S.inRewindPhase){ clearRewindState(); S._keepUngradedReplay = true; startLine(false); return; }
   if(S.spotDrill && S.done){ startLine(true); return; }
   const now = Date.now();
   const isArmed = !!(S.restartArmedUntil && now < S.restartArmedUntil);
@@ -403,10 +440,19 @@ function setMsg(t,c){S.msg=t;S.msgCls=c||'';}
 function cancelBlitzRun(){
   dismissPromoModal();
   stopBlitzTimer();
+  clearRewindState();
+  clearBoardComboFlash();
   S.token++;
   S.isFromRetry = false;
+  S.comboStreak = 0;
   S.blitz.active=false;
   S.blitz.over=false;
+  S.blitz.isDailySeed=false;
+  S.blitz.dailyYmd='';
+  S.blitz.broScore=null;
+  S.blitz.seedDeck=null;
+  S.blitz.seedIdx=0;
+  S.blitz.cardResults=[];
   if($('blitzOver')) $('blitzOver').style.display='none';
 }
 
@@ -415,6 +461,9 @@ function stopBlitzTimer(){
   if(S.blitz.timerId){ clearInterval(S.blitz.timerId); S.blitz.timerId=null; }
 }
 function blitzPoolLines(){
+  if(S.blitz.isDailySeed && Array.isArray(S.blitz.seedDeck) && S.blitz.seedDeck.length){
+    return S.blitz.seedDeck;
+  }
   const base = tabLines(S.tab).filter(l=>tierOf(l)!=='off');
   let pool = base;
   if(S.blitz.pool==='learned'){
@@ -429,10 +478,18 @@ function blitzPoolLines(){
   } else if(S.blitz.pool==='all'){
     const act = ALL.filter(l=>isActiveLine(l) && tierOf(l)!=='off');
     if(act.length) pool = act;
+  } else if(S.blitz.pool==='daily_seed' && typeof buildDailySeededBlitzDeck === 'function'){
+    const deck = buildDailySeededBlitzDeck(S.blitz.dailyYmd || localDayKey());
+    if(deck.length) pool = deck;
   }
   return pool;
 }
 function pickBlitzLine(){
+  if(S.blitz.isDailySeed && Array.isArray(S.blitz.seedDeck) && S.blitz.seedDeck.length){
+    const chosen = S.blitz.seedDeck[S.blitz.seedIdx % S.blitz.seedDeck.length];
+    S.blitz.seedIdx++;
+    return chosen;
+  }
   const pool = blitzPoolLines();
   if(!pool.length) return null;
   let fresh = pool.filter(l=>!S.blitz.usedIds.has(l.id) && l.id!==S.lastId);
@@ -442,19 +499,31 @@ function pickBlitzLine(){
   S.blitz.usedIds.add(chosen.id);
   return chosen;
 }
-function startBlitzRun(){
+function startBlitzRun(dailyOpts){
   const prevLine = S.workout ? S.workout.prevLine : S.line;
   if(S.workout) exitWorkout(true);
+  if(S.lockIn) exitFivePipLockIn(true);
+  if(S.ghostDuel) exitGhostDuel(true);
+  if(S.revengeBounty) exitRevengeBounty(true);
+  clearRewindState();
   exitSandbox(true);
   stopBlitzTimer();
   S.isFromRetry = false;
-  const dur=+$('bhDur').value;
-  const pool=$('bhPool').value;
+  S.comboStreak = 0;
+  const rawPool = (dailyOpts && dailyOpts.dailySeed) ? 'daily_seed' : $('bhPool').value;
+  const isDailySeed = rawPool === 'daily_seed';
+  const dur = isDailySeed ? 60 : +$('bhDur').value;
+  if(isDailySeed && $('bhDur')) $('bhDur').value = '60';
+  if(isDailySeed && $('bhPool')) $('bhPool').value = 'daily_seed';
+  const dailyYmd = isDailySeed ? ((dailyOpts && dailyOpts.ymd) || localDayKey()) : '';
+  const broScore = (isDailySeed && dailyOpts && typeof dailyOpts.broScore === 'number' && Number.isFinite(dailyOpts.broScore)) ? Math.floor(dailyOpts.broScore) : null;
+  const seedDeck = (isDailySeed && typeof buildDailySeededBlitzDeck === 'function') ? buildDailySeededBlitzDeck(dailyYmd) : null;
   const base=tabLines(S.tab).filter(l=>tierOf(l)!=='off');
   const lrnCnt=base.filter(l=>recOf(l).reps>0).length;
   Object.assign(S.blitz, {
     active:true, over:false, lives:3, score:0, streak:0, maxStreak:0,
-    dur, timeLeft:dur, pool, missed:[], usedIds:new Set(), lineMistake:false
+    dur, timeLeft:dur, pool:rawPool, missed:[], usedIds:new Set(), lineMistake:false,
+    isDailySeed, dailyYmd, broScore, seedDeck, seedIdx:0, cardResults:[]
   });
   const nextL=pickBlitzLine();
   if(!nextL){
@@ -473,7 +542,9 @@ function startBlitzRun(){
       if(S.blitz.timeLeft<=0) endBlitzRun('⏱️ Time up!');
     }, 1000);
   }
-  const note = (pool==='learned' && lrnCnt<3) ? ' (<3 learned in tab, using all lines)' : '';
+  const note = isDailySeed
+    ? (' Daily Bro Seed ' + dailyYmd + (broScore !== null ? (' (beat ' + broScore + ')') : ''))
+    : ((rawPool==='learned' && lrnCnt<3) ? ' (<3 learned in tab, using all lines)' : '');
   setMsg('⚡ Go!'+note,'info');
   S.line=nextL;
   startLine(false);
@@ -481,21 +552,57 @@ function startBlitzRun(){
 function endBlitzRun(reason){
   dismissPromoModal();
   stopBlitzTimer();
+  const wasDailySeed = !!S.blitz.isDailySeed;
+  const dailyYmd = S.blitz.dailyYmd || localDayKey();
+  const broScore = S.blitz.broScore;
+  const cardResults = Array.isArray(S.blitz.cardResults) ? S.blitz.cardResults.slice() : [];
   S.blitz.active=false;
   S.blitz.over=true;
   S.token++;
+  S.comboStreak = 0;
+  clearBoardComboFlash();
   beep('bad'); haptic([30,25,30]);
-  if(S.blitz.score>BLITZ_REC.bestScore) BLITZ_REC.bestScore=S.blitz.score;
-  if(S.blitz.maxStreak>BLITZ_REC.bestStreak) BLITZ_REC.bestStreak=S.blitz.maxStreak;
-  saveBlitz();
+  if(!wasDailySeed){
+    if(S.blitz.score>BLITZ_REC.bestScore) BLITZ_REC.bestScore=S.blitz.score;
+    if(S.blitz.maxStreak>BLITZ_REC.bestStreak) BLITZ_REC.bestStreak=S.blitz.maxStreak;
+    saveBlitz();
+  }
   setMsg(reason+' Final score: '+S.blitz.score,'bad');
   const box=$('blitzOver');
   box.style.display='block';
+  let seedHtml = '';
+  if(wasDailySeed && typeof buildDailyBlitzShareReceipt === 'function'){
+    const receipt = buildDailyBlitzShareReceipt({
+      ymd: dailyYmd,
+      score: S.blitz.score,
+      maxStreak: S.blitz.maxStreak,
+      results: cardResults
+    });
+    const outcome = broScore !== null
+      ? (S.blitz.score > broScore ? ('🏆 Beat Bro (' + S.blitz.score + ' vs ' + broScore + ')!') : (S.blitz.score === broScore ? ('🤝 Tied Bro (' + S.blitz.score + ')') : ('Bro leads (' + S.blitz.score + ' vs ' + broScore + ')')))
+      : '';
+    seedHtml = (outcome ? ('<div style="font-size:12.5px;color:var(--ok);margin-top:4px;font-weight:700">'+escHtml(outcome)+'</div>') : '') +
+      '<pre class="bh-rcpt" id="bhSeedReceipt">'+escHtml(receipt)+'</pre>' +
+      '<div class="drow" style="margin-top:6px"><button id="bhShareSeedBtn" type="button" class="go">📤 Copy Bro Challenge</button><span id="bhShareTip" class="bh-copy-tip" role="status" aria-live="polite"></span></div>';
+  }
   let missHtml = S.blitz.missed.length
     ? '<div style="font-size:12px;color:var(--mute);margin-top:6px"><b>Missed lines (tap to review):</b></div><div class="missed-list">' +
       S.blitz.missed.map((l,i)=>`<div class="missed-item"><span>${tag(l)}${escHtml(l.group)} · <b>${escHtml(l.n)}</b></span><button data-mi="${i}">📖 Learn</button></div>`).join('') + '</div>'
     : '<div style="font-size:12.5px;color:var(--ok);margin-top:4px">🔥 Zero mistakes!</div>';
-  box.innerHTML = `<div style="font-size:13.5px"><b>${escHtml(reason)}</b> Score: <b>${S.blitz.score}</b> · Best streak: <b>${S.blitz.maxStreak}</b></div>` + missHtml;
+  box.innerHTML = `<div style="font-size:13.5px"><b>${escHtml(reason)}</b> Score: <b>${S.blitz.score}</b> · Best streak: <b>${S.blitz.maxStreak}</b></div>` + seedHtml + missHtml;
+  const shareBtn = $('bhShareSeedBtn');
+  if(shareBtn){
+    let shareTipTimer = 0;
+    shareBtn.onclick = async () => {
+      const rcEl = $('bhSeedReceipt');
+      const txt = rcEl ? rcEl.textContent : '';
+      const ok = (typeof shareGhostCodeToClipboard === 'function') ? await shareGhostCodeToClipboard('OR_BLITZ', txt) : false;
+      const tip = $('bhShareTip');
+      if(shareTipTimer) clearTimeout(shareTipTimer);
+      if(tip) tip.textContent = ok ? 'Copied!' : 'Copy failed';
+      shareTipTimer = setTimeout(()=>{ if($('bhShareTip')) $('bhShareTip').textContent = ''; }, 1800);
+    };
+  }
   box.querySelectorAll('button[data-mi]').forEach(btn=>{
     btn.onclick=()=>{
       const l=S.blitz.missed[+btn.dataset.mi];
@@ -511,14 +618,21 @@ function fmtBlitzTime(sec){
   return m+':'+String(s).padStart(2,'0');
 }
 function updateBlitzHud(){
-  $('bhLives').textContent = S.blitz.dur===-1 ? '∞' : ('❤️'.repeat(Math.max(0,S.blitz.lives)) + '🖤'.repeat(Math.max(0,3-S.blitz.lives)));
-  $('bhScore').textContent = 'Score: ' + S.blitz.score;
+  if(S.blitz.isDailySeed){
+    $('bhLives').textContent = '⚔️ Seed';
+    $('bhScore').textContent = S.blitz.broScore !== null
+      ? ('Bro: ' + S.blitz.broScore + ' · You: ' + S.blitz.score)
+      : ('Daily: ' + S.blitz.score);
+  } else {
+    $('bhLives').textContent = S.blitz.dur===-1 ? '∞' : ('❤️'.repeat(Math.max(0,S.blitz.lives)) + '🖤'.repeat(Math.max(0,3-S.blitz.lives)));
+    $('bhScore').textContent = 'Score: ' + S.blitz.score;
+  }
   $('bhStreak').textContent = '🔥 ' + S.blitz.streak;
   const tm=$('bhTime');
   if(S.blitz.dur<=0){ tm.textContent='∞'; tm.className='bh-time'; }
   else { tm.textContent=fmtBlitzTime(S.blitz.timeLeft); tm.className='bh-time'+(S.blitz.timeLeft<=15&&S.blitz.active?' low':''); }
   $('bhStartBtn').textContent = S.blitz.active ? '↺ Restart Run' : '▶ Start Run';
-  $('bhBest').textContent = 'Best: '+BLITZ_REC.bestScore+' (🔥'+BLITZ_REC.bestStreak+')';
+  $('bhBest').textContent = S.blitz.isDailySeed ? (S.blitz.dailyYmd || '') : ('Best: '+BLITZ_REC.bestScore+' (🔥'+BLITZ_REC.bestStreak+')');
 }
 
 // ======================= DRILL / LEARN / SPOT DRILL CORE =======================
@@ -1120,6 +1234,10 @@ function syncDrillPauseState(forcePause){
 
 function advanceNextLine(){
   if(S.workout){ advanceWorkoutCard(); return; }
+  if(S.inRewindPhase || S.rewindTimer){ clearRewindState(); }
+  if(S.lockIn && S.lockIn.active){ advanceLockInPip(); return; }
+  if(S.ghostDuel){ exitGhostDuel(true); }
+  if(S.revengeBounty){ exitRevengeBounty(true); }
   cancelAutoNext();
   penalizeIfDirty();
   if(!S.spotDrill && S.mode === 'drill' && S.intro && !S.done && S.sel === 'random' && S.line && isQueueLine(S.line) && S.line.id !== (S.newRot && S.newRot.lastLineId)){
@@ -1175,9 +1293,23 @@ function startLine(fresh, opts){
   cancelAutoNext();
   clearMisclickUndo(true);
   disarmRestartConfirm(true);
+  clearBoardComboFlash();
+  clearRewindState();
   exitSandbox(true);
   if(!(opts && opts.keepLesson)) S.lesson = null;
-  if(S.spotDrill){
+  S.lockInEndPly = 0;
+  S.revengeEndPly = 0;
+  const activeLockPip = (S.lockIn && S.lockIn.active && Array.isArray(S.lockIn.queue)) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+  if(S.ghostDuel && S.ghostDuel.active && S.ghostDuel.matchedLine){
+    S.line = S.ghostDuel.matchedLine;
+    S.isFromRetry = false;
+  } else if(S.revengeBounty && S.revengeBounty.anchorLine){
+    S.line = S.revengeBounty.anchorLine;
+    S.isFromRetry = false;
+  } else if(activeLockPip && activeLockPip.line){
+    S.line = activeLockPip.line;
+    S.isFromRetry = false;
+  } else if(S.spotDrill){
     if((fresh || !S.spotCur) && !S.spotQueue.length){
       const avail = S.spotAvail;
       S.token++;
@@ -1229,7 +1361,37 @@ function startLine(fresh, opts){
   const r=recOf(L);
   let jumpPly=0;
 
-  if(S.spotDrill && S.spotCur){
+  if(S.ghostDuel && S.ghostDuel.active){
+    S.ungradedReplay = true;
+    jumpPly = 0;
+    S.ghostDuel.startMs = Date.now();
+    S.ghostDuel.done = false;
+    S.startReason = '';
+  } else if(S.revengeBounty){
+    S.ungradedReplay = true;
+    const sp = Math.max(0, Math.min(lastUser, +S.revengeBounty.ply || 0));
+    jumpPly = Math.max(0, sp - 1);
+    S.revengeEndPly = Math.min(L.moves.length, sp + 3);
+    S.startReason = '⚔️ Revenge Bounty vs ' + (S.revengeBounty.opponentName || 'Opponent');
+  } else if(activeLockPip){
+    if(activeLockPip.graded){
+      S.ungradedReplay = false;
+      S.intro = false;
+      S.extIntro = false;
+      jumpPly = getLockInSafeSkipPly(L, S.lockIn.playedPrefixes);
+      S.startReason = activeLockPip.label || ('Pip ' + (S.lockIn.idx + 1) + '/' + S.lockIn.queue.length + ' · Due');
+    } else {
+      S.ungradedReplay = true;
+      if(activeLockPip.type === 'revenge'){
+        const sp = Math.max(0, Math.min(lastUser, +activeLockPip.slipPly || 0));
+        jumpPly = Math.max(0, sp - 1);
+        S.lockInEndPly = Math.min(L.moves.length, sp + 3);
+      } else {
+        jumpPly = (L.bp > 0) ? Math.min(L.bp, Math.max(0, lastUser - 2)) : 0;
+      }
+      S.startReason = activeLockPip.label || ('Pip ' + (S.lockIn.idx + 1) + '/' + S.lockIn.queue.length);
+    }
+  } else if(S.spotDrill && S.spotCur){
     jumpPly = Math.max(0, S.spotCur.ply - 1);
     S.startReason = '⚡ Spot Drill · '+(S.spotQueue.length+1)+' left';
   } else if(S.mode==='drill'){
@@ -1326,14 +1488,14 @@ function startLine(fresh, opts){
       }
     }
     S.forceFullOnce=false;
-  } else if(S.mode==='blitz' && S.blitz.active && S.startMode==='branch' && L.bp>0){
+  } else if(S.mode==='blitz' && S.blitz.active && !S.blitz.isDailySeed && S.startMode==='branch' && L.bp>0){
     jumpPly=L.bp;
   }
   const uPliesForClamp = getUserTurnPlies(L);
   const maxAutoSkipPly = uPliesForClamp.length >= 2
     ? uPliesForClamp[uPliesForClamp.length - 2]
     : (uPliesForClamp[0] || 0);
-  if(!S.spotDrill && !S.extIntro){
+  if(!S.spotDrill && !S.extIntro && !S.revengeBounty && !(activeLockPip && S.lockInEndPly > 0)){
     jumpPly = Math.max(0, Math.min(jumpPly, maxAutoSkipPly));
   } else {
     jumpPly = Math.max(0, Math.min(jumpPly, lastUser));
@@ -1385,8 +1547,62 @@ function step(){
     const endP = S.workout.endPly || (S.line ? S.line.moves.length : 0);
     if(!S.line || S.ply >= endP){ finish(); return; }
   }
+  if(S.inRewindPhase){
+    if(S.ply >= S.rewindEndPly){ completeRewindPhase(); return; }
+  }
+  if(S.revengeBounty && S.revengeEndPly > 0 && S.ply >= S.revengeEndPly){ finish(); return; }
+  if(S.lockIn && S.lockIn.active && S.lockInEndPly > 0 && S.ply >= S.lockInEndPly){ finish(); return; }
   if(S.spotDrill && S.spotCur && S.ply >= S.spotEndPly){ finish(); return; }
-  if(S.ply>=S.line.moves.length){ finish(); return; }
+  if(S.ply>=S.line.moves.length){
+    const canAutoRewind = S.mode==='drill' && !S.spotDrill && !S.workout && !S.lockIn && !S.ghostDuel && !S.revengeBounty &&
+      !S.intro && !S.extIntro && !S.ungradedReplay && !S.graded && !S.inRewindPhase &&
+      S.plyMissed && [...S.plyMissed].some(p => p >= 4);
+    if(canAutoRewind){
+      const firstSlipPly = Math.min(...[...S.plyMissed].filter(p => p >= 4));
+      const want = S.line.side==='w' ? 0 : 1;
+      const targetUserPly = Math.max(want, firstSlipPly - 2);
+      const cuePly = Math.max(0, targetUserPly - 1);
+      const endPly = Math.min(S.line.moves.length, firstSlipPly + 1);
+      finish();
+      cancelAutoNext();
+      S.rewindSavedFinish = S.lastFinish;
+      S.rewindSlipPly = firstSlipPly;
+      S.rewindClean = true;
+      const tkRw = S.token;
+      setMsg('🔒 Lock It In · 2-move repair (Ungraded)...', 'info');
+      render();
+      S.rewindTimer = setTimeout(()=>{
+        S.rewindTimer = 0;
+        if(tkRw !== S.token || !S.line || S.sandbox || S.workout) return;
+        S.inRewindPhase = true;
+        S.ungradedReplay = true;
+        S.done = false;
+        S.graded = false;
+        S.rewindEndPly = endPly;
+        S.autoTo = 0;
+        S.hint = 0;
+        S.selSq = -1;
+        S.flash = -1;
+        S.lastWrong = null;
+        S.tacDiff = '';
+        S.pos = startPos();
+        S.last = null;
+        S.ply = 0;
+        for(let k = 0; k < cuePly && k < S.line.moves.length; k++){
+          const rm = S.line.moves[k];
+          S.pos = makeMove(S.pos, rm);
+          S.last = rm;
+          S.ply++;
+        }
+        setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+        render();
+        step();
+      }, 380);
+      return;
+    }
+    finish();
+    return;
+  }
   if(S.ply < S.autoTo){
     if(S.ply===0 && !S.spotDrill && !S.workout) setMsg('⏩ Skipping moves you already know…','info');
     render();
@@ -1428,10 +1644,16 @@ function step(){
       render();
       return;
     }
-    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.workout && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
+    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.workout && !S.inRewindPhase && !S.ungradedReplay && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
       S.moveT0 = Date.now(); S.movePausedMs = 0; S.moveHiddenAt = isDrillUiPaused() ? S.moveT0 : 0;
     }
-    if(S.mode==='learn'){
+    if(S.inRewindPhase){
+      if(S.msgCls !== 'bad') setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+    } else if(S.ghostDuel && S.ghostDuel.active){
+      if(S.msgCls !== 'bad') setMsg('👻 Beat Bro: ' + (S.ghostDuel.elapsedMs / 1000).toFixed(1) + 's · ' + S.ghostDuel.slips + ' slip' + (S.ghostDuel.slips === 1 ? '' : 's'), 'info');
+    } else if(S.revengeBounty){
+      if(S.msgCls !== 'bad') setMsg('⚔️ Revenge vs ' + (S.revengeBounty.opponentName || 'Opponent') + ' — play your book move', 'info');
+    } else if(S.mode==='learn'){
       S.hint=2; setMsg('Play: '+S.line.sans[S.ply],'');
       if(S.ply>=2 && S.line && !isNew(S.line) && !S.workout && !(S.lesson && S.lesson.readOnly)){
         const r=ST[S.line.id];
@@ -1445,7 +1667,7 @@ function step(){
     } else if(S.mode==='drill' && S.extIntro){
       S.hint=2; setMsg('🆕 New tail · play shown move: '+S.line.sans[S.ply],'info');
     } else if(S.mode==='blitz'){
-      if(S.msgCls!=='bad') setMsg((S.startMode==='branch'&&S.line.bp>0?'⚡ Branch · ':'')+'Your move ('+(S.line.side==='w'?'White':'Black')+')','');
+      if(S.msgCls!=='bad') setMsg((S.startMode==='branch'&&!S.blitz.isDailySeed&&S.line.bp>0?'⚡ Branch · ':'')+'Your move ('+(S.line.side==='w'?'White':'Black')+')','');
     } else if(S.msgCls!=='bad'){
       const tLines=tabLines(S.tab);
       const isDueTab=!!(TABS[S.tab]&&TABS[S.tab].isDueTab);
@@ -1480,7 +1702,7 @@ function step(){
   } else {
     render();
     const tk=S.token;
-    const delay = S.workout ? (S.workout.kind==='gauntlet' ? 260 : 220) : (S.mode==='blitz' ? 220 : (S.ply===0?450:320));
+    const delay = S.workout ? (S.workout.kind==='gauntlet' ? 260 : 220) : (S.mode==='blitz' ? 220 : (S.ply===0?450:((S.comboStreak||0)>=3?250:320)));
     setTimeout(()=>{ if(tk!==S.token || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, delay);
   }
 }
@@ -1494,11 +1716,25 @@ function play(m, byUser){
       S.pos = makeMove(S.pos, m);
     }
     S.last=m; S.ply++; S.selSq=-1; S.hint=0;
-    if(!quietW) beep('move');
+    if(byUser){
+      S.comboStreak = (S.comboStreak || 0) + 1;
+      if(typeof beepCombo === 'function') beepCombo(S.comboStreak);
+      else if(!quietW) beep('move');
+      haptic(10);
+      triggerBoardComboFlash(S.comboStreak >= 3 ? 'hot' : 'ok');
+    } else if(!quietW){
+      beep('move');
+    }
     step();
     return;
   }
-  if(byUser && (S.mode==='drill'||S.mode==='blitz') && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay){
+  const isDailySeedBlitz = (S.mode==='blitz' && S.blitz && S.blitz.isDailySeed);
+  if(byUser && S.lockIn && S.lockIn.active && S.line && Array.isArray(S.line.moves) && typeof moveKeyOf === 'function'){
+    if(!S.lockIn.playedPrefixes) S.lockIn.playedPrefixes = new Set();
+    const pfx = S.line.moves.slice(0, S.ply + 1).map(mv => moveKeyOf(mv)).join(' ');
+    if(pfx) S.lockIn.playedPrefixes.add(pfx);
+  }
+  if(byUser && ((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay){
     const pk=S.line.keys[S.ply];
     if(pk && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
       const now=Date.now();
@@ -1542,7 +1778,7 @@ function play(m, byUser){
   }
   if(byUser){ S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; }
   const quiet = !byUser && S.ply < S.autoTo - 1;
-  if(byUser && (S.mode==='drill'||S.mode==='blitz') && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
+  if(byUser && ((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
     const pk = S.line.keys[S.ply];
     const pe = pk && POS_ERR[pk];
     if(pe && pe.moves && Object.keys(pe.moves).length){
@@ -1564,7 +1800,15 @@ function play(m, byUser){
   }
   S.pos=makeMove(S.pos,m); S.last=m; S.ply++; S.selSq=-1;
   if(S.mode!=='learn') S.hint=0;
-  if(!quiet) beep('move');
+  if(byUser){
+    S.comboStreak = (S.comboStreak || 0) + 1;
+    if(typeof beepCombo === 'function') beepCombo(S.comboStreak);
+    else if(!quiet) beep('move');
+    haptic(10);
+    triggerBoardComboFlash(S.comboStreak >= 3 ? 'hot' : 'ok');
+  } else if(!quiet){
+    beep('move');
+  }
   step();
 }
 function jumpToPly(targetPly){
@@ -1595,6 +1839,7 @@ function getUserTurnPlies(line){
 }
 function finish(){
   if(S.workout){ finishWorkoutCard(); return; }
+  if(S.inRewindPhase){ completeRewindPhase(); return; }
   if(S.done && S.graded) return;
   S.done=true;
   const nowFinish = Date.now();
@@ -1614,6 +1859,90 @@ function finish(){
     } else if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && GAME_CACHE.games && GAME_CACHE.games.length && typeof recomputeGameScan === 'function') recomputeGameScan();
     else if(typeof refreshLiveScanResolution === 'function') refreshLiveScanResolution();
   };
+
+  if(S.ghostDuel && S.ghostDuel.active){
+    S.graded = true;
+    const duel = S.ghostDuel;
+    duel.active = false;
+    duel.done = true;
+    const myElapsedMs = Math.max(100, nowFinish - (duel.startMs || S.lineT0 || nowFinish));
+    const mySlips = missedSet.size;
+    const won = (mySlips < duel.slips) || (mySlips === duel.slips && myElapsedMs <= duel.elapsedMs);
+    duel.won = won;
+    duel.myElapsedMs = myElapsedMs;
+    duel.mySlips = mySlips;
+    const replyCode = (typeof encodeOr1GhostCode === 'function')
+      ? encodeOr1GhostCode({ line: S.line, slips: mySlips, elapsedMs: myElapsedMs, isReply: true, nowMs: nowFinish })
+      : '';
+    duel.replyCode = replyCode;
+    S.planRevealed = true;
+    S.lastFinish = {
+      mode: 'ghostDuel',
+      line: S.line,
+      duel,
+      won,
+      myElapsedMs,
+      mySlips,
+      replyCode,
+      elapsedSec,
+      cleanCnt,
+      totalUser
+    };
+    if(won){ beep('ok'); haptic(20); setMsg('🏆 Won Ghost Duel vs Bro!', 'ok'); }
+    else { beep('bad'); haptic([30, 25, 30]); setMsg('👻 Bro wins this round — rematch or reply!', 'info'); }
+    render();
+    return;
+  }
+
+  if(S.revengeBounty){
+    S.graded = true;
+    const b = S.revengeBounty;
+    const ok = missedSet.size === 0 && !S.usedHint;
+    if(ok){
+      b.resolvedAt = nowFinish;
+      if(typeof CC_SYNC !== 'undefined' && CC_SYNC){
+        if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
+        const rk = b.id || ((b.gameUuid && b.pk) ? (b.gameUuid + '|' + b.pk) : '');
+        if(rk && !CC_SYNC.resolvedIds.includes(rk)) CC_SYNC.resolvedIds.push(rk);
+        if(Array.isArray(CC_SYNC.bounties)){
+          CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && x.id !== b.id);
+        }
+        if(typeof saveCcSync === 'function') saveCcSync();
+      }
+      if(typeof renderGameScan === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN) renderGameScan();
+      beep('ok'); haptic(20);
+      showToast('⚔️ Revenge claimed vs ' + (b.opponentName || 'Opponent') + '!');
+      setMsg('⚔️ Revenge claimed vs ' + (b.opponentName || 'Opponent') + ' (ungraded).', 'ok');
+    } else {
+      beep('bad'); haptic(18);
+      setMsg('Missed the revenge move — tap ↺ Restart to claim it.', 'bad');
+    }
+    S.lastFinish = { mode: 'practice', ok, line: S.line, elapsedSec, cleanCnt, totalUser, highlights: [], newAuto: 0 };
+    S.planRevealed = true;
+    render();
+    return;
+  }
+
+  const finishLockPip = (S.lockIn && S.lockIn.active && Array.isArray(S.lockIn.queue)) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+  if(finishLockPip && !finishLockPip.graded){
+    S.graded = true;
+    const ok = missedSet.size === 0 && !S.usedHint;
+    if(finishLockPip.type === 'revenge' && finishLockPip.bounty && ok && typeof CC_SYNC !== 'undefined' && CC_SYNC){
+      const b = finishLockPip.bounty;
+      b.resolvedAt = nowFinish;
+      if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
+      if(b.id && !CC_SYNC.resolvedIds.includes(b.id)) CC_SYNC.resolvedIds.push(b.id);
+      if(Array.isArray(CC_SYNC.bounties)) CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && x.id !== b.id);
+      if(typeof saveCcSync === 'function') saveCcSync();
+    }
+    beep('ok'); haptic(18);
+    S.lastFinish = { mode: 'practice', ok, line: S.line, elapsedSec, cleanCnt, totalUser, highlights: [], newAuto: 0 };
+    S.planRevealed = true;
+    if(typeof renderDailyBar === 'function') renderDailyBar();
+    render();
+    completeCurrentLockInPip();
+    return;
+  }
 
   if(S.spotDrill && S.spotCur){
     S.graded=true;
@@ -1650,10 +1979,14 @@ function finish(){
   }
   if(S.mode==='blitz'){
     if(S.blitz.active && !S.blitz.over){
+      if(S.blitz.isDailySeed){
+        if(!Array.isArray(S.blitz.cardResults)) S.blitz.cardResults = [];
+        S.blitz.cardResults.push(!S.blitz.lineMistake ? 'clean' : 'miss');
+      }
       if(!S.blitz.lineMistake){
         S.blitz.score++; S.blitz.streak++;
         if(S.blitz.streak>S.blitz.maxStreak) S.blitz.maxStreak=S.blitz.streak;
-        const bonus = S.blitz.dur>0 ? (S.blitz.streak>=3 ? 6 : 5) : 0;
+        const bonus = (!S.blitz.isDailySeed && S.blitz.dur>0) ? (S.blitz.streak>=3 ? 6 : 5) : 0;
         if(bonus) S.blitz.timeLeft+=bonus;
         beep('ok');
         setMsg('+1'+(bonus?' (+'+bonus+'s)':'')+' · Next','ok');
@@ -1879,18 +2212,22 @@ function finish(){
     setMsg(isNew(S.line) ? 'Lesson complete — tap ⚡ Drill This Line below to start learning it.' : 'Lesson complete — review the plan or drill it.','ok');
   }
   if(S.mode==='drill') refreshLiveScan();
+  const isGradedLockInDone = !!(S.mode==='drill' && S.lockIn && S.lockIn.active);
   if(S.mode==='drill'){
     S.uiPauseOverride = false;
     cancelAutoNext();
-    if(S.autoNext && !S.intro && !S.extIntro && shouldAutoNext){
+    if(S.autoNext && !S.intro && !S.extIntro && !isGradedLockInDone && shouldAutoNext){
       const tk = S.token;
       S.autoNextTimer = setTimeout(()=>{
         S.autoNextTimer = 0;
-        if(tk===S.token && !S.sandbox && !S.workout && !(typeof isDrillUiPaused==='function' && isDrillUiPaused()) && S.mode==='drill' && S.done && !(S.lastFinish && S.lastFinish.overridden)) advanceNextLine();
+        if(tk===S.token && !S.sandbox && !S.workout && !S.inRewindPhase && !(typeof isDrillUiPaused==='function' && isDrillUiPaused()) && S.mode==='drill' && S.done && !(S.lastFinish && S.lastFinish.overridden)) advanceNextLine();
       }, 1600);
     }
   }
   buildTabs(); buildSel(); render();
+  if(isGradedLockInDone){
+    completeCurrentLockInPip();
+  }
 }
 
 // Transposition-aware move lookup via ACTIVE_POS_INDEX
@@ -2028,7 +2365,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const tk0=S.token; setTimeout(()=>{ if(tk0!==S.token) return; S.flash=-1; render(); },450);
       return;
     }
-    const alt = !S.spotDrill ? altLine(m) : null;
+    const alt = (!S.spotDrill && !S.lockIn && !S.ghostDuel && !S.revengeBounty && !S.inRewindPhase) ? altLine(m) : null;
     if(alt){
       const tagTr = alt.transposed ? ' (transposed → "' : ' (branch → "';
       if(S.mode==='drill' && S.hideName && !S.done && !alt.transposed && !S.intro && !S.extIntro){
@@ -2111,6 +2448,19 @@ function attemptMove(fromSq, toSq, chosenPromo){
       return;
     }
     const badSan = moveToSAN(S.pos, m);
+    if(S.inRewindPhase){
+      S.rewindClean = false;
+      S.comboStreak = 0;
+      S.hint = 2;
+      S.flash = toSq;
+      S.selSq = -1;
+      beep('slip'); haptic([30, 25, 30]); triggerBoardComboFlash('bad');
+      setMsg('🔒 Play the shown repair move (' + S.line.sans[S.ply] + ') — ungraded.', 'bad');
+      render();
+      const tkRwSlip = S.token;
+      setTimeout(()=>{ if(tkRwSlip !== S.token) return; S.flash = -1; render(); }, 450);
+      return;
+    }
     const pkErr = (S.line && S.line.keys && S.line.keys[S.ply]) || posKey(S.pos);
     S.plyFailCnt = S.plyFailCnt || {};
     const prevFailCnt = S.plyFailCnt[S.ply] || 0;
@@ -2132,6 +2482,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
         hadPlyMissed: !!(S.plyMissed && S.plyMissed.has(S.ply)),
         prevFailCnt,
         prevHint: S.hint,
+        prevComboStreak: S.comboStreak || 0,
         prevFirstWrong: S.firstWrong,
         prevLastWrong: S.lastWrong,
         hadPlyTime: hadPlyTimeBeforeAttempt,
@@ -2148,8 +2499,10 @@ function attemptMove(fromSq, toSq, chosenPromo){
       }, 4500);
     }
 
+    const isDailySeedBlitz = (S.mode==='blitz' && S.blitz && S.blitz.isDailySeed);
     let repeatCnt = 0, prevLast = 0;
     S.mistakes++; S.altBranch=null;
+    S.comboStreak = 0;
     if(S.plyMissed) S.plyMissed.add(S.ply);
     if(S.mode==='drill' && !S.intro && !S.extIntro){
       const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
@@ -2159,7 +2512,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
         ? diagnoseTacticalSlip(S.pos, m, exp)
         : '';
     }
-    if((S.mode==='drill'||S.mode==='blitz') && S.line && !S.ungradedReplay){
+    if(((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && !S.ungradedReplay){
       if(S.mode==='drill' || ST[S.line.id]){
         snapshotRunUndo('pm', S.ply);
         const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0});
@@ -2180,14 +2533,14 @@ function attemptMove(fromSq, toSq, chosenPromo){
       repeatCnt = mv.cnt;
       savePosErr();
     }
-    S.flash=toSq; S.selSq=-1; beep('bad');
+    S.flash=toSq; S.selSq=-1; beep('slip'); haptic([30,25,30]); triggerBoardComboFlash('bad');
     if(S.mode==='blitz'){
-      if(S.blitz.dur!==-1) S.blitz.lives--;
+      if(!isDailySeedBlitz && S.blitz.dur!==-1) S.blitz.lives--;
       S.blitz.streak=0; S.blitz.lineMistake=true;
       if(!S.blitz.missed.some(x=>x.id===S.line.id)) S.blitz.missed.push(S.line);
       S.hint=2;
-      if(S.blitz.dur!==-1 && S.blitz.lives<=0){ render(); endBlitzRun('💔 Out of lives!'); return; }
-      setMsg('❌ '+badSan+' is wrong!'+(S.blitz.dur===-1?'':' -1 ❤️')+' (correct: '+S.line.sans[S.ply]+')','bad');
+      if(!isDailySeedBlitz && S.blitz.dur!==-1 && S.blitz.lives<=0){ render(); endBlitzRun('💔 Out of lives!'); return; }
+      setMsg('❌ '+badSan+' is wrong!'+(isDailySeedBlitz||S.blitz.dur===-1?'':' -1 ❤️')+' (correct: '+S.line.sans[S.ply]+')','bad');
     } else {
       if(S.mode==='drill'){
         if(curFailCnt >= 2 || S.hint > 0){
@@ -4181,7 +4534,8 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
       ? diagnoseTacticalSlip(activePos, m, exp)
       : '';
     if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
-    S.flash = toSq; S.selSq = -1; beep('bad'); haptic(18);
+    S.comboStreak = 0;
+    S.flash = toSq; S.selSq = -1; beep('slip'); haptic([30, 25, 30]); triggerBoardComboFlash('bad');
     if(!isClockedWo && !hideBlindHint && S.mistakes >= 2){
       S.hint = Math.min(2, S.mistakes - 1);
     }
@@ -4335,3 +4689,390 @@ function completeWorkoutRun(skipBeep){
   setMsg('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!', 'ok');
   if(typeof render === 'function') render();
 }
+
+// ======================= LOCK-IT-IN REWIND, 5-PIP RESCUE, REVENGE & DUEL RUNNERS =======================
+function completeRewindPhase(){
+  const clean = !!S.rewindClean;
+  const slipPly = S.rewindSlipPly;
+  const fin = S.rewindSavedFinish;
+  const lineId = S.line ? S.line.id : '';
+  if(lineId && typeof logRehearsalRun === 'function'){
+    logRehearsalRun(lineId, slipPly, clean);
+  }
+  clearRewindState();
+  S.ungradedReplay = false;
+  S.done = true;
+  S.graded = true;
+  if(fin){
+    fin.rewindDone = true;
+    fin.rewindClean = clean;
+    S.lastFinish = fin;
+  }
+  beep('ok'); haptic(16);
+  setMsg(clean ? '🔒 Locked in clean! Review plan or tap Next.' : '🔒 Repair complete - review plan or tap Next.', 'ok');
+  if(typeof render === 'function') render();
+}
+
+function getLockInSafeSkipPly(line, playedPrefixes){
+  if(!line || !Array.isArray(line.moves) || !Array.isArray(line.keys)) return 0;
+  if(!playedPrefixes || typeof playedPrefixes.has !== 'function' || playedPrefixes.size === 0) return 0;
+  const want = line.side === 'b' ? 1 : 0;
+  let lastUser = line.moves.length - 1;
+  if(lastUser % 2 !== want) lastUser--;
+  const cap = Math.min(6, lastUser);
+  const nowSkip = Date.now();
+  let k = want;
+  while(k < cap){
+    const pfx = line.moves.slice(0, k + 1).map(mv => moveKeyOf(mv)).join(' ');
+    const autoOk = (typeof isAutoPos === 'function') && isAutoPos(line.keys[k], nowSkip, line.moves[k]);
+    const liveBlk = (typeof isLiveSkipBlocked === 'function') && isLiveSkipBlocked(line.keys[k]);
+    if(playedPrefixes.has(pfx) && autoOk && !liveBlk){
+      k += 2;
+    } else {
+      break;
+    }
+  }
+  return k > want ? (k - 1) : 0;
+}
+
+function buildFivePipLockInQueue(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const actLines = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off');
+  const pool = actLines.length ? actLines : ALL.slice();
+  if(!pool.length) return [];
+  const lineById = new Map();
+  ALL.forEach(l => { if(l && l.id) lineById.set(l.id, l); });
+  const queue = [];
+  const usedIds = new Set();
+
+  const pushItem = (item) => {
+    if(!item || !item.line || !item.line.id || usedIds.has(item.line.id)) return false;
+    usedIds.add(item.line.id);
+    queue.push(item);
+    return true;
+  };
+
+  // Pip 1: Top unresolved Chess.com Revenge Bounty (else top unresolved live lapse)
+  let pip1Done = false;
+  if(typeof CC_SYNC !== 'undefined' && CC_SYNC && Array.isArray(CC_SYNC.bounties)){
+    for(let i = 0; i < CC_SYNC.bounties.length; i++){
+      const b = CC_SYNC.bounties[i];
+      if(!b || (typeof isBountyResolved === 'function' && isBountyResolved(b))) continue;
+      const line = lineById.get(b.anchorLineId);
+      if(line){
+        pip1Done = pushItem({
+          type: 'revenge',
+          graded: false,
+          allowSkip: true,
+          lineId: line.id,
+          line,
+          slipPly: Math.max(0, +b.ply || 0),
+          bounty: b,
+          label: 'Pip 1/5 · Revenge Spot'
+        });
+        if(pip1Done) break;
+      }
+    }
+  }
+  if(!pip1Done && typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.lapses && typeof GAME_SCAN.lapses.values === 'function'){
+    const lapses = [...GAME_SCAN.lapses.values()].filter(x => x && !x.resolved && x.line && lineById.has(x.line.id));
+    if(lapses.length){
+      lapses.sort((a, b) => (b.count - a.count) || ((b.lastTs || 0) - (a.lastTs || 0)));
+      const top = lapses[0];
+      const line = lineById.get(top.line.id);
+      if(line){
+        pushItem({
+          type: 'revenge',
+          graded: false,
+          allowSkip: true,
+          lineId: line.id,
+          line,
+          slipPly: Math.max(0, +top.k || 0),
+          bounty: null,
+          label: 'Pip 1/5 · Live Lapse'
+        });
+      }
+    }
+  }
+
+  // Pips 2..4: Shortest due Core FSRS lines (session-verified trunk skip only!)
+  const dueCore = ALL
+    .filter(l => isQueueLine(l) && !isNew(l) && isDue(l, now) && Array.isArray(l.moves) && l.moves.length > 0)
+    .sort((a, b) => a.moves.length - b.moves.length);
+  for(let i = 0; i < dueCore.length && queue.length < 4; i++){
+    const l = dueCore[i];
+    pushItem({
+      type: 'fsrs_due',
+      graded: true,
+      allowSkip: false,
+      lineId: l.id,
+      line: l,
+      label: 'Pip ' + (queue.length + 1) + '/5 · Due Lock-In'
+    });
+  }
+
+  // Fallback Cram Fill (ungraded) if fewer than 4 items
+  const coreShortest = ALL.filter(l => isQueueLine(l)).sort((a, b) => a.moves.length - b.moves.length);
+  const fillPool = coreShortest.length ? coreShortest : pool.slice().sort((a, b) => a.moves.length - b.moves.length);
+  for(let i = 0; i < fillPool.length && queue.length < 4; i++){
+    const l = fillPool[i];
+    pushItem({
+      type: 'cram_fill',
+      graded: false,
+      allowSkip: true,
+      lineId: l.id,
+      line: l,
+      label: 'Pip ' + (queue.length + 1) + '/5 · Quick Rep'
+    });
+  }
+
+  // Pip 5: Trap / Punchline closer (deduplicated)
+  const trapPool = pool.filter(l => (tierOf(l) === 'trap' || l.k === 'p') && !usedIds.has(l.id));
+  const fallbackTrapPool = trapPool.length ? trapPool : ALL.filter(l => (tierOf(l) === 'trap' || l.k === 'p') && !usedIds.has(l.id));
+  if(fallbackTrapPool.length){
+    const pick = fallbackTrapPool[Math.floor(Math.random() * fallbackTrapPool.length)];
+    pushItem({
+      type: 'trap_closer',
+      graded: false,
+      allowSkip: true,
+      lineId: pick.id,
+      line: pick,
+      label: 'Pip 5/5 · Trap Closer'
+    });
+  } else {
+    for(let i = 0; i < fillPool.length; i++){
+      if(pushItem({
+        type: 'trap_closer',
+        graded: false,
+        allowSkip: true,
+        lineId: fillPool[i].id,
+        line: fillPool[i],
+        label: 'Pip 5/5 · Closer'
+      })) break;
+    }
+  }
+
+  return queue.slice(0, 5).map((item, idx) => Object.assign({}, item, {
+    label: item.label ? item.label.replace(/^Pip \d+\/\d+/, 'Pip ' + (idx + 1) + '/' + Math.min(5, queue.length)) : ('Pip ' + (idx + 1) + '/' + Math.min(5, queue.length))
+  }));
+}
+
+function exitFivePipLockIn(silent){
+  if(S.lockIn && S.lockIn.timerId){
+    clearTimeout(S.lockIn.timerId);
+    S.lockIn.timerId = 0;
+  }
+  const had = !!S.lockIn;
+  S.lockIn = null;
+  S.lockInEndPly = 0;
+  if(had && !silent){
+    S.ungradedReplay = false;
+    S.comboStreak = 0;
+    clearBoardComboFlash();
+    clearRewindState();
+    setMsg('Exited 5-Pip Lock-In.', '');
+    if(typeof renderDailyBar === 'function') renderDailyBar();
+    startLine(true);
+  }
+}
+
+function startLockInPip(){
+  if(!S.lockIn || !S.lockIn.active) return;
+  if(S.lockIn.timerId){ clearTimeout(S.lockIn.timerId); S.lockIn.timerId = 0; }
+  const cur = S.lockIn.queue[S.lockIn.idx];
+  if(!cur || !cur.line){
+    const locked = (typeof recordDailyStreakLockIn === 'function') ? recordDailyStreakLockIn() : { streak: activeStreak() };
+    exitFivePipLockIn(true);
+    beep('ok'); haptic(22);
+    showToast('🔥 Streak Locked In (' + (locked.streak || activeStreak()) + 'd)!');
+    setMsg('🔥 5-Pip Lock-In complete! Streak safe until 4 AM.', 'ok');
+    if(typeof buildTabs === 'function') buildTabs();
+    if(typeof renderDailyBar === 'function') renderDailyBar();
+    if(typeof render === 'function') render();
+    return;
+  }
+  S.mode = 'drill';
+  S.sel = 'random';
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'drill');
+      x.classList.remove('blitz-on');
+    });
+  }
+  if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
+  if(typeof renderDailyBar === 'function') renderDailyBar();
+  startLine(false);
+}
+
+function advanceLockInPip(){
+  if(!S.lockIn || !S.lockIn.active) return;
+  if(S.lockIn.timerId){ clearTimeout(S.lockIn.timerId); S.lockIn.timerId = 0; }
+  S.lockIn.idx++;
+  if(S.lockIn.idx >= S.lockIn.queue.length){
+    const locked = (typeof recordDailyStreakLockIn === 'function') ? recordDailyStreakLockIn() : { streak: activeStreak() };
+    S.lockIn = null;
+    S.lockInEndPly = 0;
+    S.ungradedReplay = false;
+    beep('ok'); haptic(22);
+    showToast('🔥 Streak Locked In (' + (locked.streak || activeStreak()) + 'd)!');
+    setMsg('🔥 5-Pip Lock-In complete! Streak safe until 4 AM.', 'ok');
+    if(typeof buildTabs === 'function') buildTabs();
+    if(typeof renderDailyBar === 'function') renderDailyBar();
+    if(typeof render === 'function') render();
+    return;
+  }
+  startLockInPip();
+}
+
+function completeCurrentLockInPip(){
+  if(!S.lockIn || !S.lockIn.active) return;
+  const li = S.lockIn;
+  if(li.timerId){ clearTimeout(li.timerId); li.timerId = 0; }
+  li.completed = Math.min(li.queue.length, (li.completed || 0) + 1);
+  if(typeof renderDailyBar === 'function') renderDailyBar();
+  const tk = S.token;
+  li.timerId = setTimeout(()=>{
+    if(S.lockIn !== li || tk !== S.token) return;
+    li.timerId = 0;
+    advanceLockInPip();
+  }, 520);
+}
+
+function startFivePipLockIn(){
+  const queue = buildFivePipLockInQueue();
+  if(!queue.length){
+    setMsg('No lines available for 5-Pip Lock-In yet.', 'info');
+    if(typeof render === 'function') render();
+    return false;
+  }
+  if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+  penalizeIfDirty();
+  if(S.workout) exitWorkout(true);
+  if(S.spotDrill) exitSpotDrill();
+  cancelBlitzRun();
+  exitSandbox(true);
+  if(S.ghostDuel) exitGhostDuel(true);
+  if(S.revengeBounty) exitRevengeBounty(true);
+  clearRewindState();
+  S.comboStreak = 0;
+  S.tab = 0;
+  S.lockIn = {
+    active: true,
+    queue,
+    idx: 0,
+    completed: 0,
+    timerId: 0,
+    playedPrefixes: new Set()
+  };
+  startLockInPip();
+  return true;
+}
+
+function startRevengeBounty(bounty){
+  if(!bounty || !bounty.anchorLineId) return false;
+  const line = ALL.find(l => l && l.id === bounty.anchorLineId)
+    || (typeof getAllCompiledBaseLines === 'function' ? getAllCompiledBaseLines().find(l => l && l.id === bounty.anchorLineId) : null);
+  if(!line){
+    showToast('Line no longer in repertoire.');
+    return false;
+  }
+  if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+  penalizeIfDirty();
+  if(S.workout) exitWorkout(true);
+  if(S.spotDrill) exitSpotDrill();
+  if(S.lockIn) exitFivePipLockIn(true);
+  if(S.ghostDuel) exitGhostDuel(true);
+  cancelBlitzRun();
+  exitSandbox(true);
+  clearRewindState();
+  S.mode = 'drill';
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'drill');
+      x.classList.remove('blitz-on');
+    });
+  }
+  if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
+  S.revengeBounty = Object.assign({}, bounty, { anchorLine: line });
+  startLine(false);
+  return true;
+}
+
+function exitRevengeBounty(silent){
+  const had = !!S.revengeBounty;
+  S.revengeBounty = null;
+  S.revengeEndPly = 0;
+  if(had && !silent){
+    S.ungradedReplay = false;
+    clearRewindState();
+    setMsg('Exited Revenge Bounty.', '');
+    startLine(true);
+  }
+}
+
+function startDailySeedBlitz(challengeObj){
+  if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+  penalizeIfDirty();
+  if(S.workout) exitWorkout(true);
+  if(S.spotDrill) exitSpotDrill();
+  if(S.lockIn) exitFivePipLockIn(true);
+  if(S.ghostDuel) exitGhostDuel(true);
+  if(S.revengeBounty) exitRevengeBounty(true);
+  exitSandbox(true);
+  S.mode = 'blitz';
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'blitz');
+      x.classList.toggle('blitz-on', x.dataset.mode === 'blitz');
+    });
+  }
+  if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'block';
+  startBlitzRun({
+    dailySeed: true,
+    ymd: (challengeObj && challengeObj.ymd) || localDayKey(),
+    broScore: (challengeObj && typeof challengeObj.broScore === 'number') ? challengeObj.broScore : null
+  });
+  return true;
+}
+
+function startGhostDuel(duelObj){
+  if(!duelObj || !duelObj.matchedLine){
+    showToast('Ghost duel line not found in this repertoire.');
+    return false;
+  }
+  if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+  penalizeIfDirty();
+  if(S.workout) exitWorkout(true);
+  if(S.spotDrill) exitSpotDrill();
+  if(S.lockIn) exitFivePipLockIn(true);
+  if(S.revengeBounty) exitRevengeBounty(true);
+  cancelBlitzRun();
+  exitSandbox(true);
+  clearRewindState();
+  S.comboStreak = 0;
+  S.mode = 'drill';
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'drill');
+      x.classList.remove('blitz-on');
+    });
+  }
+  if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
+  S.ghostDuel = Object.assign({}, duelObj, { active: true, done: false, startMs: Date.now() });
+  startLine(false);
+  return true;
+}
+
+function exitGhostDuel(silent){
+  const had = !!S.ghostDuel;
+  S.ghostDuel = null;
+  if(had && !silent){
+    S.ungradedReplay = false;
+    S.comboStreak = 0;
+    clearBoardComboFlash();
+    clearRewindState();
+    setMsg('Exited Ghost Duel.', '');
+    startLine(true);
+  }
+}
+

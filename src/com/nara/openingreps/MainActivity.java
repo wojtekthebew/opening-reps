@@ -1,8 +1,15 @@
 package com.nara.openingreps;
 
 import android.app.Activity;
+import android.appwidget.AppWidgetManager;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,6 +34,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
@@ -39,11 +47,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     // Google-reserved synthetic asset domain for Android WebView (avoids .local mDNS collisions)
@@ -57,7 +67,7 @@ public class MainActivity extends Activity {
     static final String APP_CSP =
         "default-src 'self'; script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; "
         + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-        + "media-src 'self' data: blob:; connect-src 'self' https://lichess.org; "
+        + "media-src 'self' data: blob:; connect-src 'self' https://lichess.org https://api.chess.com; "
         + "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
     private static final int FILE_CHOOSER_REQ = 1001;
@@ -130,6 +140,11 @@ public class MainActivity extends Activity {
     private int dumpedMigrationGeneration = 0;
     private boolean isResumed = false;
     private int nextSaveSeq = 0;
+    private volatile boolean appPageLoaded = false;
+    private volatile boolean pendingFivePipLaunch = false;
+    private long lastSeenClipTimestamp = -1L;
+    private boolean notifiedLegacyClipOnce = false;
+    private volatile String lastOwnCopiedText = "";
 
     private final Runnable deferredWebViewPause = new Runnable() {
         @Override
@@ -195,7 +210,12 @@ public class MainActivity extends Activity {
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
+        String ua = ws.getUserAgentString();
+        if (ua != null && !ua.contains("OpeningReps/1.36")) {
+            ws.setUserAgentString(ua + " OpeningReps/1.36");
+        }
 
+        captureLaunchIntent(getIntent());
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -264,6 +284,8 @@ public class MainActivity extends Activity {
                 }
                 if (isAppOriginUrl(url)) {
                     view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null);
+                    appPageLoaded = true;
+                    flushPendingDeepLink();
                 }
             }
         });
@@ -303,6 +325,97 @@ public class MainActivity extends Activity {
             );
         } else {
             webView.loadUrl(APP_ENTRY);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureLaunchIntent(intent);
+        flushPendingDeepLink();
+    }
+
+    private void captureLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String mode = intent.getStringExtra(StreakWidgetProvider.EXTRA_LAUNCH_MODE);
+        if (StreakWidgetProvider.MODE_FIVE_PIP_RUN.equals(mode)) {
+            pendingFivePipLaunch = true;
+            intent.removeExtra(StreakWidgetProvider.EXTRA_LAUNCH_MODE);
+        }
+    }
+
+    private void flushPendingDeepLink() {
+        if (appPageLoaded && pendingFivePipLaunch && webView != null) {
+            pendingFivePipLaunch = false;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (webView == null) return;
+                    webView.evaluateJavascript(
+                        "if(window.onNativeLaunchFivePipRun)window.onNativeLaunchFivePipRun();",
+                        null
+                    );
+                }
+            });
+        }
+    }
+
+    private static long readClipTimestampCompat(ClipDescription desc) {
+        if (desc == null || Build.VERSION.SDK_INT < 26) return -1L;
+        try {
+            Method m = ClipDescription.class.getMethod("getTimestamp");
+            Object res = m.invoke(desc);
+            if (res instanceof Long) return ((Long) res).longValue();
+        } catch (Exception ignored) {
+        }
+        return -1L;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || !appPageLoaded || originMigrationInProgress || webView == null) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipDescription desc = cm.getPrimaryClipDescription();
+            if (desc == null) return;
+            boolean isText = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || desc.hasMimeType("text/*");
+            if (!isText) return;
+
+            if (Build.VERSION.SDK_INT >= 26) {
+                long ts = readClipTimestampCompat(desc);
+                if (ts > 0 && ts == lastSeenClipTimestamp) return;
+                if (ts > 0) lastSeenClipTimestamp = ts;
+            } else {
+                if (notifiedLegacyClipOnce) return;
+                notifiedLegacyClipOnce = true;
+            }
+
+            CharSequence label = desc.getLabel();
+            String labelStr = (label != null) ? label.toString() : "";
+            boolean isOwnDuelLabel = labelStr.startsWith("OR1") || labelStr.startsWith("OR_BLITZ");
+            if (isOwnDuelLabel) {
+                ClipData clip = cm.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) {
+                    CharSequence text = clip.getItemAt(0).getText();
+                    String trimmed = (text != null) ? text.toString().trim() : "";
+                    if (!trimmed.isEmpty() && !trimmed.equals(lastOwnCopiedText)) {
+                        String quoted = JSONObject.quote(trimmed);
+                        webView.evaluateJavascript(
+                            "if(window.onGhostClipDetected)window.onGhostClipDetected(" + quoted + ");",
+                            null
+                        );
+                    }
+                }
+            } else {
+                webView.evaluateJavascript(
+                    "if(window.onFreshExternalClipAvailable)window.onFreshExternalClipAvailable();",
+                    null
+                );
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1411,6 +1524,134 @@ public class MainActivity extends Activity {
                     webView.performHapticFeedback(constant);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void hapticTap() {
+            haptic(1);
+        }
+
+        @JavascriptInterface
+        public void hapticLongPress() {
+            haptic(2);
+        }
+
+        @JavascriptInterface
+        public void onStreakLockedIn(final int streakDays, final String operationalYmd) {
+            try {
+                StreakWidgetProvider.saveStreakAndRefresh(
+                    getApplicationContext(),
+                    streakDays,
+                    operationalYmd != null ? operationalYmd : ""
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public void copyGhostText(final String label, final String text) {
+            final String safeLabel = (label != null && !label.isEmpty()) ? label : "OR1_GHOST";
+            final String safeText = (text != null) ? text.trim() : "";
+            if (safeText.isEmpty()) return;
+            lastOwnCopiedText = safeText;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            ClipData clip = ClipData.newPlainText(safeLabel, safeText);
+                            cm.setPrimaryClip(clip);
+                            long ts = readClipTimestampCompat(cm.getPrimaryClipDescription());
+                            if (ts > 0) lastSeenClipTimestamp = ts;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String readClipboardTextExplicit() {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return readClipboardTextOnUiThread();
+            }
+            final String[] holder = new String[]{""};
+            final CountDownLatch latch = new CountDownLatch(1);
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        holder[0] = readClipboardTextOnUiThread();
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            try {
+                latch.await(250, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return holder[0] != null ? holder[0] : "";
+        }
+
+        private String readClipboardTextOnUiThread() {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null || !cm.hasPrimaryClip()) return "";
+                ClipData clip = cm.getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0) return "";
+                CharSequence cs = clip.getItemAt(0).getText();
+                return cs != null ? cs.toString().trim() : "";
+            } catch (Exception ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean requestPinStreakWidget() {
+            if (Build.VERSION.SDK_INT < 26) return false;
+            final boolean[] ok = new boolean[]{false};
+            final CountDownLatch latch = (Looper.myLooper() == Looper.getMainLooper()) ? null : new CountDownLatch(1);
+            Runnable task = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        AppWidgetManager mgr = AppWidgetManager.getInstance(MainActivity.this);
+                        if (mgr != null) {
+                            Method supportedM = AppWidgetManager.class.getMethod("isRequestPinAppWidgetSupported");
+                            Object supportedObj = supportedM.invoke(mgr);
+                            if (supportedObj instanceof Boolean && ((Boolean) supportedObj).booleanValue()) {
+                                ComponentName cn = new ComponentName(MainActivity.this, StreakWidgetProvider.class);
+                                Method pinM = AppWidgetManager.class.getMethod(
+                                    "requestPinAppWidget",
+                                    ComponentName.class,
+                                    Bundle.class,
+                                    android.app.PendingIntent.class
+                                );
+                                Object res = pinM.invoke(mgr, cn, null, null);
+                                ok[0] = (res instanceof Boolean) && ((Boolean) res).booleanValue();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        ok[0] = false;
+                    } finally {
+                        if (latch != null) latch.countDown();
+                    }
+                }
+            };
+            if (latch == null) {
+                task.run();
+            } else {
+                runOnUiThread(task);
+                try {
+                    latch.await(250, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return ok[0];
         }
 
         @JavascriptInterface

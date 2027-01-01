@@ -1861,6 +1861,7 @@ function recomputeGameScan(){
   } else {
     GAME_SCAN = null;
   }
+  if(typeof recomputeCcBountiesFromCache === 'function') recomputeCcBountiesFromCache();
   return GAME_SCAN;
 }
 
@@ -2629,3 +2630,628 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
     arrows: { shared, onlyA, onlyB }
   };
 }
+
+// ======================= CHESS.COM SEALED ARCHIVE SYNC, BOUNTIES & KILLS =======================
+function ccMonthCacheKey(uLower, year, mm){
+  return 'reps.cc.' + String(uLower || '').trim().toLowerCase() + '.' + year + '_' + mm;
+}
+
+function evictOldestCcMonthCache(keepKey){
+  try{
+    const keys = [];
+    for(let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if(k && k.startsWith('reps.cc.') && k !== keepKey){
+        let ts = 0;
+        try{
+          const p = JSON.parse(localStorage.getItem(k) || 'null');
+          ts = (p && typeof p.fetchedAtMs === 'number') ? p.fetchedAtMs : 0;
+        }catch(e){}
+        keys.push({ k, ts });
+      }
+    }
+    keys.sort((a, b) => a.ts - b.ts);
+    if(keys.length){
+      localStorage.removeItem(keys[0].k);
+      return true;
+    }
+  }catch(e){}
+  return false;
+}
+
+function writeCcMonthCacheSafe(cacheKey, obj){
+  const payload = JSON.stringify(obj);
+  try{
+    localStorage.setItem(cacheKey, payload);
+    return true;
+  }catch(e){
+    if(evictOldestCcMonthCache(cacheKey)){
+      try{ localStorage.setItem(cacheKey, payload); return true; }catch(e2){}
+    }
+  }
+  return false;
+}
+
+async function fetchChessComMonthArchive(uLower, year, month1To12, opts){
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const cleanUser = String(uLower || '').trim().toLowerCase();
+  const mm = String(month1To12).padStart(2, '0');
+  const cacheKey = ccMonthCacheKey(cleanUser, year, mm);
+  const nowMs = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  const monthEndUtcMs = Date.UTC(year, month1To12, 1) - 1;
+
+  let cached = null;
+  try{
+    const raw = localStorage.getItem(cacheKey);
+    if(raw){
+      const parsed = JSON.parse(raw);
+      if(parsed && typeof parsed === 'object' && Array.isArray(parsed.games)) cached = parsed;
+    }
+  }catch(e){}
+
+  if(cached){
+    if(cached.sealed === true){
+      return { games: cached.games, fromCache: true, sealed: true };
+    }
+    if(!o.force && nowMs <= monthEndUtcMs && (nowMs - (cached.fetchedAtMs || 0)) < 15 * 60 * 1000){
+      return { games: cached.games, fromCache: true, sealed: false };
+    }
+  }
+
+  const url = 'https://api.chess.com/pub/player/' + encodeURIComponent(cleanUser) + '/games/' + year + '/' + mm;
+  // Plain fetch with zero custom headers to avoid CORS OPTIONS preflight failures on api.chess.com
+  const res = await fetch(url, o.signal ? { signal: o.signal } : undefined);
+  if(res.status === 404) throw new Error('User "' + cleanUser + '" not found on Chess.com.');
+  if(res.status === 429) throw new Error('Chess.com rate limit reached - try again in a minute.');
+  if(!res.ok){
+    if(cached) return { games: cached.games, fromCache: true, sealed: !!cached.sealed };
+    throw new Error('Chess.com returned HTTP ' + res.status + '.');
+  }
+
+  const data = await res.json();
+  const fetchedAtMs = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  const rawGames = (data && Array.isArray(data.games)) ? data.games : [];
+  const slimGames = [];
+  for(let i = 0; i < rawGames.length; i++){
+    const g = rawGames[i];
+    if(!g || g.rules !== 'chess' || typeof g.pgn !== 'string' || !g.pgn.trim()) continue;
+    const parsedArr = parsePgnToCompactGames(g.pgn, cleanUser);
+    if(!parsedArr.length) continue;
+    const rec = parsedArr[0];
+    const isWhite = g.white && typeof g.white.username === 'string' && g.white.username.toLowerCase() === cleanUser;
+    const isBlack = g.black && typeof g.black.username === 'string' && g.black.username.toLowerCase() === cleanUser;
+    if(!isWhite && !isBlack) continue;
+    const userObj = isWhite ? g.white : g.black;
+    const oppObj = isWhite ? g.black : g.white;
+    const endSec = (typeof g.end_time === 'number' && Number.isFinite(g.end_time) && g.end_time > 0)
+      ? Math.floor(g.end_time)
+      : Math.floor((+rec.ts || fetchedAtMs) / 1000);
+    const isWin = !!(userObj && userObj.result === 'win');
+    const score = isWin ? 1 : ((rec.score === 0.5) ? 0.5 : 0);
+    const oppName = (oppObj && typeof oppObj.username === 'string' && oppObj.username.trim()) ? oppObj.username.trim().slice(0, 48) : 'Opponent';
+    const oppElo = (oppObj && typeof oppObj.rating === 'number' && Number.isFinite(oppObj.rating) && oppObj.rating > 0) ? Math.floor(oppObj.rating) : (rec.oppElo || 0);
+    const uuid = (typeof g.uuid === 'string' && g.uuid.trim()) ? g.uuid.trim() : rec.id;
+    slimGames.push({
+      id: rec.id || uuid,
+      uuid,
+      ts: endSec * 1000,
+      endTimeSec: endSec,
+      side: isWhite ? 'w' : 'b',
+      speed: rec.speed || 'blitz',
+      rated: !!g.rated || !!rec.rated,
+      oppName,
+      oppElo,
+      score,
+      isWin,
+      isLossOrDraw: !isWin,
+      initSec: rec.initSec || 0,
+      incSec: rec.incSec || 0,
+      sans: Array.isArray(rec.sans) ? rec.sans.slice(0, 60) : [],
+      clk: rec.clk || null,
+      src: 'cc'
+    });
+  }
+
+  const isSealed = fetchedAtMs > monthEndUtcMs;
+  writeCcMonthCacheSafe(cacheKey, {
+    sealed: isSealed,
+    fetchedAtMs,
+    games: slimGames
+  });
+  return { games: slimGames, fromCache: false, sealed: isSealed };
+}
+
+function isBountyResolved(b){
+  if(!b) return true;
+  if(b.resolvedAt > 0) return true;
+  const resolvedSet = new Set((CC_SYNC && Array.isArray(CC_SYNC.resolvedIds)) ? CC_SYNC.resolvedIds : []);
+  if((b.id && resolvedSet.has(b.id)) || (b.gameUuid && b.pk && resolvedSet.has(b.gameUuid + '|' + b.pk))) return true;
+  const endMs = (b.endTimeSec || 0) * 1000;
+  if(b.pk && endMs > 0){
+    const pe = (typeof POS_ERR !== 'undefined' && POS_ERR) ? POS_ERR[b.pk] : null;
+    if(pe && (pe.streak || 0) >= 3 && (pe.lastOk || 0) > endMs) return true;
+    const pm = (typeof POS_M !== 'undefined' && POS_M) ? POS_M[b.pk] : null;
+    if(pm && (pm.ok || 0) > 0 && (pm.last || 0) > endMs && (pm.bad || 0) < pm.last) return true;
+  }
+  return false;
+}
+
+function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
+  const list = Array.isArray(compactGames) ? compactGames : [];
+  const uLower = String(username || '').trim().toLowerCase();
+  const nowSec = ((typeof nowMsOpt === 'number' && Number.isFinite(nowMsOpt)) ? nowMsOpt : Date.now()) / 1000;
+
+  const activeLines = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && Array.isArray(l.moves) && Array.isArray(l.keys));
+  const index = { w: new Map(), b: new Map() };
+  for(let i = 0; i < activeLines.length; i++){
+    const l = activeLines[i];
+    const sideMap = index[l.side];
+    if(!sideMap) continue;
+    const userParity = l.side === 'b' ? 1 : 0;
+    const isTrap = (tierOf(l) === 'trap' || l.k === 'p');
+    for(let ply = 0; ply < l.moves.length; ply++){
+      if(ply % 2 !== userParity) continue;
+      const pk = l.keys[ply];
+      if(!pk) continue;
+      let node = sideMap.get(pk);
+      if(!node){
+        node = { expectedMoves: new Map(), anchorLineId: l.id, hasTrapLine: false };
+        sideMap.set(pk, node);
+      }
+      if(isTrap) node.hasTrapLine = true;
+      const mv = l.moves[ply];
+      const mk = moveKeyOf(mv);
+      if(!mk) continue;
+      let ent = node.expectedMoves.get(mk);
+      if(!ent){
+        ent = { move: mv, san: (l.sans && l.sans[ply]) || '', lineIds: [] };
+        node.expectedMoves.set(mk, ent);
+      }
+      if(!ent.lineIds.includes(l.id)) ent.lineIds.push(l.id);
+    }
+  }
+
+  const rawBounties = [];
+  const rawKills = [];
+  const seenGameIds = new Set();
+
+  for(let gi = 0; gi < list.length; gi++){
+    const g = list[gi];
+    if(!g || !Array.isArray(g.sans) || g.sans.length < 12) continue;
+    if(g.side !== 'w' && g.side !== 'b') continue;
+    const gidKey = g.uuid || g.id;
+    if(gidKey){
+      if(seenGameIds.has(gidKey)) continue;
+      seenGameIds.add(gidKey);
+    }
+    const side = g.side;
+    const sideMap = index[side];
+    if(!sideMap || sideMap.size === 0) continue;
+
+    const userParity = side === 'b' ? 1 : 0;
+    const maxPly = Math.min(g.sans.length, 30);
+    const endTimeSec = (typeof g.endTimeSec === 'number' && g.endTimeSec > 0) ? Math.floor(g.endTimeSec) : Math.floor((+g.ts || 0) / 1000);
+    const oppName = (typeof g.oppName === 'string' && g.oppName.trim()) ? g.oppName.trim() : 'Opponent';
+    const oppRating = (typeof g.oppElo === 'number' && g.oppElo > 0) ? Math.floor(g.oppElo) : 0;
+    const isWin = g.isWin === true || g.score === 1;
+    const isLossOrDraw = !isWin;
+
+    let pos = startPos();
+    let firstStudiedLapse = null;
+    let firstUnseenHit = null;
+    let cleanUserBookMoves = 0;
+    let hitTrapNode = false;
+    let lastBookAnchorLineId = null;
+
+    for(let ply = 0; ply < maxPly; ply++){
+      const pkBefore = posKey(pos);
+      const played = parseSAN(pos, g.sans[ply]);
+      if(!played) break;
+      const playedSan = moveToSAN(pos, played);
+      const playedMk = moveKeyOf(played);
+      pos = makeMove(pos, played);
+
+      if(ply % 2 === userParity){
+        const node = sideMap.get(pkBefore);
+        if(!node) continue; // Keep scanning for transpositions back into studied book!
+        lastBookAnchorLineId = node.anchorLineId;
+        if(node.expectedMoves.has(playedMk)){
+          cleanUserBookMoves++;
+          if(node.hasTrapLine) hitTrapNode = true;
+        } else {
+          const expectedList = [...node.expectedMoves.values()];
+          let studiedEnt = null;
+          let studiedLineId = null;
+          for(let ei = 0; ei < expectedList.length; ei++){
+            const exp = expectedList[ei];
+            const matchId = exp.lineIds.find(id => ST[id] && (ST[id].reps || 0) >= 1);
+            if(matchId){
+              studiedEnt = exp;
+              studiedLineId = matchId;
+              break;
+            }
+          }
+          const moveNumber = (ply >> 1) + 1;
+          if(studiedEnt && !firstStudiedLapse){
+            const sep = side === 'b' ? '...' : '.';
+            firstStudiedLapse = {
+              type: 'BOOK_LAPSE',
+              id: String(gidKey || (uLower + '_' + endTimeSec)) + '|' + pkBefore,
+              gameUuid: String(gidKey || ''),
+              endTimeSec,
+              side,
+              ply,
+              moveNumber,
+              playedSan,
+              expectedSan: studiedEnt.san,
+              anchorLineId: studiedLineId,
+              pk: pkBefore,
+              opponentName: oppName,
+              opponentRating: oppRating,
+              isLossOrDraw,
+              score: 0,
+              egoCopy: 'vs ' + oppName + ' (' + (oppRating || '?') + ') - ' + moveNumber + sep + playedSan + '? instead of ' + studiedEnt.san,
+              resolvedAt: 0
+            };
+          } else if(!studiedEnt && !firstUnseenHit){
+            firstUnseenHit = { ply };
+          }
+        }
+      }
+    }
+
+    if(firstStudiedLapse){
+      if(!isBountyResolved(firstStudiedLapse)){
+        const ageDays = Math.max(0, (nowSec - (firstStudiedLapse.endTimeSec || nowSec)) / 86400);
+        const recencyDecay = Math.pow(0.88, ageDays);
+        const priorityWeight = 1.0 + Math.min(0.4, (firstStudiedLapse.opponentRating || 1000) / 5000);
+        const lossBoost = firstStudiedLapse.isLossOrDraw ? 1.25 : 1.0;
+        firstStudiedLapse.score = priorityWeight * recencyDecay * lossBoost;
+        rawBounties.push(firstStudiedLapse);
+      }
+    } else if(isWin && !firstUnseenHit && (cleanUserBookMoves >= 4 || (hitTrapNode && cleanUserBookMoves >= 3))){
+      rawKills.push({
+        type: 'BOOK_KILL',
+        id: String(gidKey || (uLower + '_' + endTimeSec)) + '|kill',
+        gameUuid: String(gidKey || ''),
+        endTimeSec,
+        side,
+        cleanUserBookMoves,
+        hitTrapNode,
+        anchorLineId: lastBookAnchorLineId || '',
+        opponentName: oppName,
+        opponentRating: oppRating,
+        stampCopy: (hitTrapNode ? 'Trap Kill' : 'Book Kill') + ' vs ' + oppName + ' (' + (oppRating || '?') + ') · ' + cleanUserBookMoves + ' clean book moves'
+      });
+    }
+  }
+
+  rawBounties.sort((a, b) => (b.score - a.score) || ((b.endTimeSec || 0) - (a.endTimeSec || 0)));
+  rawKills.sort((a, b) => (b.endTimeSec || 0) - (a.endTimeSec || 0));
+  return {
+    bounties: rawBounties.slice(0, 3),
+    kills: rawKills.slice(0, 20)
+  };
+}
+
+function recomputeCcBountiesFromCache(){
+  if(typeof CC_SYNC === 'undefined' || !CC_SYNC) return;
+  const ccGames = (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games))
+    ? GAME_CACHE.games.filter(g => g && g.src === 'cc')
+    : [];
+  if(ccGames.length){
+    const res = extractChessComBountiesAndKills(ccGames, CC_SYNC.user || GAME_CACHE.user || '');
+    CC_SYNC.bounties = res.bounties;
+    CC_SYNC.kills = res.kills;
+  } else if(Array.isArray(CC_SYNC.bounties) && CC_SYNC.bounties.length){
+    CC_SYNC.bounties = CC_SYNC.bounties.filter(b => !isBountyResolved(b));
+  }
+}
+
+async function syncChessComGames(username, opts){
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const uLower = String(username || '').trim().toLowerCase();
+  if(!uLower) throw new Error('Enter a Chess.com username first.');
+  const nowMs = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  const now = new Date(nowMs);
+  const curY = now.getUTCFullYear();
+  const curM = now.getUTCMonth() + 1;
+  const prevDate = new Date(Date.UTC(curY, curM - 2, 1));
+  const prevY = prevDate.getUTCFullYear();
+  const prevM = prevDate.getUTCMonth() + 1;
+
+  const prevRes = await fetchChessComMonthArchive(uLower, prevY, prevM, o);
+  const curRes = await fetchChessComMonthArchive(uLower, curY, curM, o);
+  const combined = prevRes.games.concat(curRes.games);
+
+  const prevCcUser = (CC_SYNC && CC_SYNC.user) ? CC_SYNC.user.toLowerCase() : '';
+  if(prevCcUser && prevCcUser !== uLower){
+    CC_SYNC = defaultCcSync();
+  }
+  const merged = (typeof mergeGamesIntoCache === 'function')
+    ? mergeGamesIntoCache(combined, username.trim())
+    : { added: combined.length, total: combined.length };
+  CC_SYNC.user = username.trim();
+  CC_SYNC.lastSyncTs = nowMs;
+  const seenSet = new Set(CC_SYNC.processedIds || []);
+  combined.forEach(g => { if(g && g.uuid) seenSet.add(g.uuid); });
+  CC_SYNC.processedIds = [...seenSet].slice(-600);
+
+  if(typeof recomputeGameScan === 'function') recomputeGameScan();
+  else recomputeCcBountiesFromCache();
+  saveCcSync();
+
+  return {
+    added: merged.added,
+    total: merged.total,
+    bounties: CC_SYNC.bounties.slice(),
+    kills: CC_SYNC.kills.slice(),
+    cachedOnly: !!(prevRes.fromCache && curRes.fromCache)
+  };
+}
+
+// ======================= BROTHER RIVALRY: DAILY SEED BLITZ & OR1: GHOST CODEC =======================
+const SHARED_BRO_GIDS = ['dr', 'qg', 'si', 'sd', 'fr', 'cw'];
+let _baseCompiledRef = null;
+let _baseCompiledLines = [];
+
+function getAllCompiledBaseLines(){
+  if(typeof DATA === 'undefined' || !Array.isArray(DATA)) return [];
+  if(_baseCompiledRef === DATA && _baseCompiledLines.length) return _baseCompiledLines;
+  const out = [];
+  for(let gi = 0; gi < DATA.length; gi++){
+    const g = DATA[gi];
+    if(!g || !Array.isArray(g.lines)) continue;
+    for(let li = 0; li < g.lines.length; li++){
+      const raw = g.lines[li];
+      const copy = Object.assign({}, raw, {
+        gid: g.id,
+        group: g.name,
+        side: g.side === 'b' ? 'b' : 'w',
+        k: raw.k !== undefined ? raw.k : (g.k || ''),
+        peers: []
+      });
+      const c = compile(copy);
+      if(c && !c.err){
+        copy.sans = c.sans;
+        copy.moves = c.moves;
+        copy.keys = c.keys;
+        copy.bp = typeof computeBranchPoint === 'function' ? computeBranchPoint(copy) : 0;
+        out.push(copy);
+      }
+    }
+  }
+  _baseCompiledRef = DATA;
+  _baseCompiledLines = out;
+  return out;
+}
+
+function mulberry32(seedInt){
+  let a = seedInt >>> 0;
+  return function(){
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function ymdToSeedInt(ymdStr){
+  const clean = String(ymdStr || localDayKey()).replace(/-/g, '');
+  const num = parseInt(clean, 10) || 20270101;
+  return (num ^ 0x5A17C3) >>> 0;
+}
+
+function canonicalLineSig(line){
+  if(!line || !Array.isArray(line.moves)) return '';
+  return (line.side === 'b' ? 'b' : 'w') + ':' + line.moves.map(m => moveKeyOf(m)).join(',');
+}
+
+function buildDailySeededBlitzDeck(ymdStr){
+  const ymd = ymdStr || localDayKey();
+  const base = getAllCompiledBaseLines().filter(l =>
+    SHARED_BRO_GIDS.includes(l.gid) && (l.t || (l.k === 'p' ? 'trap' : 'core')) !== 'off'
+  );
+  const pool = base.slice().sort((a, b) => canonicalLineSig(a).localeCompare(canonicalLineSig(b)));
+  const rand = mulberry32(ymdToSeedInt(ymd));
+  for(let i = pool.length - 1; i > 0; i--){
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  return pool;
+}
+
+function parseDailyBlitzChallengeCode(text){
+  const m = String(text || '').trim().match(/\bOR-(\d{4})(\d{2})(\d{2})-(\d{1,3})\b/i);
+  if(!m) return null;
+  const mo = parseInt(m[2], 10);
+  const da = parseInt(m[3], 10);
+  if(mo < 1 || mo > 12 || da < 1 || da > 31) return null;
+  return {
+    ymd: m[1] + '-' + m[2] + '-' + m[3],
+    broScore: parseInt(m[4], 10),
+    rawCode: m[0].toUpperCase()
+  };
+}
+
+function buildDailyBlitzShareReceipt(opts){
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const ymd = String(o.ymd || localDayKey());
+  const score = Math.max(0, Math.floor(+o.score || 0));
+  const maxStreak = Math.max(0, Math.floor(+o.maxStreak || 0));
+  const results = Array.isArray(o.results) ? o.results : [];
+  const grid = results.slice(0, 24).map(r => (r === 'clean' || r === true) ? '🟩' : '🟥').join('');
+  const compactYmd = ymd.replace(/-/g, '');
+  return [
+    'Opening Reps Daily 60s (' + ymd + ')',
+    'Score: ' + score + ' · Best streak: ' + maxStreak,
+    grid || '⬜',
+    'Beat it: OR-' + compactYmd + '-' + score
+  ].join('\n');
+}
+
+function fnv1a32Or(bytesOrStr){
+  let h = 0x811c9dc5;
+  if(typeof bytesOrStr === 'string'){
+    for(let i = 0; i < bytesOrStr.length; i++){
+      h ^= bytesOrStr.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+  } else {
+    for(let i = 0; i < bytesOrStr.length; i++){
+      h ^= bytesOrStr[i];
+      h = Math.imul(h, 0x01000193);
+    }
+  }
+  return h >>> 0;
+}
+
+function fnv1a16Or(uint8Arr){
+  const h32 = fnv1a32Or(uint8Arr);
+  return ((h32 >>> 16) ^ (h32 & 0xFFFF)) & 0xFFFF;
+}
+
+function computeLineHash24(line){
+  return fnv1a32Or(canonicalLineSig(line)) & 0xFFFFFF;
+}
+
+function writeVarintOr(outArr, val){
+  let v = Math.max(0, Math.floor(val)) >>> 0;
+  while(v >= 0x80){
+    outArr.push((v & 0x7F) | 0x80);
+    v >>>= 7;
+  }
+  outArr.push(v);
+}
+
+function readVarintOr(bytes, offsetObj){
+  let result = 0, shift = 0;
+  while(offsetObj.i < bytes.length){
+    const b = bytes[offsetObj.i++];
+    result |= (b & 0x7F) << shift;
+    if((b & 0x80) === 0) return result >>> 0;
+    shift += 7;
+    if(shift > 28) throw new Error('Malformed OR1 varint');
+  }
+  throw new Error('Truncated OR1 varint');
+}
+
+function bytesToBase64UrlOr(bytes){
+  let bin = '';
+  for(let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytesOr(b64u){
+  const padded = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function encodeOr1GhostCode(opts){
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const line = o.line;
+  if(!line || !Array.isArray(line.moves) || !line.moves.length) return '';
+  const version = 1;
+  const sideBit = line.side === 'b' ? 1 : 0;
+  const replyBit = o.isReply ? 1 : 0;
+  const headerByte = (version & 0x0F) | (sideBit << 4) | (replyBit << 5);
+  const hash24 = computeLineHash24(line);
+  const slips = Math.max(0, Math.floor(+o.slips || 0));
+  const elapsedCs = Math.round(Math.max(0, +o.elapsedMs || 0) / 10);
+  const nowMs = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  const dayIndex = Math.floor(nowMs / 86400000);
+
+  const body = [
+    headerByte,
+    (hash24 >>> 16) & 0xFF,
+    (hash24 >>> 8) & 0xFF,
+    hash24 & 0xFF
+  ];
+  writeVarintOr(body, slips);
+  writeVarintOr(body, elapsedCs);
+  writeVarintOr(body, line.moves.length);
+  writeVarintOr(body, dayIndex);
+
+  const bodyBytes = new Uint8Array(body);
+  const sum16 = fnv1a16Or(bodyBytes);
+  const full = new Uint8Array(bodyBytes.length + 2);
+  full.set(bodyBytes, 0);
+  full[bodyBytes.length] = (sum16 >>> 8) & 0xFF;
+  full[bodyBytes.length + 1] = sum16 & 0xFF;
+  return 'OR1:' + bytesToBase64UrlOr(full);
+}
+
+function decodeOr1GhostCode(rawText){
+  if(!rawText || typeof rawText !== 'string') return null;
+  const match = rawText.match(/OR1:([A-Za-z0-9_-]{10,48})/);
+  if(!match) return null;
+  try{
+    const full = base64UrlToBytesOr(match[1]);
+    if(full.length < 8) return null;
+    const bodyBytes = full.subarray(0, full.length - 2);
+    const expectedSum = (full[full.length - 2] << 8) | full[full.length - 1];
+    if(fnv1a16Or(bodyBytes) !== expectedSum) return null;
+
+    const header = bodyBytes[0];
+    const version = header & 0x0F;
+    if(version !== 1) return null;
+
+    const side = ((header >>> 4) & 1) === 1 ? 'b' : 'w';
+    const isReply = ((header >>> 5) & 1) === 1;
+    const lineHash24 = (bodyBytes[1] << 16) | (bodyBytes[2] << 8) | bodyBytes[3];
+    const ptr = { i: 4 };
+    const slips = readVarintOr(bodyBytes, ptr);
+    const elapsedMs = readVarintOr(bodyBytes, ptr) * 10;
+    const plies = readVarintOr(bodyBytes, ptr);
+    const dayIndex = readVarintOr(bodyBytes, ptr);
+
+    const searchPool = (typeof ALL !== 'undefined' && Array.isArray(ALL)) ? ALL.concat(getAllCompiledBaseLines()) : getAllCompiledBaseLines();
+    const matchedLine = searchPool.find(l => l && l.side === side && Array.isArray(l.moves) && l.moves.length === plies && computeLineHash24(l) === lineHash24)
+      || searchPool.find(l => l && Array.isArray(l.moves) && computeLineHash24(l) === lineHash24)
+      || null;
+
+    return {
+      rawCode: match[0],
+      version,
+      side,
+      isReply,
+      lineHash24,
+      slips,
+      elapsedMs,
+      plies,
+      dayIndex,
+      matchedLine
+    };
+  }catch(e){
+    return null;
+  }
+}
+
+async function shareGhostCodeToClipboard(label, text){
+  const clean = String(text || '').trim();
+  if(!clean) return false;
+  if(typeof S !== 'undefined' && S) S.lastOwnSharedCode = clean;
+  try{
+    if(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.copyGhostText === 'function'){
+      window.AndroidBridge.copyGhostText(String(label || 'OR1_GHOST'), clean);
+      return true;
+    }
+  }catch(e){}
+  try{
+    if(typeof navigator !== 'undefined' && navigator.clipboard && typeof window !== 'undefined' && window.isSecureContext){
+      await navigator.clipboard.writeText(clean);
+      return true;
+    }
+  }catch(e){}
+  if(typeof execCopyTextarea === 'function'){
+    try{ return !!execCopyTextarea(clean); }catch(e){}
+  }
+  return false;
+}
+

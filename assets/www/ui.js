@@ -349,7 +349,7 @@ function render(){
   }
 
   const r=recOf(S.line);
-  const hideNm = ((S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && S.mode!=='learn' && !S.sandbox)) && !S.done;
+  const hideNm = ((S.ghostDuel && S.ghostDuel.active) || (S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && S.mode!=='learn' && !S.sandbox)) && !S.done;
   $('title').textContent = hideNm ? ((S.line.side==='w'?'White':'Black')+' · [Name Hidden]') : (tag(S.line)+S.line.group+' · '+S.line.n+'  ('+(S.line.side==='w'?'White':'Black')+')');
   if($('hideNameBtn')){ $('hideNameBtn').classList.toggle('on', S.hideName); $('hideNameBtn').textContent = 'Hide Name: '+(S.hideName?'ON':'OFF'); }
   if($('autoNextBtn')){ $('autoNextBtn').classList.toggle('on', S.autoNext); $('autoNextBtn').textContent = 'Auto-Next: '+(S.autoNext?'ON':'OFF'); }
@@ -470,6 +470,22 @@ function render(){
       const txt = wLbl + ' · ' + cleared + '/' + total + (streak > 0 ? (' · Streak ' + streak) : '');
       shBar.innerHTML='<span class="sh-txt">'+escHtml(txt)+'</span><button id="shExitWorkoutBtn" type="button">Done</button>';
       $('shExitWorkoutBtn').onclick=()=>{ if(typeof exitWorkout==='function') exitWorkout(); };
+    } else if(!S.sandbox && S.ghostDuel && S.ghostDuel.active){
+      const gd = S.ghostDuel;
+      const gSl = Number(gd.slips || 0);
+      const gTxt = '👻 Beat Bro: ' + (Number(gd.elapsedMs || 0) / 1000).toFixed(1) + 's · ' + gSl + ' slip' + (gSl === 1 ? '' : 's');
+      shBar.style.display='flex'; shBar.className='workout';
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(gTxt)+'</span><button id="shExitGhostBtn" type="button">Done</button>';
+      $('shExitGhostBtn').onclick=()=>{ if(typeof exitGhostDuel==='function') exitGhostDuel(); };
+    } else if(!S.sandbox && S.revengeBounty){
+      const rb = S.revengeBounty;
+      const rTxt = '⚔️ Revenge vs ' + (rb.opponentName || 'Opponent') + (rb.opponentRating ? ' (' + rb.opponentRating + ')' : '');
+      shBar.style.display='flex'; shBar.className='spot';
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(rTxt)+'</span><button id="shExitRevengeBtn" type="button">Done</button>';
+      $('shExitRevengeBtn').onclick=()=>{ if(typeof exitRevengeBounty==='function') exitRevengeBounty(); };
+    } else if(!S.sandbox && S.inRewindPhase){
+      shBar.style.display='flex'; shBar.className='workout';
+      shBar.innerHTML='<span class="sh-txt">🔒 Lock It In · 4-ply repair (Ungraded)</span>';
     } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && S.subtreeFilter){
       shBar.style.display='flex'; shBar.className='';
       const subCnt = tabLines(S.tab).length;
@@ -1031,6 +1047,23 @@ function renderStudyTime(){
 // ======================= v28: DAILY FINISH LINE, ACTIVE MIX & LICHESS CHECKER =======================
 function renderDailyBar(){
   const bar = $('dailyBar'); if(!bar) return;
+  if(S.lockIn && S.lockIn.active && !S.sandbox && S.mode !== 'blitz'){
+    const li = S.lockIn;
+    const total = Array.isArray(li.queue) ? li.queue.length : 0;
+    const completed = Math.max(0, Math.min(total, li.completed || 0));
+    const idx = Math.max(0, Math.min(Math.max(0, total - 1), li.idx || 0));
+    let pips = '';
+    for(let i = 0; i < total; i++){
+      const cls = i < completed ? 'or-pip done' : (i === idx ? 'or-pip cur' : 'or-pip');
+      pips += '<span class="' + cls + '"></span>';
+    }
+    bar.style.display = 'block';
+    bar.innerHTML = '<div class="db-top"><span class="db-lead"><b>Lock-In:</b> Pip ' + (idx + 1) + '/' + total + '</span>' +
+      '<span class="db-right"><span class="or-pips-slot" role="progressbar" aria-label="5-Pip Lock-In progress" aria-valuemin="0" aria-valuemax="' + total + '" aria-valuenow="' + completed + '">' + pips + '</span>' +
+      '<button id="dbExitPipBtn" type="button">✕ Exit</button></span></div>';
+    if($('dbExitPipBtn')) $('dbExitPipBtn').onclick = () => { if(typeof exitFivePipLockIn === 'function') exitFivePipLockIn(); };
+    return;
+  }
   const tb = TABS[S.tab];
   if(!tb || S.sandbox || S.mode==='blitz' || (S.workout && !S.workout.over)){ bar.style.display='none'; return; }
   if(!tb.isDueTab){
@@ -1229,10 +1262,11 @@ function syncGamesDrawerUI(){
   const pChk = $('gmPauseHesChk');
   if(pChk) pChk.checked = !!f.pauseSkipOnHes;
   const hasCache = !!(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length);
+  const hasCc = !!(typeof CC_SYNC !== 'undefined' && CC_SYNC && (CC_SYNC.user || (Array.isArray(CC_SYNC.bounties) && CC_SYNC.bounties.length) || (Array.isArray(CC_SYNC.kills) && CC_SYNC.kills.length)));
   const fBtn = $('gmFetchBtn');
   if(fBtn && !fBtn.disabled) fBtn.textContent = hasCache ? '🔄 Sync New' : '🌐 Fetch Lichess';
   const cBtn = $('gmClearBtn');
-  if(cBtn) cBtn.style.display = hasCache ? '' : 'none';
+  if(cBtn) cBtn.style.display = (hasCache || hasCc) ? '' : 'none';
 }
 
 function refreshGameScanAfterChange(){
@@ -1379,8 +1413,60 @@ function fmtGmResult(x){
   return sStr + '/' + x.scoreN + ' (' + pct + '%)';
 }
 
+function buildCcBountyBoxHtml(){
+  if(typeof CC_SYNC === 'undefined' || !CC_SYNC) return '';
+  const bounties = Array.isArray(CC_SYNC.bounties) ? CC_SYNC.bounties.slice(0, 3) : [];
+  const kills = Array.isArray(CC_SYNC.kills) ? CC_SYNC.kills.slice(0, 8) : [];
+  if(!bounties.length && !kills.length) return '';
+  let bHtml = '<div id="gmBountyBox" class="gm-bounty-box">';
+  if(bounties.length){
+    bHtml += '<div class="gm-bounty-hd">⚔️ Chess.com Revenge Bounties (' + bounties.length + ')</div>';
+    bHtml += bounties.map((b, idx) => {
+      const copy = (b && b.egoCopy) ? b.egoCopy : ('vs ' + ((b && b.opponentName) || 'Opponent') + ' — replay book move ' + ((b && b.expectedSan) || ''));
+      return '<div class="gm-bounty-item">' +
+        '<span class="gm-bounty-txt">' + escHtml(copy) + '</span>' +
+        '<button type="button" data-cc-bounty="' + idx + '">⚔️ Revenge</button>' +
+      '</div>';
+    }).join('');
+  }
+  if(kills.length){
+    bHtml += '<div class="gm-bounty-hd" style="' + (bounties.length ? 'margin-top:7px' : '') + '">🏆 Recent Book Kills (' + CC_SYNC.kills.length + ')</div>';
+    bHtml += '<div class="gm-kill-list">' + kills.map(k => {
+      const txt = (k && k.stampCopy) ? k.stampCopy : ('Book Kill vs ' + ((k && k.opponentName) || 'Opponent'));
+      return '<span class="gm-kill-pill">' + escHtml(txt) + '</span>';
+    }).join('') + '</div>';
+  }
+  bHtml += '</div>';
+  return bHtml;
+}
+
+function wireCcBountyButtons(out){
+  if(!out || typeof CC_SYNC === 'undefined' || !CC_SYNC || !Array.isArray(CC_SYNC.bounties)) return;
+  const bounties = CC_SYNC.bounties.slice(0, 3);
+  out.querySelectorAll('[data-cc-bounty]').forEach(btn => {
+    btn.onclick = () => {
+      const b = bounties[+btn.dataset.ccBounty];
+      if(!b) return;
+      if(document.querySelectorAll){
+        document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
+        document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
+      }
+      if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+      if(typeof startRevengeBounty === 'function') startRevengeBounty(b);
+    };
+  });
+}
+
 function renderGameScan(syncNote){
-  const out=$('gmOut'); if(!out || !GAME_SCAN) return;
+  const out=$('gmOut'); if(!out) return;
+  const ccBoxHtml = buildCcBountyBoxHtml();
+  if(!GAME_SCAN){
+    if(!ccBoxHtml) return;
+    out.style.display='block';
+    out.innerHTML = (syncNote ? '<div class="gm-meta"><div class="gm-meta-sub">' + escHtml(syncNote) + '</div></div>' : '') + ccBoxHtml;
+    wireCcBountyButtons(out);
+    return;
+  }
   const r=GAME_SCAN;
   out.style.display='block';
   const hasCache = !!(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length);
@@ -1420,7 +1506,8 @@ function renderGameScan(syncNote){
       ? 'No games matched current filters (' + r.filteredOut + ' filtered out). Adjust speed or Rated chips above.'
       : 'No games matched your repertoire' + (r.skipped ? ' (' + r.skipped + ' skipped)' : '') + '.';
     out.innerHTML = '<div class="gm-meta"><div class="pv-err" style="margin:0">' + escHtml(msg) + '</div>' +
-      (subParts.length ? '<div class="gm-meta-sub">' + subParts.join(' · ') + '</div>' : '') + '</div>';
+      (subParts.length ? '<div class="gm-meta-sub">' + subParts.join(' · ') + '</div>' : '') + '</div>' + ccBoxHtml;
+    wireCcBountyButtons(out);
     return;
   }
 
@@ -1434,7 +1521,7 @@ function renderGameScan(syncNote){
   let h = '<div class="gm-meta">' +
     '<div><b>' + r.games + ' game' + (r.games===1?'':'s') + '</b> · ~' + avgBook + ' moves in book · ' + r.fully + ' fully in book</div>' +
     (metaSub.length ? '<div class="gm-meta-sub">' + metaSub.join(' · ') + '</div>' : '') +
-  '</div>';
+  '</div>' + ccBoxHtml;
 
   // Top-level Spot Drill Live Mistakes action bar
   const unresLapses = lapses.filter(e => !e.resolved);
@@ -1654,6 +1741,7 @@ function renderGameScan(syncNote){
   }
 
   out.innerHTML = h;
+  if(typeof wireCcBountyButtons === 'function') wireCcBountyButtons(out);
 
   // Wire top-level Spot Drill Live Mistakes bar
   if($('gmSpotLiveBtn')){
@@ -1871,7 +1959,12 @@ function renderProfileModal(welcome){
   list.querySelectorAll('[data-pid]').forEach(b=>{
     b.onclick = ()=>{
       const ok = switchProfile(b.dataset.pid);
-      if(ok !== false){ $('profileModal').style.display='none'; SHOW_FIRST_LAUNCH=false; }
+      if(ok !== false){
+        $('profileModal').style.display='none';
+        SHOW_FIRST_LAUNCH=false;
+        if(typeof syncNativeStreakWidget==='function') syncNativeStreakWidget();
+        if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
+      }
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
     };
   });
@@ -1937,7 +2030,10 @@ function switchProfile(pid){
   }
   scheduleNativeMirror();
   abortGameFetch();
+  if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
   if($('gmFetchBtn')) $('gmFetchBtn').disabled = false;
+  if($('gmChessComBtn')){ $('gmChessComBtn').disabled = false; $('gmChessComBtn').textContent = '♟️ Sync Chess.com (Revenge & Book Kills)'; }
+  if(typeof hideDuelClipBar==='function') hideDuelClipBar();
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.retryQ=[]; S.retryQueuedAt={}; S.runSeq=0; S.runsSinceRetry=0; S.learnStreak=0; S.lastNewByGid={}; S.retryPly={}; S.retryLeft={}; S.spotOnly=new Set(); S.recentGids=[];
   S.newRot = { lastSide:'', focusStreak:{w:0,b:0}, recentNewGids:[], lastLineId:'' };
   S.mode='drill';
@@ -2024,6 +2120,7 @@ function switchProfile(pid){
   renderActiveMixChips();
   buildFilt(); buildStructSel(); buildTabs(); buildSel();
   updateBackupStatus(); renderStudyTime(); updateProfileBtn(); applyAdvToolsUI();
+  if(typeof syncNativeStreakWidget === 'function') syncNativeStreakWidget();
   setMsg('Switched to '+currentProfile().name,'info');
   startLine(true);
   return true;
@@ -2077,6 +2174,26 @@ function buildFinishCardHtml(){
       (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
     '</div>';
   }
+  if(lf.mode === 'ghostDuel' && lf.duel){
+    const myS = (Number(lf.myElapsedMs || 0) / 1000).toFixed(1);
+    const broS = (Number(lf.duel.elapsedMs || 0) / 1000).toFixed(1);
+    const mySl = Number(lf.mySlips || 0);
+    const broSl = Number(lf.duel.slips || 0);
+    const winCls = lf.won ? 'ok' : 'warn';
+    const winTxt = lf.won ? '🏆 Ghost Duel Won!' : '👻 Bro Held the Ghost!';
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc '+winCls+'">'+escHtml(winTxt)+'</span><span class="fc-time">'+escHtml(myS+'s vs '+broS+'s')+'</span></div>' +
+      '<div class="fc-srs"><span class="fc-chip '+(lf.won?'rev':'lrn')+'">You: '+escHtml(myS+'s · '+mySl+' slip'+(mySl===1?'':'s'))+'</span>' +
+        '<span class="fc-arrow">vs</span>' +
+        '<span class="fc-chip">Bro: '+escHtml(broS+'s · '+broSl+' slip'+(broSl===1?'':'s'))+'</span></div>' +
+      '<div class="fc-hi">' +
+        '<button id="fcCopyReplyDuelBtn" type="button" class="fc-act">📤 Copy Reply Code</button>' +
+        '<button id="fcRematchDuelBtn" type="button" class="fc-act">↺ Rematch Ghost</button>' +
+        '<span id="fcDuelCopyTip" class="bh-copy-tip" role="status" aria-live="polite" style="display:none"></span>' +
+      '</div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
   // mode === 'drill'
   const r = lf.res, b = lf.before;
   const slipMv = lf.firstSlipPly >= 0 ? fmtPlySan(S.line, lf.firstSlipPly) : '';
@@ -2111,6 +2228,7 @@ function buildFinishCardHtml(){
     if(h && h.type !== 'fixed') his.push('<span>'+escHtml(h.text)+'</span>');
   });
   if(!cue && lf.newAuto > 0) his.push('<span>+'+lf.newAuto+' move'+(lf.newAuto>1?'s':'')+' now Automatic</span>');
+  if(lf.rewindDone) his.push('<span>🔒 Repair clean</span>');
   if(lf.slowestMove && !lf.slowestMove.afk && lf.slowestMove.sec >= 4){
     his.push('<span class="slow">Slowest: '+escHtml(fmtPlySan(S.line, lf.slowestMove.ply))+' ('+lf.slowestMove.sec.toFixed(1)+'s)</span>');
   }
@@ -2122,6 +2240,10 @@ function buildFinishCardHtml(){
   }
   if(isStubborn && S.line && S.line.keys){
     his.push('<button id="fcFixWeakBtn" type="button" class="fc-act fc-act-bad">⚡ Fix weak move</button>');
+  }
+  if(typeof encodeOr1GhostCode === 'function'){
+    his.push('<button id="fcDuelBtn" type="button" class="fc-act">👻 Challenge Bro</button>');
+    his.push('<span id="fcDuelCopyTip" class="bh-copy-tip" role="status" aria-live="polite" style="display:none"></span>');
   }
   const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
 
@@ -2142,6 +2264,23 @@ function buildFinishCardHtml(){
   '</div>';
 }
 
+let FC_DUEL_COPY_TIMER = 0;
+function showFcDuelCopyTip(txt){
+  const tip = $('fcDuelCopyTip');
+  if(tip){
+    tip.textContent = txt;
+    tip.style.display = 'inline';
+    if(FC_DUEL_COPY_TIMER) clearTimeout(FC_DUEL_COPY_TIMER);
+    FC_DUEL_COPY_TIMER = setTimeout(()=>{
+      FC_DUEL_COPY_TIMER = 0;
+      const t2 = $('fcDuelCopyTip');
+      if(t2){ t2.textContent = ''; t2.style.display = 'none'; }
+    }, 2200);
+  } else {
+    showToast(txt);
+  }
+}
+
 function wireFinishCardHandlers(idea){
   if($('fcDrillBtn')) $('fcDrillBtn').onclick = () => {
     const l = S.line; if(!l) return;
@@ -2150,6 +2289,32 @@ function wireFinishCardHandlers(idea){
     else { S.sel = l.id; }
     document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
     buildTabs(); buildSel(); startLine(false);
+  };
+  if($('fcCopyReplyDuelBtn')) $('fcCopyReplyDuelBtn').onclick = async () => {
+    const lf = S.lastFinish;
+    if(!lf || !lf.replyCode) return;
+    const ok = (typeof shareGhostCodeToClipboard === 'function')
+      ? await shareGhostCodeToClipboard('OR1_GHOST', lf.replyCode)
+      : false;
+    showFcDuelCopyTip(ok ? 'Copied reply code!' : lf.replyCode);
+    if(ok) showToast('Copied Ghost Duel reply code');
+  };
+  if($('fcRematchDuelBtn')) $('fcRematchDuelBtn').onclick = () => {
+    const lf = S.lastFinish;
+    if(lf && lf.duel && typeof startGhostDuel === 'function') startGhostDuel(lf.duel);
+  };
+  if($('fcDuelBtn')) $('fcDuelBtn').onclick = async () => {
+    const lf = S.lastFinish;
+    if(!S.line || typeof encodeOr1GhostCode !== 'function') return;
+    const slips = (lf && lf.firstSlipPly >= 0) ? Math.max(1, (lf.totalUser || 0) - (lf.cleanCnt || 0)) : 0;
+    const elapsedMs = Math.max(500, Math.round(((lf && lf.elapsedSec) || 1) * 1000));
+    const code = encodeOr1GhostCode({ line: S.line, slips, elapsedMs });
+    if(!code) return;
+    const ok = (typeof shareGhostCodeToClipboard === 'function')
+      ? await shareGhostCodeToClipboard('OR1_GHOST', code)
+      : false;
+    showFcDuelCopyTip(ok ? 'Copied!' : code);
+    if(ok) showToast('Copied OR1 Ghost Duel code');
   };
   if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => { if(S.lastFinish && S.lastFinish.lastWrong) checkWrongMoveInSandbox(S.lastFinish.lastWrong); };
   if($('fcEasyBtn')) $('fcEasyBtn').onclick = () => overrideLastGrade('easy');
@@ -2547,27 +2712,27 @@ $('moves').addEventListener('click',e=>{
 });
 $('tabs').addEventListener('click',e=>{
   const b=e.target.closest('.tab'); if(!b) return;
-  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
   S.tab=+b.dataset.t; S.sel='random'; S._learnPinnedSel=false; S.struct='all'; S.subtreeFilter=null;
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 });
 $('lineSel').addEventListener('change',e=>{
-  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   if(window.__closeTree && $('treePanel') && $('treePanel').style.display!=='none') window.__closeTree();
   S._learnPinnedSel=false; S.sel=e.target.value; setMsg('',''); startLine(true);
 });
 $('structSel').addEventListener('change',e=>{
-  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
   S.struct=e.target.value; S.sel='random'; S._learnPinnedSel=false;
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   buildTabs(); buildSel(); setMsg('',''); startLine(true);
   if($('treePanel') && $('treePanel').style.display!=='none'){ S.treePath=[]; renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 });
 document.querySelectorAll('#modeSeg button').forEach(b=>b.addEventListener('click',()=>{
-  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
+  penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
   S.isFromRetry=false;
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   S.mode=b.dataset.mode;
@@ -2585,7 +2750,7 @@ document.querySelectorAll('#modeSeg button').forEach(b=>b.addEventListener('clic
   if($('treePanel') && $('treePanel').style.display!=='none' && typeof renderTreePanel==='function'){ renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
 }));
 document.querySelectorAll('#filt button').forEach(b=>b.addEventListener('click',()=>{
-  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); S.filt=b.dataset.f; savePrefs();
+  penalizeIfDirty(); exitSpotDrill(); if(S.mode==='blitz') cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes(); S.filt=b.dataset.f; savePrefs();
   S.sel='random'; S._learnPinnedSel=false;
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   buildFilt(); buildStructSel(); buildTabs(); buildSel(); setMsg('',''); startLine(true);
@@ -2614,6 +2779,7 @@ $('sandboxBtn').addEventListener('click',()=>{
       exitWorkout();
       if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.spotDrill) S.ungradedReplay = true;
     }
+    if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
     enterSandbox();
   }
 });
@@ -3374,6 +3540,7 @@ if($('quickBakBtn')) $('quickBakBtn').addEventListener('click',()=>{ $('exportJs
 const closeRepAndRefresh = () => {
   closeRepCustomizer();
   if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+  if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
 };
 if($('repCloseBtn')) $('repCloseBtn').onclick = closeRepAndRefresh;
 if($('repDoneBtn')) $('repDoneBtn').onclick = closeRepAndRefresh;
@@ -3404,6 +3571,9 @@ window.__handleAndroidBack = function(){
   const openDr = document.querySelector('.drawer.open');
   if(openDr){ openDr.classList.remove('open'); document.querySelectorAll('.tb-tabs button[data-dr]').forEach(x=>x.classList.remove('on')); if(typeof syncDrillPauseState==='function') syncDrillPauseState(false); return true; }
   if(S.workout){ exitWorkout(); return true; }
+  if(S.lockIn && S.lockIn.active && typeof exitFivePipLockIn==='function'){ exitFivePipLockIn(); return true; }
+  if(S.ghostDuel && S.ghostDuel.active && typeof exitGhostDuel==='function'){ exitGhostDuel(); return true; }
+  if(S.revengeBounty && typeof exitRevengeBounty==='function'){ exitRevengeBounty(); return true; }
   if(S.sandbox){ exitSandbox(); return true; }
   if(S.spotDrill){ toggleSpotDrill(false); return true; }
   if(S.subtreeFilter){ penalizeIfDirty(); clearSubtreeFilter(); S.sel='random'; S._learnPinnedSel=false; buildTabs(); buildStructSel(); buildSel(); if(window.__syncFilterBtn) window.__syncFilterBtn(); setMsg('Exited Subtree Drill.',''); startLine(true); return true; }
@@ -4603,14 +4773,54 @@ renderActiveMixChips();
     $('gmClearBtn').addEventListener('click', ()=>{
       abortGameFetch();
       if($('gmFetchBtn')) $('gmFetchBtn').disabled = false;
+      if($('gmChessComBtn')){ $('gmChessComBtn').disabled = false; $('gmChessComBtn').textContent = '♟️ Sync Chess.com (Revenge & Book Kills)'; }
       if(typeof clearGameCache === 'function') clearGameCache();
       else { GAME_SCAN = null; }
       const o = $('gmOut');
       if(o){ o.style.display = 'none'; o.innerHTML = ''; }
       syncGamesDrawerUI();
-      showToast('Cleared cached Lichess games');
+      showToast('Cleared cached Lichess & Chess.com games');
     });
   }
+
+  if($('gmChessComBtn')) $('gmChessComBtn').addEventListener('click', async ()=>{
+    const fallbackU = (typeof CC_SYNC !== 'undefined' && CC_SYNC && CC_SYNC.user) ? CC_SYNC.user : '';
+    const u = (user.value || fallbackU || '').trim();
+    const o = $('gmOut'); o.style.display = 'block';
+    if(!u){ o.innerHTML = '<div class="pv-err">Enter a Chess.com username first.</div>'; user.focus(); return; }
+    try{ localStorage.setItem(pKey('gmUser'), u); }catch(e){}
+    abortGameFetch();
+    const reqId = GM_FETCH_ID;
+    const reqPid = PROFILE_ID;
+    const btn = $('gmChessComBtn');
+    btn.disabled = true;
+    btn.textContent = 'Syncing Chess.com...';
+    o.innerHTML = '<div style="color:var(--mute)">Syncing recent Chess.com monthly archives for <b>' + escHtml(u) + '</b>...</div>';
+    const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    GM_FETCH_AC = ac;
+    const tId = ac ? setTimeout(()=>{ try{ ac.abort(); }catch(e){} }, 25000) : 0;
+    try{
+      if(typeof syncChessComGames !== 'function') throw new Error('Chess.com sync unavailable.');
+      const res = await syncChessComGames(u, { signal: ac ? ac.signal : undefined });
+      if(reqId !== GM_FETCH_ID || PROFILE_ID !== reqPid) return;
+      const bCnt = res && Array.isArray(res.bounties) ? res.bounties.length : 0;
+      const kCnt = res && Array.isArray(res.kills) ? res.kills.length : 0;
+      const note = 'Chess.com: ' + (res.cachedOnly ? 'cached' : ('+' + (res.added || 0) + ' new')) + ', ' + (res.total || 0) + ' total · ' + bCnt + ' bount' + (bCnt === 1 ? 'y' : 'ies') + ' · ' + kCnt + ' kill' + (kCnt === 1 ? '' : 's');
+      renderGameScan(note);
+    }catch(err){
+      if(reqId !== GM_FETCH_ID || PROFILE_ID !== reqPid) return;
+      const msg = (err && err.name === 'AbortError') ? 'Request timed out (25s)' : (err.message || 'network error');
+      o.innerHTML = '<div class="pv-err">Could not sync Chess.com (offline or error): ' + escHtml(msg) + '</div>';
+    }finally{
+      if(tId) clearTimeout(tId);
+      if(GM_FETCH_AC === ac) GM_FETCH_AC = null;
+      if(reqId === GM_FETCH_ID && PROFILE_ID === reqPid){
+        btn.disabled = false;
+        btn.textContent = '♟️ Sync Chess.com (Revenge & Book Kills)';
+        syncGamesDrawerUI();
+      }
+    }
+  });
 
   if($('gmFetchBtn')) $('gmFetchBtn').addEventListener('click', async ()=>{
     const u=(user.value||'').trim();
@@ -4690,10 +4900,11 @@ renderActiveMixChips();
   });
   if($('sbSaveBtn')) $('sbSaveBtn').addEventListener('click', sbSaveLine);
 
-  // Offline boot hydration from local GAME_CACHE (zero network)
+  // Offline boot hydration from local GAME_CACHE / CC_SYNC (zero network)
   if(typeof recomputeGameScan === 'function') recomputeGameScan();
   syncGamesDrawerUI();
-  if(typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length && GAME_SCAN){
+  const hasCcBoot = !!(typeof CC_SYNC !== 'undefined' && CC_SYNC && ((Array.isArray(CC_SYNC.bounties) && CC_SYNC.bounties.length) || (Array.isArray(CC_SYNC.kills) && CC_SYNC.kills.length)));
+  if((typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length && GAME_SCAN) || hasCcBoot){
     renderGameScan();
   }
 })();
@@ -4725,7 +4936,10 @@ renderActiveMixChips();
     if(PROFILES.list.some(p=>p.id===slug)){
       if(switchProfile(slug) === false) return;
       $('newProfName').value='';
-      modal.style.display='none'; SHOW_FIRST_LAUNCH=false; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return;
+      modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+      if(typeof syncNativeStreakWidget==='function') syncNativeStreakWidget();
+      if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
+      if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return;
     }
     const prevList = PROFILES.list.slice();
     PROFILES.list.push({id:slug, name, icon:'♟', preset:'custom'});
@@ -4971,7 +5185,180 @@ function closeWorkoutSheet(){
       if(!ok) openWorkoutSheet('No active lines available for Curveball yet.');
     }
   };
+  if($('woStartLockInBtn')) $('woStartLockInBtn').onclick = () => {
+    closeWorkoutSheet();
+    if(typeof startFivePipLockIn === 'function' && !startFivePipLockIn()){
+      openWorkoutSheet('No lines available for 5-Pip Lock-In yet.');
+    }
+  };
+  if($('woPinWidgetBtn')) $('woPinWidgetBtn').onclick = () => {
+    let pinned = false;
+    let supported = false;
+    try{
+      if(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.requestPinStreakWidget === 'function'){
+        supported = true;
+        pinned = !!window.AndroidBridge.requestPinStreakWidget();
+      }
+    }catch(e){}
+    if(!supported) showToast('Home-screen widget pinning is available in the Android app.');
+    else if(pinned) showToast('Follow the system prompt to pin the 2x1 Streak widget.');
+    else showToast('Long-press your home screen -> Widgets -> Opening Reps Streak.');
+  };
+  if($('woAcceptDuelBtn')) $('woAcceptDuelBtn').onclick = () => {
+    const inp = $('woDuelInput');
+    const raw = inp ? String(inp.value || '').trim() : '';
+    if(!raw){
+      const em = $('woEmptyMsg');
+      if(em){ em.textContent = 'Paste an OR1: Ghost Duel code or OR-YYYYMMDD-NN Daily Blitz code first.'; em.style.display = 'block'; }
+      if(inp) inp.focus();
+      return;
+    }
+    if(acceptChallengeCodeText(raw)){
+      if(inp) inp.value = '';
+    } else {
+      const em = $('woEmptyMsg');
+      if(em){ em.textContent = 'Invalid or unmatched duel code. Check for OR1:... or OR-YYYYMMDD-NN.'; em.style.display = 'block'; }
+    }
+  };
+  if($('woDailyBlitzBtn')) $('woDailyBlitzBtn').onclick = () => {
+    closeWorkoutSheet();
+    if(typeof startDailySeedBlitz === 'function') startDailySeedBlitz();
+  };
+  if($('bhChallengeBtn')) $('bhChallengeBtn').onclick = () => {
+    openWorkoutSheet();
+    const inp = $('woDuelInput');
+    if(inp && typeof inp.focus === 'function') inp.focus();
+  };
 })();
 
+function exitRivalryAndLockInModes(){
+  if(typeof exitFivePipLockIn === 'function') exitFivePipLockIn(true);
+  if(typeof exitGhostDuel === 'function') exitGhostDuel(true);
+  if(typeof exitRevengeBounty === 'function') exitRevengeBounty(true);
+  if(typeof clearRewindState === 'function') clearRewindState();
+  if(typeof clearBoardComboFlash === 'function') clearBoardComboFlash();
+}
 
+function hideDuelClipBar(){
+  const bar = $('duelClipBar');
+  if(bar){ bar.style.display = 'none'; bar.innerHTML = ''; }
+}
 
+function acceptChallengeCodeText(rawText){
+  const raw = String(rawText || '').trim();
+  if(!raw) return false;
+  if(typeof decodeOr1GhostCode === 'function'){
+    const duel = decodeOr1GhostCode(raw);
+    if(duel){
+      if(!duel.matchedLine){
+        showToast('Ghost duel line not found in this repertoire.');
+        return false;
+      }
+      closeWorkoutSheet();
+      hideDuelClipBar();
+      return (typeof startGhostDuel === 'function') ? !!startGhostDuel(duel) : false;
+    }
+  }
+  if(typeof parseDailyBlitzChallengeCode === 'function'){
+    const ch = parseDailyBlitzChallengeCode(raw);
+    if(ch){
+      closeWorkoutSheet();
+      hideDuelClipBar();
+      return (typeof startDailySeedBlitz === 'function') ? !!startDailySeedBlitz(ch) : false;
+    }
+  }
+  return false;
+}
+
+function flushPendingFivePipLaunch(){
+  if(!S || !S._pendingFivePipLaunch) return false;
+  if(typeof SHOW_FIRST_LAUNCH !== 'undefined' && SHOW_FIRST_LAUNCH) return false;
+  if(typeof REP_UI !== 'undefined' && REP_UI && REP_UI.open) return false;
+  S._pendingFivePipLaunch = false;
+  if(typeof startFivePipLockIn === 'function') return !!startFivePipLockIn();
+  return false;
+}
+
+window.onNativeLaunchFivePipRun = function(){
+  if(typeof SHOW_FIRST_LAUNCH !== 'undefined' && SHOW_FIRST_LAUNCH){
+    if(S) S._pendingFivePipLaunch = true;
+    return false;
+  }
+  closeWorkoutSheet();
+  if($('repModal')) $('repModal').style.display = 'none';
+  if(typeof REP_UI !== 'undefined' && REP_UI) REP_UI.open = false;
+  if($('profileModal')) $('profileModal').style.display = 'none';
+  if($('helpModal')) $('helpModal').style.display = 'none';
+  if($('statsPanel')) $('statsPanel').style.display = 'none';
+  if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+  if($('filterPanel')){
+    $('filterPanel').style.display = 'none';
+    if(window.__syncFilterBtn) window.__syncFilterBtn();
+  }
+  if($('treePanel') && $('treePanel').style.display !== 'none' && window.__closeTree) window.__closeTree();
+  if(document.querySelectorAll){
+    document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
+    document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(x => x.classList.remove('on'));
+  }
+  if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+  return (typeof startFivePipLockIn === 'function') ? !!startFivePipLockIn() : false;
+};
+
+window.onGhostClipDetected = function(clipText){
+  const txt = String(clipText || '').trim();
+  if(!txt) return false;
+  const own = (S && S.lastOwnSharedCode) ? String(S.lastOwnSharedCode).trim() : '';
+  if(own && (txt === own || txt.indexOf(own) >= 0)) return false;
+
+  const duel = (typeof decodeOr1GhostCode === 'function') ? decodeOr1GhostCode(txt) : null;
+  const ch = (!duel && typeof parseDailyBlitzChallengeCode === 'function') ? parseDailyBlitzChallengeCode(txt) : null;
+  if(duel && !duel.matchedLine) return false;
+  if(!duel && !ch) return false;
+
+  const bar = $('duelClipBar');
+  if(!bar) return false;
+  const msg = duel
+    ? ('👻 Ghost Duel ready: ' + (duel.elapsedMs / 1000).toFixed(1) + 's · ' + duel.slips + ' slip' + (duel.slips === 1 ? '' : 's'))
+    : ('⚔️ Daily Bro Blitz (' + ch.ymd + ') · Target: ' + ch.broScore);
+  bar.style.display = 'flex';
+  bar.innerHTML = '<span class="dc-txt">' + escHtml(msg) + '</span>' +
+    '<span class="dc-btns"><button id="duelClipPlayBtn" type="button" class="pri">⚔️ Play</button>' +
+    '<button id="duelClipDismissBtn" type="button">Dismiss</button></span>';
+  if($('duelClipPlayBtn')) $('duelClipPlayBtn').onclick = () => {
+    hideDuelClipBar();
+    if(duel && typeof startGhostDuel === 'function') startGhostDuel(duel);
+    else if(ch && typeof startDailySeedBlitz === 'function') startDailySeedBlitz(ch);
+  };
+  if($('duelClipDismissBtn')) $('duelClipDismissBtn').onclick = () => hideDuelClipBar();
+  return true;
+};
+
+window.onFreshExternalClipAvailable = function(){
+  if(typeof SHOW_FIRST_LAUNCH !== 'undefined' && SHOW_FIRST_LAUNCH) return false;
+  const bar = $('duelClipBar');
+  if(!bar) return false;
+  bar.style.display = 'flex';
+  bar.innerHTML = '<span class="dc-txt">📋 Clipboard has text — check for Bro Duel code?</span>' +
+    '<span class="dc-btns"><button id="duelClipCheckBtn" type="button" class="pri">Check Duel Code</button>' +
+    '<button id="duelClipDismissBtn" type="button">Dismiss</button></span>';
+  if($('duelClipCheckBtn')) $('duelClipCheckBtn').onclick = async () => {
+    let txt = '';
+    try{
+      if(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.readClipboardTextExplicit === 'function'){
+        txt = String(window.AndroidBridge.readClipboardTextExplicit() || '');
+      } else if(typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function'){
+        txt = String(await navigator.clipboard.readText() || '');
+      }
+    }catch(e){}
+    if(!window.onGhostClipDetected(txt)){
+      hideDuelClipBar();
+      showToast('No Opening Reps duel code in clipboard.');
+    }
+  };
+  if($('duelClipDismissBtn')) $('duelClipDismissBtn').onclick = () => hideDuelClipBar();
+  return true;
+};
+
+if(!SHOW_FIRST_LAUNCH && typeof syncNativeStreakWidget === 'function'){
+  syncNativeStreakWidget();
+}

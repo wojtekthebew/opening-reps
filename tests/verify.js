@@ -84,22 +84,27 @@ process.on('exit', cleanupSharedMainClasses);
 
 function ensureMainActivityCompiled() {
   if (_sharedMainClasses) return _sharedMainClasses;
-  const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const javaDir = path.join(ROOT, 'src', 'com', 'nara', 'openingreps');
+  const javaPath = path.join(javaDir, 'MainActivity.java');
+  const widgetPath = path.join(javaDir, 'StreakWidgetProvider.java');
+  const rPath = path.join(javaDir, 'R.java');
   const androidJar = resolveAndroidJar();
   const classesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_main_classes_'));
   try {
-    execFileSync('javac', ['-cp', androidJar, '-d', classesDir, javaPath], { stdio: 'pipe', timeout: 15000 });
+    execFileSync('javac', ['-cp', androidJar, '-d', classesDir, javaPath, widgetPath, rPath], { stdio: 'pipe', timeout: 15000 });
   } catch (err) {
     fs.rmSync(classesDir, { recursive: true, force: true });
     throw err;
   }
-  _sharedMainClasses = { classesDir, androidJar, javaPath };
+  _sharedMainClasses = { classesDir, androidJar, javaPath, widgetPath };
   return _sharedMainClasses;
 }
 
-test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest', () => {
+test('MainActivity.java & StreakWidgetProvider.java compile cleanly & omit @Override on WebResourceRequest', () => {
   const javaPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'MainActivity.java');
+  const widgetPath = path.join(ROOT, 'src', 'com', 'nara', 'openingreps', 'StreakWidgetProvider.java');
   const javaSrc = fs.readFileSync(javaPath, 'utf8');
+  const widgetSrc = fs.readFileSync(widgetPath, 'utf8');
   assert(!/@Override\s+public\s+boolean\s+shouldOverrideUrlLoading\s*\(\s*WebView\s+\w+\s*,\s*WebResourceRequest/.test(javaSrc),
     'must omit @Override above shouldOverrideUrlLoading(WebView, WebResourceRequest) for android-23');
   for (const keep of ['reps_atomic_v29.json', 'origin_migrated_v29.flag', 'legacy_file_origin_v28.json', 'saveFileWithCallback', 'pendingSaveCallbacks']) {
@@ -108,8 +113,10 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
   assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest.xml must keep android:allowBackup="true"');
   // Single-pass tokenizer strips comments and string/char literals without corrupting "https://"
-  const stripped = javaSrc.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+  const stripJava = src => src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
     m => (m.startsWith('"') ? '""' : (m.startsWith("'") ? "''" : '')));
+  const stripped = stripJava(javaSrc);
+  const strippedWidget = stripJava(widgetSrc);
   assert(stripped.includes('isAllowedAppPortAndUserInfo'), 'single-pass tokenizer must preserve Java code after "https://"');
   const banned = [
     [/\bFiles\./, 'java.nio.file.Files (API 26+)'],
@@ -132,6 +139,7 @@ test('MainActivity.java compiles cleanly & omits @Override on WebResourceRequest
   ];
   for (const [re, label] of banned) {
     assert(!re.test(stripped), `MainActivity.java uses disallowed post-SDK-23/Java-8 API: ${label}`);
+    assert(!re.test(strippedWidget), `StreakWidgetProvider.java uses disallowed post-SDK-23/Java-8 API: ${label}`);
   }
   ensureMainActivityCompiled();
 });
@@ -14420,6 +14428,366 @@ test('Phase 2 F1: overdue partialTs+extPending, 4AM warm-deferral, auto-switch p
     };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 2 F1 failed: ' + k));
+});
+
+test('Phase 3 Step 2 JVM: StreakWidgetProvider DST-safe 4 AM rollover, decay, amber window & CSP api.chess.com', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_widget_test_'));
+  try {
+    const driverPath = path.join(tmpDir, 'WidgetDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+
+import java.util.Calendar;
+
+public class WidgetDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+    private static long localMs(int y, int m1, int d, int h, int min) {
+        Calendar c = Calendar.getInstance();
+        c.clear();
+        c.set(y, m1 - 1, d, h, min, 0);
+        return c.getTimeInMillis();
+    }
+    public static void main(String[] args) {
+        check(MainActivity.APP_CSP.contains("https://api.chess.com"), "CSP must include api.chess.com");
+        check(MainActivity.APP_CSP.contains("connect-src 'self' https://lichess.org"), "CSP must keep lichess.org");
+
+        long t0359 = localMs(2026, 12, 31, 3, 59);
+        long t0400 = localMs(2026, 12, 31, 4, 0);
+        check("2026-12-30".equals(StreakWidgetProvider.formatOperationalYmd(t0359)), "03:59 -> prev day");
+        check("2026-12-29".equals(StreakWidgetProvider.formatPrevOperationalYmd(t0359)), "03:59 prev -> Dec 29");
+        check("2026-12-31".equals(StreakWidgetProvider.formatOperationalYmd(t0400)), "04:00 -> Dec 31");
+        check("2026-12-30".equals(StreakWidgetProvider.formatPrevOperationalYmd(t0400)), "04:00 prev -> Dec 30");
+
+        // Effective streak: locked today, yesterday, or 2-day decay
+        check(StreakWidgetProvider.computeEffectiveStreak(7, "2026-12-31", t0400) == 7, "locked today keeps 7");
+        check(StreakWidgetProvider.computeEffectiveStreak(7, "2026-12-30", t0400) == 7, "locked yesterday keeps 7");
+        check(StreakWidgetProvider.computeEffectiveStreak(7, "2026-12-29", t0400) == 0, "2-day gap decays to 0");
+        check(StreakWidgetProvider.computeEffectiveStreak(7, "", t0400) == 0, "empty decays to 0");
+        check(StreakWidgetProvider.computeEffectiveStreak(-2, "2026-12-31", t0400) == 0, "negative clamped to 0");
+
+        // Amber danger window boundaries (18:00..03:59)
+        check(!StreakWidgetProvider.isInAmberDangerWindow(17), "17:59 not amber");
+        check(StreakWidgetProvider.isInAmberDangerWindow(18), "18:00 amber");
+        check(StreakWidgetProvider.isInAmberDangerWindow(23), "23:00 amber");
+        check(StreakWidgetProvider.isInAmberDangerWindow(3), "03:59 amber");
+        check(!StreakWidgetProvider.isInAmberDangerWindow(4), "04:00 not amber");
+        check(!StreakWidgetProvider.isInAmberDangerWindow(12), "12:00 not amber");
+        System.out.println("WIDGET_JVM_OK");
+    }
+}
+`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const out = execFileSync('java', ['-cp', `${tmpDir}:${classesDir}:${androidJar}`, 'com.nara.openingreps.WidgetDriver'], { encoding: 'utf8', timeout: 15000 });
+    assert(out.includes('WIDGET_JVM_OK'), 'WidgetDriver did not print WIDGET_JVM_OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 3 Step 1: pentatonic combo, 250ms tempo, misclick restore, 4-ply rewind isolation & 5-Pip Lock-In', () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = env.eval(`(() => {
+    const timers = new Map();
+    let tSeq = 500;
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    window.setTimeout = (fn, ms) => { const id = tSeq++; timers.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { timers.delete(id); };
+    const bridgeCalls = [];
+    window.AndroidBridge = {
+      hapticTap() { bridgeCalls.push('tap'); },
+      hapticLongPress() { bridgeCalls.push('long'); },
+      onStreakLockedIn(days, ymd) { bridgeCalls.push('lock:' + days + ':' + ymd); }
+    };
+
+    try {
+      SHOW_FIRST_LAUNCH = false;
+      // 1. beepCombo clamps cleanly across streak counts without throwing
+      let comboAudioOk = true;
+      try {
+        beepCombo(0); beepCombo(1); beepCombo(5); beepCombo(99);
+        comboAudioOk = Array.isArray(COMBO_PENTATONIC_HZ) && COMBO_PENTATONIC_HZ.length >= 6;
+      } catch (e) { comboAudioOk = false; }
+
+      // 2. Find a White Core line with >= 6 user turns so 3 clean moves hit comboStreak=3 (250ms tempo) and a slip at ply 6 triggers 4-ply Lock-It-In rewind
+      const stepGameplayTimers = () => {
+        const batch = [...timers.entries()].filter(([, v]) => v.ms !== 380 && v.ms < 4000);
+        batch.forEach(([id, v]) => { timers.delete(id); v.fn(); });
+        return batch.length;
+      };
+      const longLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.side === 'w' && l.moves.length >= 12);
+      if (!longLine) return { foundLine: false };
+      const now = Date.now();
+      ST[longLine.id] = { reps: 3, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - 3600 * 1000, lastRev: now - 6 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+      S.tab = Math.max(0, TABS.findIndex(t => t.gid === longLine.gid));
+      S.mode = 'drill'; S.startMode = 'full'; S.sel = longLine.id; S.comboStreak = 0;
+      startLine(true);
+      const loadedLongOk = S.line && S.line.id === longLine.id && !S.intro;
+
+      // Play 3 clean user moves (ply 0, 2, 4) -> comboStreak hits 3 and opponent reply timer uses 250ms
+      let sawFastTempo = false;
+      while ((S.ply < 6 || !userTurn()) && !S.done) {
+        if (userTurn()) {
+          const m = S.line.moves[S.ply];
+          attemptMove(m.from, m.to, m.promo);
+          if (S.comboStreak >= 3) {
+            for (const t of timers.values()) { if (t.ms === 250) sawFastTempo = true; }
+          }
+        }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+      const pickWrongNonAlt = () => {
+        for (let r = 0; r < 64; r++) {
+          const p = S.pos.b[r];
+          if (p && colorOf(p) === S.pos.turn) {
+            for (let t = 0; t < 64; t++) {
+              const mv = userMove(S.pos, r, t);
+              if (mv && moveKeyOf(mv) !== moveKeyOf(S.line.moves[S.ply]) && !altLine(mv)) return mv;
+            }
+          }
+        }
+        return null;
+      };
+      // Force comboStreak=4 before making a wrong move + verifying applyMisclickUndo restores it
+      S.comboStreak = 4;
+      const badSq = pickWrongNonAlt();
+      if (!badSq || !userTurn()) return { foundBad: false, loadedLongOk, ply: S.ply, isUserTurn: userTurn() };
+      attemptMove(badSq.from, badSq.to, badSq.promo);
+      const droppedToZero = S.comboStreak === 0;
+      applyMisclickUndo();
+      const undoOk = S.misclickSnap === null && S.misclickUsed === true && S.mistakes === 0;
+      const restoredCombo = S.comboStreak === 4;
+
+      // Re-make the slip without undo, then play through the end of the line
+      attemptMove(badSq.from, badSq.to, badSq.promo);
+      while (S.ply < S.line.moves.length && !S.done) {
+        if (userTurn()) {
+          const em = S.line.moves[S.ply];
+          attemptMove(em.from, em.to, em.promo);
+        }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+
+      // Should now have 380ms rewind timer armed
+      const stSnap = JSON.stringify(ST);
+      const pmSnap = JSON.stringify(POS_M);
+      const peSnap = JSON.stringify(POS_ERR);
+      const rlLen = REVLOG.length;
+      const rehLen0 = REHEARSAL_LOG.length;
+      const rwEntry = [...timers.entries()].find(([, t]) => t.ms === 380);
+      const armed380 = !!rwEntry;
+      if (rwEntry) { timers.delete(rwEntry[0]); rwEntry[1].fn(); }
+      const enteredRewind = S.inRewindPhase === true && S.ungradedReplay === true && S.done === false;
+
+      // Complete the 4-ply ungraded repair
+      let guard = 0;
+      while (S.inRewindPhase && guard++ < 30) {
+        if (userTurn()) {
+          const rm = S.line.moves[S.ply];
+          attemptMove(rm.from, rm.to, rm.promo);
+        }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+      const rewindDoneOk = !S.inRewindPhase && S.done === true &&
+        !!(S.lastFinish && S.lastFinish.rewindDone === true) &&
+        REHEARSAL_LOG.length === rehLen0 + 1;
+      const rewindIsolatedOk = JSON.stringify(ST) === stSnap &&
+        JSON.stringify(POS_M) === pmSnap &&
+        JSON.stringify(POS_ERR) === peSnap &&
+        REVLOG.length === rlLen;
+
+      // REHEARSAL_LOG excluded from REPS_V4
+      const v4Str = encodeSave();
+      const rehExcluded = !v4Str.includes('rehearsal') && !v4Str.includes('ccSync');
+
+      // 3. Test 5-Pip Lock-In queue deduplication, safe skip, and recordDailyStreakLockIn
+      const dueLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.id !== longLine.id);
+      ST[dueLine.id] = { reps: 2, ivl: 3, S: 3, D: 5, ease: 2.5, due: now - 3600 * 1000, lastRev: now - 3 * DAY, lapses: 0, s: 1, state: 'review', step: 0, seen: 1 };
+      const q = buildFivePipLockInQueue();
+      const qIds = q.map(it => it.lineId);
+      const qUniqueOk = q.length >= 2 && q.length <= 5 && new Set(qIds).size === qIds.length;
+      const lockRes = recordDailyStreakLockIn(now);
+      const bridgeLockOk = bridgeCalls.some(c => c.startsWith('lock:'));
+
+      // 4. Test slip + undo on a fresh line does NOT trigger rewind
+      const line2 = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.side === 'w' && l.moves.length >= 10 && l.id !== longLine.id && l.id !== dueLine.id);
+      ST[line2.id] = { reps: 3, ivl: 6, S: 6, D: 5, ease: 2.5, due: now - 3600 * 1000, lastRev: now - 6 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+      S.tab = Math.max(0, TABS.findIndex(t => t.gid === line2.gid));
+      S.sel = line2.id; S.startMode = 'full'; S.comboStreak = 0; startLine(true);
+      const loadedLine2Ok = S.line && S.line.id === line2.id && !S.intro;
+      while ((S.ply < 4 || !userTurn()) && !S.done) {
+        if (userTurn()) { const m = S.line.moves[S.ply]; attemptMove(m.from, m.to, m.promo); }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+      const bad2 = pickWrongNonAlt();
+      if (bad2 && userTurn()) { attemptMove(bad2.from, bad2.to, bad2.promo); applyMisclickUndo(); }
+      const undid2 = S.misclickUsed === true && S.mistakes === 0;
+      while (S.ply < S.line.moves.length && !S.done) {
+        if (userTurn()) { const m = S.line.moves[S.ply]; attemptMove(m.from, m.to, m.promo); }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+      const noRewindAfterUndo = ![...timers.values()].some(t => t.ms === 380) && !S.inRewindPhase;
+
+      return {
+        comboAudioOk, loadedLongOk, sawFastTempo, droppedToZero, undoOk, restoredCombo,
+        armed380, enteredRewind, rewindDoneOk, rewindIsolatedOk,
+        rehExcluded, qUniqueOk, lockOk: !!(lockRes && lockRes.lastGoalDay && lockRes.streak >= 1), bridgeLockOk,
+        loadedLine2Ok, undid2, noRewindAfterUndo
+      };
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 3 Step 1 failed: ' + k));
+});
+
+test('Phase 3 Step 3: Chess.com monthly sealed cache, 0 custom headers, BOOK_LAPSE reps>=1, BOOK_KILL & REPS_V4 exclusion', async () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = await env.eval(`(async () => {
+    const fetchCalls = [];
+    const scLine = ALL.find(l => l.gid === 'sc' && l.side === 'w' && l.sans.length >= 14 && tierOf(l) === 'core');
+    if (!scLine) return { foundLine: false };
+    // Mark line as studied (reps >= 1)
+    ST[scLine.id] = { reps: 2, ivl: 5, S: 5, D: 5, ease: 2.5, due: Date.now() - 1000, lastRev: Date.now() - 5 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+
+    const toPgnMoves = sans => {
+      const parts = [];
+      for (let i = 0; i < sans.length; i += 2) {
+        parts.push((Math.floor(i / 2) + 1) + '. ' + sans[i] + (sans[i + 1] ? (' ' + sans[i + 1]) : ''));
+      }
+      return parts.join(' ');
+    };
+    const findLegalDeviatingMove = (pos, disallowMks) => {
+      for (let r = 0; r < 64; r++) {
+        const pc = pos.b[r];
+        if (pc && colorOf(pc) === pos.turn) {
+          for (let t = 0; t < 64; t++) {
+            const mv = userMove(pos, r, t);
+            if (mv && !disallowMks.has(moveKeyOf(mv))) return mv;
+          }
+        }
+      }
+      return null;
+    };
+    // Build a >=12-ply legal PGN where White deviates at ply 6 (move 4) from ALL active book moves
+    const lapseSans = scLine.sans.slice(0, 6);
+    let lp = startPos();
+    for (let i = 0; i < lapseSans.length; i++) lp = makeMove(lp, parseSAN(lp, lapseSans[i]));
+    const lpKey = posKey(lp);
+    const bookMks = new Set();
+    ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && l.side === 'w' && l.keys && l.keys[6] === lpKey && l.moves && l.moves[6])
+      .forEach(l => bookMks.add(moveKeyOf(l.moves[6])));
+    const devMv = findLegalDeviatingMove(lp, bookMks);
+    lapseSans.push(moveToSAN(lp, devMv));
+    lp = makeMove(lp, devMv);
+    while (lapseSans.length < 12) {
+      const nextMv = findLegalDeviatingMove(lp, new Set());
+      if (!nextMv) break;
+      lapseSans.push(moveToSAN(lp, nextMv));
+      lp = makeMove(lp, nextMv);
+    }
+    const lapsePgn = '[Event "Live Chess"]\\n[White "BroUser"]\\n[Black "StrongOpp"]\\n[Result "0-1"]\\n[WhiteElo "1150"]\\n[BlackElo "1420"]\\n[TimeControl "300"]\\n[UTCDate "2026.12.20"]\\n[UTCTime "12:00:00"]\\n\\n' +
+      toPgnMoves(lapseSans) + ' 0-1\\n';
+    // Build a >=12-ply legal PGN where White plays >= 4 clean book moves and wins (BOOK_KILL)
+    const ks = scLine.sans.slice(0, 12);
+    const killPgn = '[Event "Live Chess"]\\n[White "BroUser"]\\n[Black "VictimOpp"]\\n[Result "1-0"]\\n[WhiteElo "1150"]\\n[BlackElo "1180"]\\n[TimeControl "300"]\\n[UTCDate "2026.12.21"]\\n[UTCTime "14:00:00"]\\n\\n' +
+      toPgnMoves(ks) + ' 1-0\\n';
+
+    const t0 = Date.UTC(2026, 11, 25, 12, 0, 0); // Dec 25, 2026 (prev month = 2026/11 sealed, cur = 2026/12 TTL)
+    window.fetch = async (url, init) => {
+      fetchCalls.push({ url: String(url), hasHeaders: !!(init && init.headers) });
+      if (String(url).includes('/2026/11')) {
+        return { ok: true, status: 200, async json() { return { games: [{ uuid: 'cc-nov-1', rules: 'chess', end_time: 1794000000, pgn: lapsePgn, white: { username: 'BroUser', rating: 1150, result: 'resigned' }, black: { username: 'StrongOpp', rating: 1420, result: 'win' } }] }; } };
+      }
+      return { ok: true, status: 200, async json() { return { games: [{ uuid: 'cc-dec-1', rules: 'chess', end_time: 1797800000, pgn: killPgn, white: { username: 'BroUser', rating: 1150, result: 'win' }, black: { username: 'VictimOpp', rating: 1180, result: 'resigned' } }] }; } };
+    };
+
+    const s1 = await syncChessComGames('BroUser', { nowMs: t0 });
+    const zeroHeadersOk = fetchCalls.length === 2 && fetchCalls.every(c => !c.hasHeaders);
+    const hasBounty = s1.bounties.length >= 1 && s1.bounties[0].type === 'BOOK_LAPSE';
+    const hasKill = s1.kills.length >= 1 && s1.kills[0].type === 'BOOK_KILL';
+
+    // Second sync within 15m TTL: 0 new fetches (sealed past month + fresh current month)
+    fetchCalls.length = 0;
+    const s2 = await syncChessComGames('BroUser', { nowMs: t0 + 5 * 60 * 1000 });
+    const ttlCacheOk = fetchCalls.length === 0 && s2.cachedOnly === true;
+
+    // Third sync after 16m: fetches ONLY 2026/12 (never re-fetches sealed 2026/11)
+    fetchCalls.length = 0;
+    await syncChessComGames('BroUser', { nowMs: t0 + 16 * 60 * 1000 });
+    const sealedNeverRefetched = fetchCalls.length === 1 && fetchCalls[0].url.includes('/2026/12') && !fetchCalls[0].url.includes('/2026/11');
+
+    // Unstudied line (reps === 0) must NOT generate BOOK_LAPSE
+    const oldSt = ST[scLine.id];
+    ST[scLine.id] = { reps: 0, ivl: 0, S: 0, D: 5, ease: 2.5, due: 0, lastRev: 0, lapses: 0, s: 0, state: 'new', step: 0, seen: 0 };
+    const noLapseUnstudied = extractChessComBountiesAndKills(GAME_CACHE.games, 'BroUser').bounties.length === 0;
+    ST[scLine.id] = oldSt;
+
+    // Resolve bounty & verify excluded from REPS_V4
+    const b0 = s1.bounties[0];
+    CC_SYNC.resolvedIds.push(b0.id);
+    recomputeCcBountiesFromCache();
+    const resolvedRemoved = !CC_SYNC.bounties.some(b => b.id === b0.id);
+    const v4 = encodeSave();
+    const exclV4 = !v4.includes('StrongOpp') && !v4.includes('cc-nov-1') && !v4.includes('ccSync');
+
+    // clearGameCache also wipes CC_SYNC
+    clearGameCache();
+    const clearWipesCc = CC_SYNC.bounties.length === 0 && CC_SYNC.kills.length === 0 && CC_SYNC.user === '';
+
+    return { zeroHeadersOk, hasBounty, hasKill, ttlCacheOk, sealedNeverRefetched, noLapseUnstudied, resolvedRemoved, exclV4, clearWipesCc };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 3 Step 3 failed: ' + k));
+});
+
+test('Phase 3 Step 4: Daily Seeded Blitz cross-profile determinism, OR1 FNV-1a round-trip/tamper/inactive & self-copy suppress', () => {
+  const envNara = createAppEnv({ profile: 'nara' });
+  const envYatta = createAppEnv({ profile: 'yatta' });
+
+  const deckNara = envNara.eval(`buildDailySeededBlitzDeck('2026-12-31').map(l => l.id + ':' + l.moves.length).join('|')`);
+  const deckYatta = envYatta.eval(`buildDailySeededBlitzDeck('2026-12-31').map(l => l.id + ':' + l.moves.length).join('|')`);
+  assert.strictEqual(deckNara.length > 10, true, 'Daily seed deck must be non-empty');
+  assert.strictEqual(deckNara, deckYatta, 'Daily seed deck must be identical across nara and yatta');
+
+  const res = envYatta.eval(`(() => {
+    const ch = parseDailyBlitzChallengeCode('OR-20261231-14');
+    const badCh = parseDailyBlitzChallengeCode('OR-20261399-14');
+    const rcpt = buildDailyBlitzShareReceipt({ ymd: '2026-12-31', score: 12, maxStreak: 5, results: ['clean', 'miss', 'clean'] });
+    const rcptOk = !!(ch && ch.ymd === '2026-12-31' && ch.broScore === 14 && badCh === null && rcpt.includes('OR-20261231-12') && rcpt.includes('🟩🟥🟩'));
+
+    // OR1 encode/decode on an opening NOT in yatta's active mix (e.g. Scotch 'sc')
+    const scLine = getAllCompiledBaseLines().find(l => l.gid === 'sc' && l.moves.length >= 6);
+    const code = encodeOr1GhostCode({ line: scLine, slips: 1, elapsedMs: 6420, nowMs: Date.UTC(2026, 11, 31) });
+    const dec = decodeOr1GhostCode(code);
+    const roundTripOk = !!(code.startsWith('OR1:') && code.length <= 36 && dec && dec.slips === 1 && Math.abs(dec.elapsedMs - 6420) <= 10 && dec.matchedLine && dec.matchedLine.id === scLine.id);
+
+    // Tamper 1 char inside payload -> checksum rejects
+    const chars = code.split('');
+    chars[8] = chars[8] === 'A' ? 'B' : 'A';
+    const tamperRejected = decodeOr1GhostCode(chars.join('')) === null;
+
+    // Self-copy suppression on window.onGhostClipDetected
+    S.lastOwnSharedCode = code;
+    const selfSuppressed = window.onGhostClipDetected(code) === false;
+    S.lastOwnSharedCode = '';
+    const externalAccepted = window.onGhostClipDetected(code) === true && $('duelClipBar').style.display === 'flex';
+    hideDuelClipBar();
+
+    // Daily seeded Blitz isolates BLITZ_REC, POS_M, POS_ERR
+    const brSnap = JSON.stringify(BLITZ_REC);
+    const pmSnap = JSON.stringify(POS_M);
+    const peSnap = JSON.stringify(POS_ERR);
+    const started = startDailySeedBlitz(ch);
+    const isDailyFlag = !!(S.blitz && S.blitz.isDailySeed && S.blitz.broScore === 14 && S.blitz.timeLeft === 60);
+    endBlitzRun('Time!');
+    const dailyIsoOk = started && isDailyFlag && JSON.stringify(BLITZ_REC) === brSnap && JSON.stringify(POS_M) === pmSnap && JSON.stringify(POS_ERR) === peSnap;
+
+    return { rcptOk, roundTripOk, tamperRejected, selfSuppressed, externalAccepted, dailyIsoOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 3 Step 4 failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

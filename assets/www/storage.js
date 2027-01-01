@@ -16,30 +16,65 @@ function applyTheme(idx){
 }
 
 // ======================= SOUND SYNTH (ZERO-DEPENDENCY) =======================
+const COMBO_PENTATONIC_HZ = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51];
 let audioCtx = null;
 function beep(type){
   if(S.muted || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
   try{
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if(audioCtx.state === 'suspended') audioCtx.resume();
+    if(audioCtx.state === 'suspended'){
+      const pr = audioCtx.resume();
+      if(pr && typeof pr.catch === 'function') pr.catch(()=>{});
+    }
     const now = audioCtx.currentTime;
-    const playTone = (freq, dur, vol, wave, delay=0) => {
+    const playTone = (freq, dur, vol, wave, delay=0, endFreq=0) => {
+      const t0 = now + delay;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = wave;
-      osc.frequency.setValueAtTime(freq, now + delay);
-      gain.gain.setValueAtTime(vol, now + delay);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+      osc.frequency.setValueAtTime(freq, t0);
+      if(endFreq > 0){
+        if(typeof osc.frequency.linearRampToValueAtTime === 'function') osc.frequency.linearRampToValueAtTime(endFreq, t0 + Math.max(0.02, dur - 0.02));
+        else osc.frequency.setValueAtTime(endFreq, t0 + Math.max(0.02, dur - 0.02));
+      }
+      gain.gain.setValueAtTime(0.0001, t0);
+      if(typeof gain.gain.linearRampToValueAtTime === 'function') gain.gain.linearRampToValueAtTime(vol, t0 + 0.005);
+      else gain.gain.setValueAtTime(vol, t0 + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + Math.max(0.02, dur));
       osc.connect(gain); gain.connect(audioCtx.destination);
-      osc.start(now + delay); osc.stop(now + delay + dur);
+      osc.start(t0); osc.stop(t0 + Math.max(0.03, dur + 0.01));
     };
     if(type === 'move') playTone(260, 0.055, 0.09, 'triangle');
+    else if(type === 'slip') playTone(155, 0.18, 0.13, 'sawtooth', 0, 115);
     else if(type === 'bad') playTone(145, 0.14, 0.12, 'sawtooth');
     else if(type === 'ok'){
       playTone(523.25, 0.11, 0.08, 'sine', 0);
       playTone(659.25, 0.11, 0.08, 'sine', 0.07);
       playTone(783.99, 0.18, 0.09, 'sine', 0.14);
     } else if(type === 'tick') playTone(880, 0.035, 0.045, 'triangle');
+  }catch(e){}
+}
+function beepCombo(streak){
+  if(S.muted || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+  try{
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if(audioCtx.state === 'suspended'){
+      const pr = audioCtx.resume();
+      if(pr && typeof pr.catch === 'function') pr.catch(()=>{});
+    }
+    const now = audioCtx.currentTime;
+    const idx = Math.min(Math.max(1, Math.floor(streak || 1)) - 1, COMBO_PENTATONIC_HZ.length - 1);
+    const freq = COMBO_PENTATONIC_HZ[idx];
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    if(typeof gain.gain.linearRampToValueAtTime === 'function') gain.gain.linearRampToValueAtTime(0.12, now + 0.005);
+    else gain.gain.setValueAtTime(0.12, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.115);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + 0.125);
   }catch(e){}
 }
 function unlockAudioCtx(){
@@ -407,6 +442,73 @@ function hasCurveballCpPb(rec){
   const cp = rec.cbBestCp;
   return runs > 0 && typeof cp === 'number' && Number.isFinite(cp) && cp > -9999 && !(held === 0 && cp === 0);
 }
+function defaultCcSync(){
+  return { user: '', bounties: [], kills: [], lastSyncTs: 0, processedIds: [], resolvedIds: [] };
+}
+function sanitizeCcSync(raw){
+  const out = defaultCcSync();
+  if(!isPlainObj(raw)) return out;
+  out.user = (typeof raw.user === 'string') ? raw.user.trim().slice(0, 64) : '';
+  out.lastSyncTs = (typeof raw.lastSyncTs === 'number' && Number.isFinite(raw.lastSyncTs) && raw.lastSyncTs > 0) ? Math.floor(raw.lastSyncTs) : 0;
+  if(Array.isArray(raw.processedIds)){
+    out.processedIds = raw.processedIds.filter(x => typeof x === 'string' && x && x.length <= 80).slice(-600);
+  }
+  if(Array.isArray(raw.resolvedIds)){
+    out.resolvedIds = raw.resolvedIds.filter(x => typeof x === 'string' && x && x.length <= 160).slice(-200);
+  }
+  if(Array.isArray(raw.bounties)){
+    out.bounties = raw.bounties.filter(b => isPlainObj(b) && typeof b.anchorLineId === 'string' && isSafeMapKey(b.anchorLineId)).slice(0, 5).map(b => ({
+      type: 'BOOK_LAPSE',
+      id: typeof b.id === 'string' ? b.id.slice(0, 100) : '',
+      gameUuid: typeof b.gameUuid === 'string' ? b.gameUuid.slice(0, 100) : '',
+      endTimeSec: (typeof b.endTimeSec === 'number' && Number.isFinite(b.endTimeSec) && b.endTimeSec > 0) ? Math.floor(b.endTimeSec) : 0,
+      side: b.side === 'b' ? 'b' : 'w',
+      ply: (typeof b.ply === 'number' && Number.isFinite(b.ply) && b.ply >= 0) ? Math.floor(b.ply) : 0,
+      moveNumber: (typeof b.moveNumber === 'number' && Number.isFinite(b.moveNumber) && b.moveNumber > 0) ? Math.floor(b.moveNumber) : 1,
+      playedSan: typeof b.playedSan === 'string' ? b.playedSan.slice(0, 16) : '',
+      expectedSan: typeof b.expectedSan === 'string' ? b.expectedSan.slice(0, 16) : '',
+      anchorLineId: b.anchorLineId,
+      pk: typeof b.pk === 'string' ? b.pk.slice(0, 120) : '',
+      opponentName: typeof b.opponentName === 'string' ? b.opponentName.slice(0, 48) : 'Opponent',
+      opponentRating: (typeof b.opponentRating === 'number' && Number.isFinite(b.opponentRating) && b.opponentRating > 0) ? Math.floor(b.opponentRating) : 0,
+      isLossOrDraw: !!b.isLossOrDraw,
+      score: (typeof b.score === 'number' && Number.isFinite(b.score)) ? b.score : 0,
+      egoCopy: typeof b.egoCopy === 'string' ? b.egoCopy.slice(0, 180) : '',
+      resolvedAt: (typeof b.resolvedAt === 'number' && Number.isFinite(b.resolvedAt) && b.resolvedAt > 0) ? Math.floor(b.resolvedAt) : 0
+    }));
+  }
+  if(Array.isArray(raw.kills)){
+    out.kills = raw.kills.filter(k => isPlainObj(k) && typeof k.anchorLineId === 'string' && isSafeMapKey(k.anchorLineId)).slice(0, 20).map(k => ({
+      type: 'BOOK_KILL',
+      id: typeof k.id === 'string' ? k.id.slice(0, 100) : '',
+      gameUuid: typeof k.gameUuid === 'string' ? k.gameUuid.slice(0, 100) : '',
+      endTimeSec: (typeof k.endTimeSec === 'number' && Number.isFinite(k.endTimeSec) && k.endTimeSec > 0) ? Math.floor(k.endTimeSec) : 0,
+      side: k.side === 'b' ? 'b' : 'w',
+      cleanUserBookMoves: (typeof k.cleanUserBookMoves === 'number' && Number.isFinite(k.cleanUserBookMoves) && k.cleanUserBookMoves >= 0) ? Math.floor(k.cleanUserBookMoves) : 0,
+      hitTrapNode: !!k.hitTrapNode,
+      anchorLineId: k.anchorLineId,
+      opponentName: typeof k.opponentName === 'string' ? k.opponentName.slice(0, 48) : 'Opponent',
+      opponentRating: (typeof k.opponentRating === 'number' && Number.isFinite(k.opponentRating) && k.opponentRating > 0) ? Math.floor(k.opponentRating) : 0,
+      stampCopy: typeof k.stampCopy === 'string' ? k.stampCopy.slice(0, 180) : ''
+    }));
+  }
+  return out;
+}
+function sanitizeRehearsalLog(raw){
+  if(!Array.isArray(raw)) return [];
+  const out = [];
+  for(let i = 0; i < raw.length; i++){
+    const e = raw[i];
+    if(!isPlainObj(e) || typeof e.id !== 'string' || !e.id) continue;
+    out.push({
+      id: e.id.slice(0, 80),
+      slipPly: (typeof e.slipPly === 'number' && Number.isFinite(e.slipPly) && e.slipPly >= 0) ? Math.floor(e.slipPly) : 0,
+      clean: !!e.clean,
+      ts: (typeof e.ts === 'number' && Number.isFinite(e.ts) && e.ts > 0) ? Math.floor(e.ts) : 0
+    });
+  }
+  return out.slice(-100);
+}
 function sanitizeRevlog(arr){
   if(!Array.isArray(arr)) return [];
   const out = [];
@@ -710,7 +812,7 @@ function initProfiles(){
       if(rawSnap && rawSnap.length > 2){
         const snap = JSON.parse(rawSnap);
         if(isPlainObj(snap) && isPlainObj(snap.kv)){
-          const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && !k.endsWith('.gameCache') && (k === PROFILES_KEY || k.startsWith('reps.p.')));
+          const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && (k === PROFILES_KEY || k.startsWith('reps.p.')));
           const snapHasNonEmptySt = snapKeys.some(k => isStrictStKey(k) && isNonEmptyJsonObjStr(snap.kv[k]));
           const missingNonEmptyStKeys = snapKeys.filter(k => isStrictStKey(k) && !lsKeySet.has(k) && isNonEmptyJsonObjStr(snap.kv[k]));
           const shouldRestore = !hasProfilesKey || (!hasAnyStKey && snapHasNonEmptySt) || (missingProfileSt && missingNonEmptyStKeys.length > 0);
@@ -743,6 +845,8 @@ initProfiles();
 
 let ST={}, NOTES={}, BLITZ_REC={bestScore:0,bestStreak:0};
 let WORKOUT_REC = defaultWorkoutRec();
+let CC_SYNC = defaultCcSync();
+let REHEARSAL_LOG = [];
 let STUDY_TIME={totalSec:0,days:{}}, sessionSec=0;
 let sessionLastActiveAt=Date.now(), sessionDayKey='';
 function maybeResetSession(now){
@@ -1196,7 +1300,7 @@ function loadStorage(){
     if(typeof console !== 'undefined' && console.warn) console.warn(warnMsg);
     notifyStoragePersistError(warnMsg);
   }
-  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; WORKOUT_REC=defaultWorkoutRec(); STUDY_TIME={totalSec:0,days:{}};
+  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; WORKOUT_REC=defaultWorkoutRec(); CC_SYNC=defaultCcSync(); REHEARSAL_LOG=[]; STUDY_TIME={totalSec:0,days:{}};
   PATCHES={added:[], updated:{}, removed:[], groups:[]};
   POS_ERR={}; POS_M={}; ST={};
   DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
@@ -1207,6 +1311,8 @@ function loadStorage(){
   try{ NOTES=sanitizeStringMap(JSON.parse(localStorage.getItem(pKey('notes'))||'{}')); }catch(e){ NOTES={}; }
   try{ BLITZ_REC=sanitizeBlitzRec(JSON.parse(localStorage.getItem(pKey('blitz'))||'{}')); }catch(e){ BLITZ_REC={bestScore:0,bestStreak:0}; }
   try{ WORKOUT_REC=sanitizeWorkoutRec(JSON.parse(localStorage.getItem(pKey('workoutRec'))||'{}')); }catch(e){ WORKOUT_REC=defaultWorkoutRec(); }
+  try{ CC_SYNC=sanitizeCcSync(JSON.parse(localStorage.getItem(pKey('ccSync'))||'{}')); }catch(e){ CC_SYNC=defaultCcSync(); }
+  try{ REHEARSAL_LOG=sanitizeRehearsalLog(JSON.parse(localStorage.getItem(pKey('rehearsal'))||'[]')); }catch(e){ REHEARSAL_LOG=[]; }
   try{ STUDY_TIME=sanitizeStudyTime(JSON.parse(localStorage.getItem(pKey('time'))||'{}')); }catch(e){ STUDY_TIME={totalSec:0,days:{}}; }
   try{ POS_ERR=sanitizePosErrMap(JSON.parse(localStorage.getItem(pKey('posErr'))||'{}')); }catch(e){ POS_ERR={}; }
   try{ POS_M=sanitizePosMMap(JSON.parse(localStorage.getItem(pKey('posM'))||'{}')); }catch(e){ POS_M={}; }
@@ -1368,7 +1474,7 @@ function buildNativeSnapshotPayload(){
   const kv = {};
   for(let i = 0; i < localStorage.length; i++){
     const k = localStorage.key(i);
-    if(k && !k.endsWith('.gameCache') && (k === PROFILES_KEY || k.startsWith('reps.p.'))){
+    if(k && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && (k === PROFILES_KEY || k.startsWith('reps.p.'))){
       kv[k] = localStorage.getItem(k);
     }
   }
@@ -1408,6 +1514,8 @@ function flushDirtyStorageNow(){
     patches:   () => [pKey('patches'), JSON.stringify(PATCHES)],
     blitz:     () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
     workoutRec:() => [pKey('workoutRec'), JSON.stringify(WORKOUT_REC)],
+    ccSync:    () => [pKey('ccSync'), JSON.stringify(CC_SYNC)],
+    rehearsal: () => { if(REHEARSAL_LOG.length > 100) REHEARSAL_LOG = REHEARSAL_LOG.slice(-100); return [pKey('rehearsal'), JSON.stringify(REHEARSAL_LOG)]; },
     time:      () => [pKey('time'), JSON.stringify(STUDY_TIME)],
     posErr:    () => [pKey('posErr'), JSON.stringify(POS_ERR)],
     posM:      () => [pKey('posM'), JSON.stringify(POS_M)],
@@ -1442,11 +1550,11 @@ function flushDirtyStorageNow(){
       wroteAny = true;
       if(item.pid === PROFILE_ID && (item.kind === 'st' || item.kind === 'notes' || item.kind === 'blitz')) diskDirty = true;
     }catch(e){
-      if(item.kind === 'gameCache'){
-        clearPendingStore(item.pid, 'gameCache');
-        const gcMsg = 'Warning: game cache could not be saved (storage full); skipped.';
+      if(item.kind === 'gameCache' || item.kind === 'ccSync' || item.kind === 'rehearsal'){
+        clearPendingStore(item.pid, item.kind);
+        const gcMsg = 'Warning: ' + item.kind + ' could not be saved (storage full); skipped.';
         if(typeof console !== 'undefined' && console.warn) console.warn(gcMsg);
-        if(typeof showToast === 'function') showToast(gcMsg);
+        if(item.kind === 'gameCache' && typeof showToast === 'function') showToast('Warning: game cache could not be saved (storage full); skipped.');
       } else {
         failed = true;
       }
@@ -1473,11 +1581,11 @@ function flushDirtyStorageNow(){
       if(kind === 'lastBak') pendingLastBakByProfile.delete(PROFILE_ID);
       if(kind === 'st' || kind === 'notes' || kind === 'blitz') diskDirty = true;
     }catch(e){
-      if(kind === 'gameCache'){
-        clearPendingStore(PROFILE_ID, 'gameCache');
-        const gcMsg = 'Warning: game cache could not be saved (storage full); skipped.';
+      if(kind === 'gameCache' || kind === 'ccSync' || kind === 'rehearsal'){
+        clearPendingStore(PROFILE_ID, kind);
+        const gcMsg = 'Warning: ' + kind + ' could not be saved (storage full); skipped.';
         if(typeof console !== 'undefined' && console.warn) console.warn(gcMsg);
-        if(typeof showToast === 'function') showToast(gcMsg);
+        if(kind === 'gameCache' && typeof showToast === 'function') showToast('Warning: game cache could not be saved (storage full); skipped.');
         return;
       }
       if(pair && kind !== 'profiles'){
@@ -1537,6 +1645,15 @@ const saveNotes = () => markStoreDirty('notes');
 const savePatches = () => markStoreDirty('patches');
 const saveBlitz = () => markStoreDirty('blitz');
 const saveWorkoutRec = () => markStoreDirty('workoutRec');
+const saveCcSync = () => markStoreDirty('ccSync');
+const saveRehearsal = () => markStoreDirty('rehearsal');
+function logRehearsalRun(lineId, slipPly, cleanRewind){
+  if(!lineId) return;
+  if(!Array.isArray(REHEARSAL_LOG)) REHEARSAL_LOG = [];
+  REHEARSAL_LOG.push({ id: String(lineId).slice(0, 80), slipPly: Math.max(0, Math.floor(+slipPly || 0)), clean: !!cleanRewind, ts: Date.now() });
+  if(REHEARSAL_LOG.length > 100) REHEARSAL_LOG = REHEARSAL_LOG.slice(-100);
+  saveRehearsal();
+}
 const saveStudyTime = () => markStoreDirty('time');
 function savePosErr(){ markStoreDirty('posErr'); }
 function savePosM(){ markStoreDirty('posM'); }
@@ -1546,8 +1663,10 @@ function saveGameCache(){ markStoreDirty('gameCache'); }
 function clearGameCache(){
   GAME_CACHE = { user: '', games: [], newestTs: 0 };
   GAME_SCAN = null;
+  CC_SYNC = defaultCcSync();
   if(typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && typeof GAME_REPLAY_CACHE.clear === 'function') GAME_REPLAY_CACHE.clear();
   saveGameCache();
+  saveCcSync();
 }
 function mergeGamesIntoCache(newGames, user){
   const cleanUser = String(user || '').trim();
@@ -1624,6 +1743,29 @@ function activeStreak(nowOpt){
   const dk = localDayKey(new Date(t));
   const yk = prevStudyDayKey(t);
   return (DAILY_STAT && (DAILY_STAT.lastGoalDay === dk || DAILY_STAT.lastGoalDay === yk)) ? (DAILY_STAT.streak || 0) : 0;
+}
+function syncNativeStreakWidget(nowOpt){
+  if(SHOW_FIRST_LAUNCH) return;
+  try{
+    if(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.onStreakLockedIn === 'function'){
+      const t = nowOpt || Date.now();
+      const st = activeStreak(t);
+      const ymd = (DAILY_STAT && typeof DAILY_STAT.lastGoalDay === 'string') ? DAILY_STAT.lastGoalDay : '';
+      window.AndroidBridge.onStreakLockedIn(st, ymd);
+    }
+  }catch(e){}
+}
+function recordDailyStreakLockIn(nowOpt){
+  const t = nowOpt || Date.now();
+  const dk = localDayKey(new Date(t));
+  const yk = prevStudyDayKey(t);
+  if(DAILY_STAT.lastGoalDay !== dk){
+    DAILY_STAT.streak = (DAILY_STAT.lastGoalDay === yk) ? ((DAILY_STAT.streak || 0) + 1) : 1;
+    DAILY_STAT.lastGoalDay = dk;
+    saveDailyStat();
+  }
+  syncNativeStreakWidget(t);
+  return { streak: DAILY_STAT.streak || 0, lastGoalDay: dk };
 }
 
 function fmtRelDate(ts){
@@ -1767,8 +1909,11 @@ let S={
   theme:0,
   retryQ:[], retryQueuedAt:{}, runSeq:0, runsSinceRetry:0, learnStreak:0, lastNewByGid:{}, recentGids:[],
   sandbox:false, sbSpar:false, sbBasePos:null, sbBasePly:0, sbHist:[], sbPly:0, sbSelSq:-1, sbEngineOn:true, flipped:false, altBranch:null,
-  blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false},
-  workout:null
+  blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false, isDailySeed:false, dailyYmd:'', broScore:null, seedDeck:null, seedIdx:0, cardResults:[]},
+  workout:null,
+  comboStreak:0, boardFlashTimer:0,
+  inRewindPhase:false, rewindTimer:0, rewindSlipPly:-1, rewindEndPly:0, rewindClean:true, rewindSavedFinish:null,
+  lockIn:null, ghostDuel:null, revengeBounty:null, lastOwnSharedCode:''
 };
 
 function serializePrefs(){
