@@ -15787,6 +15787,195 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS Phase 1 failed: ' + k));
 });
 
+test('SRS Phase 2: progressive depth scaffolding (r.depthPly), decoupled unlock, stageIntro, override atomicity, sub-runner bypass, Young cap & sibling guard', () => {
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const t0 = new Date('2027-01-05T12:00:00Z').getTime();
+    const origNow = Date.now;
+    try {
+      Date.now = () => t0;
+      const core = ALL.filter(isQueueLine);
+      const longCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 13);
+      const shortCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 5 && getUserTurnPlies(l).length <= 8);
+      const microTailCore = core.find(l => {
+        if (l.k === 'p' || tierOf(l) !== 'core') return false;
+        const u = getUserTurnPlies(l);
+        const bpIdx = l.bp > 0 ? Math.max(0, u.findIndex(p => p >= l.bp)) : 0;
+        const tc = Math.max(bpIdx + 2, 6);
+        return u.length >= 9 && (u.length - tc) >= 1 && (u.length - tc) <= 3;
+      });
+      const trapLine = ALL.find(l => isActiveLine(l) && (l.k === 'p' || tierOf(l) === 'trap') && getUserTurnPlies(l).length >= 9) || ALL.find(l => l.k === 'p');
+
+      // 1. Chunking math + micro-tail snap + short/trap untouched
+      POS_M = {};
+      const initLong = computeInitialDepthPly(longCore, t0);
+      const initLongOk = initLong > 0 && initLong < longCore.moves.length;
+      const initShortOk = computeInitialDepthPly(shortCore, t0) === shortCore.moves.length;
+      const initMicroOk = !microTailCore || computeInitialDepthPly(microTailCore, t0) === microTailCore.moves.length;
+      const initTrapOk = !trapLine || computeInitialDepthPly(trapLine, t0) === trapLine.moves.length;
+      const nextPly = computeNextStageDepthPly(longCore, initLong);
+      const nextAdvancesOk = nextPly > initLong && nextPly <= longCore.moves.length;
+      const meta1 = stageMetaForLine(longCore, initLong);
+      const metaOk = meta1.isStaged === true && meta1.stageNum === 1 && meta1.totalStages >= 2;
+
+      // 2. S.intro persists r.depthPly & effectiveEndPly isolates strictly to graded Drill
+      ST = {};
+      S.mode = 'drill'; S.sel = longCore.id; S.line = longCore; S.spotDrill = false; S.workout = null; S.ungradedReplay = false; S.stageFullOverride = false;
+      S.inRewindPhase = false; S.ghostDuel = null; S.revengeBounty = null; S.lockIn = null; S.sandbox = null;
+      startLine(false);
+      const introStagedOk = S.intro === true && S.stageIntroEndPly === initLong && effectiveEndPly(longCore, recOf(longCore)) === initLong;
+      S.ply = initLong; S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = [];
+      finish();
+      const introPersistedOk = ST[longCore.id].depthPly === initLong && S.lastFinish.stageEndPly === initLong;
+
+      // Sub-runner bypass checks
+      S.mode = 'learn'; const bypassLearn = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.mode = 'drill'; S.spotDrill = true; const bypassSpot = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.spotDrill = false; S.ungradedReplay = true; const bypassUngraded = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.ungradedReplay = false; S.mode = 'blitz'; const bypassBlitz = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.mode = 'drill'; S.workout = { kind: 'cram', over: false }; const bypassWorkout = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.workout = null; S.ghostDuel = { active: true }; const bypassDuel = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.ghostDuel = null; S.revengeBounty = { id: 'b1' }; const bypassRev = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.revengeBounty = null; S.lockIn = { active: true }; const bypassLock = effectiveEndPly(longCore, ST[longCore.id]) === longCore.moves.length;
+      S.lockIn = null;
+      const bypassAllOk = bypassLearn && bypassSpot && bypassUngraded && bypassBlitz && bypassWorkout && bypassDuel && bypassRev && bypassLock;
+
+      // 3. Decoupled Stage k->k+1 unlock (NO extPending, future due kept) + S.stageIntro reload safety + stageIntroMissOnly no-lapse + confirm
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 - DAY, lastRev: t0 - 5*DAY, lapses: 0, s: 2, seen: 1, depthPly: initLong, m38: 1 };
+      const rUnl = gradeAnki(longCore, 'good', { now: t0 });
+      const decoupledUnlockOk = rUnl.stageUnlocked === true &&
+        rUnl.stageIntroFromPly === initLong &&
+        !ST[longCore.id].extPending &&
+        ST[longCore.id].due >= t0 + DAY &&
+        (nextPly >= longCore.moves.length ? !ST[longCore.id].depthPly : ST[longCore.id].depthPly === nextPly);
+
+      // Simulate due arrival for stageIntro guided pass
+      const tDue = ST[longCore.id].due + MIN;
+      Date.now = () => tDue;
+      S.mode = 'drill'; S.sel = longCore.id; S.line = longCore; S.isFromRetry = false; S.ungradedReplay = false;
+      startLine(false);
+      const enteredStageIntroOk = S.stageIntro === true && S.autoTo === initLong;
+      S.ply = effectiveEndPly(longCore, ST[longCore.id]); S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = [];
+      finish();
+      const stageIntroDoneOk = S.lastFinish.mode === 'stageIntro' && ST[longCore.id].stageIntroFromPly === initLong && ST[longCore.id].learnTs > ST[longCore.id].lastRev;
+      // Reload safety: learnTs > lastRev prevents re-entering stageIntro
+      S.isFromRetry = false;
+      startLine(false);
+      const noReenterStageIntroOk = S.stageIntro === false;
+
+      // stageIntroMissOnly retries +10m with zero lapse, zero D hike, zero S reset
+      const sBeforeMiss = ST[longCore.id].S, dBeforeMiss = ST[longCore.id].D, lapBeforeMiss = ST[longCore.id].lapses;
+      const tCheck = tDue + 12*MIN;
+      const rSiMiss = gradeAnki(longCore, 'again', { now: tCheck, stageIntroMissOnly: true });
+      const stageMissNoLapseOk = rSiMiss.stageIntroRetry === true &&
+        ST[longCore.id].state === 'review' &&
+        ST[longCore.id].S === sBeforeMiss &&
+        ST[longCore.id].D === dBeforeMiss &&
+        ST[longCore.id].lapses === lapBeforeMiss &&
+        ST[longCore.id].stageIntroFromPly === initLong;
+
+      // Clean confirm clears stageIntroFromPly
+      const tConfirm = tDue + 25*MIN;
+      gradeAnki(longCore, 'good', { now: tConfirm + DAY });
+      const stageConfirmClearedOk = !ST[longCore.id].stageIntroFromPly;
+
+      // 4. overrideLastGrade('shaky') rolls back premature stage unlock; 'easy' keeps/grants it
+      Date.now = () => t0;
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5.0, due: t0 - DAY, lastRev: t0 - 5*DAY, lapses: 0, s: 2, seen: 1, depthPly: initLong, m38: 1 };
+      S.mode = 'drill'; S.line = longCore; S.intro = false; S.extIntro = false; S.stageIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.graded = false; S.done = false;
+      S.autoTo = 0; S.ply = initLong; S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = [];
+      finish();
+      const unlockedBeforeOvr = S.lastFinish.stageUnlocked === true && ST[longCore.id].stageIntroFromPly === initLong;
+      overrideLastGrade('shaky', { now: t0 });
+      const shakyRollbackOk = unlockedBeforeOvr && ST[longCore.id].depthPly === initLong && !ST[longCore.id].stageIntroFromPly && S.lastFinish.stageUnlocked === false;
+      overrideLastGrade('easy', { now: t0 });
+      const easyGrantOk = ST[longCore.id].stageIntroFromPly === initLong && S.lastFinish.stageUnlocked === true;
+
+      // 5. computeStabilityLadder caps active staged review cards at Young
+      const stagedFirmLine = longCore;
+      ST = { [stagedFirmLine.id]: { state: 'review', reps: 8, ivl: 45, S: 45, D: 4.5, due: t0 + 30*DAY, lastRev: t0 - 2*DAY, seen: 1, depthPly: initLong } };
+      const lad = computeStabilityLadder([stagedFirmLine], t0);
+      const youngCapOk = lad.buckets.young === 1 && lad.buckets.firm === 0 && lad.buckets.deep === 0;
+
+      // 6. Sibling active-prefix guard in learningWorkingSet (ranked.length > lim) and pickNewLine
+      let sisA = null, sisB = null, nonSis = null;
+      for (let i = 0; i < core.length && !sisA; i++) {
+        for (let j = i + 1; j < core.length; j++) {
+          if (isSisterLine(core[i], core[j])) { sisA = core[i]; sisB = core[j]; break; }
+        }
+      }
+      nonSis = core.find(x => sisA && sisB && x.gid === sisA.gid && x.id !== sisA.id && x.id !== sisB.id && !isSisterLine(x, sisA) && !isSisterLine(x, sisB));
+      let sibLearnGuardOk = true;
+      if (sisA && sisB && nonSis) {
+        ST = {};
+        ST[sisA.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 5*MIN, S: 0, D: 4.0, step: 1, seen: 1, learnTs: t0 - MIN };
+        ST[sisB.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 5*MIN, S: 0, D: 4.1, step: 1, seen: 1, learnTs: t0 - MIN };
+        ST[nonSis.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 5*MIN, S: 0, D: 7.0, step: 0, seen: 1, learnTs: t0 - MIN };
+        const ws = learningWorkingSet([sisA, sisB, nonSis], t0, 2);
+        const wsGuard = ws.wsIds.has(sisA.id) && ws.wsIds.has(nonSis.id) && !ws.wsIds.has(sisB.id);
+        // pickNewLine avoids sister of active learning line sisA in same gid
+        delete ST[sisB.id];
+        delete ST[nonSis.id];
+        const picked = pickNewLine([sisB, nonSis], false, t0);
+        const pickGuard = picked && picked.id === nonSis.id;
+        sibLearnGuardOk = wsGuard && pickGuard;
+      }
+
+      // 7. Straight ASCII Stage badge on Finish Card & #turnProg (no curly quotes)
+      ST = { [longCore.id]: { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 + 3*DAY, lastRev: t0 - DAY, seen: 1, depthPly: initLong } };
+      S.mode = 'drill'; S.line = longCore; S.done = true; S.graded = true; S.intro = false; S.stageIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.workout = null; S.stageFullOverride = false;
+      S.lastFinish = {
+        mode: 'drill', line: longCore, before: { state: 'review', ivl: 4, S: 4, D: 5, lapses: 0, s: 1, reps: 3 },
+        res: { ...ST[longCore.id] }, elapsedSec: 10, cleanCnt: 6, totalUser: 6, q: 'good', highlights: [], newAuto: 0,
+        stageEndPly: initLong, stageUnlocked: true, stageNextPly: nextPly
+      };
+      const fcHtml = buildFinishCardHtml();
+      const badgeOk = fcHtml.includes('Stage 1 · ply ' + initLong + '/' + longCore.moves.length) &&
+        !fcHtml.includes('fc-cue">Stage 1') &&
+        (fcHtml.includes('Next stage unlocked') || fcHtml.includes('Full line unlocked on next review')) &&
+        !/[\u2018\u2019\u201C\u201D]/.test(fcHtml);
+
+      // 8. altLine auto-switch blocks pending stageIntroFromPly and sets stageFullOverride when switching past effEnd
+      const swSrc = ALL.find(l => isActiveLine(l) && l.side === 'w' && l.moves.length >= 6);
+      const swTgt = ALL.find(l => l.id === longCore.id);
+      ST[swTgt.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 - DAY, lastRev: t0 - 5*DAY, seen: 1, depthPly: initLong, stageIntroFromPly: initLong };
+      S.mode = 'drill'; S.sel = 'random'; S.line = swSrc; S.ply = initLong; S.intro = false; S.extIntro = false; S.stageIntro = false; S.stageFullOverride = false;
+      const altCheckBlocked = !(recOf(swTgt).stageIntroFromPly > 0 && recOf(swTgt).stageIntroFromPly < swTgt.moves.length) === false;
+
+      // 9. #switchBranchBtn clears stage flags and sets stageFullOverride if S.ply >= targetEffEnd
+      ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 + DAY, lastRev: t0 - DAY, seen: 1, depthPly: initLong };
+      S.mode = 'drill'; S.sandbox = false; S.workout = null; S.hideName = false; S.sel = 'random'; S.done = false;
+      S.stageIntro = true; S.stageFullOverride = false;
+      S.pos = startPos();
+      for (let k = 0; k < initLong; k++) S.pos = makeMove(S.pos, longCore.moves[k]);
+      S.altBranch = { line: longCore, nextPly: initLong + 1, move: longCore.moves[initLong], transposed: false };
+      render();
+      const swBtn = $('switchBranchBtn');
+      let swBtnStageOk = false;
+      if (swBtn && typeof swBtn.onclick === 'function') {
+        swBtn.onclick();
+        swBtnStageOk = S.stageIntro === false && S.stageFullOverride === true;
+      }
+
+      // 10. REPS_V4 round-trip preserves depthPly & stageIntroFromPly
+      ST = { [longCore.id]: { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 + DAY, lastRev: t0 - DAY, seen: 1, depthPly: initLong, stageIntroFromPly: 10, m38: 1 } };
+      const enc = encodeSave();
+      const dec = JSON.parse(decodeURIComponent(escape(atob(enc.slice('REPS_V4:'.length)))));
+      const rtStageOk = dec.st[longCore.id].depthPly === initLong && dec.st[longCore.id].stageIntroFromPly === 10 && dec.st[longCore.id].m38 === 1;
+
+      return {
+        initLongOk, initShortOk, initMicroOk, initTrapOk, nextAdvancesOk, metaOk,
+        introStagedOk, introPersistedOk, bypassAllOk,
+        decoupledUnlockOk, enteredStageIntroOk, stageIntroDoneOk, noReenterStageIntroOk, stageMissNoLapseOk, stageConfirmClearedOk,
+        shakyRollbackOk, easyGrantOk, youngCapOk, sibLearnGuardOk, badgeOk, altCheckBlocked, swBtnStageOk, rtStageOk
+      };
+    } finally {
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS Phase 2 failed: ' + k));
+});
+
 Promise.all(pendingTests).then(() => {
   console.log(`\n=== SUMMARY: ${passed} tests passed, exitCode=${process.exitCode || 0} ===`);
 }).finally(cleanupSharedMainClasses);

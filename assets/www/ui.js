@@ -532,7 +532,9 @@ function render(){
   if(tpEl){
     const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done && !(S.workout && (S.workout.over || S.workout.kind==='planquiz' || S.workout.kind==='shadow' || S.workout.kind==='transpose' || (S.workout.kind==='warmup' && S.workout.cur && S.workout.cur.stageKind==='transpose')));
     if(showTp){
-      const uPlies = getUserTurnPlies(S.line);
+      const effEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : S.line.moves.length;
+      const isStaged = effEnd > 0 && effEnd < S.line.moves.length;
+      const uPlies = getUserTurnPlies(S.line).filter(p => p < effEnd);
       const curIdx = uPlies.findIndex(p => p >= S.ply);
       const doneCnt = uPlies.filter(p => p < S.ply).length;
       const dots = uPlies.map(p=>{
@@ -544,8 +546,10 @@ function render(){
         return '<span class="'+cls+'"></span>';
       }).join('');
       const turnNum = Math.min(uPlies.length, curIdx >= 0 ? curIdx + 1 : doneCnt);
+      const sm = (isStaged && typeof stageMetaForLine === 'function') ? stageMetaForLine(S.line, effEnd) : null;
+      const stageSuffix = (sm && sm.isStaged) ? (' · Stage ' + sm.stageNum + ' · ply ' + effEnd + '/' + S.line.moves.length) : '';
       tpEl.style.display='flex';
-      if(hideNm && !S.intro && !S.extIntro){
+      if(hideNm && !S.intro && !S.extIntro && !S.stageIntro){
         const playedDots = uPlies.filter(p => p <= S.ply).map(p => {
           let cls = 'tp-dot';
           if(p < S.autoTo) cls += ' skip';
@@ -556,7 +560,7 @@ function render(){
         }).join('');
         tpEl.innerHTML='<div class="tp-dots">'+playedDots+'</div><span class="tp-lbl">Turn '+turnNum+'</span>';
       } else {
-        tpEl.innerHTML='<div class="tp-dots">'+dots+'</div><span class="tp-lbl">Turn '+turnNum+'/'+uPlies.length+'</span>';
+        tpEl.innerHTML='<div class="tp-dots">'+dots+'</div><span class="tp-lbl">Turn '+turnNum+'/'+uPlies.length+escHtml(stageSuffix)+'</span>';
       }
     } else {
       tpEl.style.display='none';
@@ -603,6 +607,7 @@ function render(){
         if(typeof clearMisclickUndo==='function') clearMisclickUndo(true);
         S.line=b.line; if(S.sel!=='random') S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
         S.isFromRetry=false;
+        S.stageIntro=false; S.stageIntroEndPly=0; S.stageFullOverride=false;
         S.tacDiff='';
         S.lastWrong=null;
         S.startReason=''; S.spot=false;
@@ -611,6 +616,8 @@ function render(){
         S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
         if(isNew(b.line)){
           S.intro=true; S.extIntro=false; S.ungradedReplay=false;
+          S.stageIntroEndPly = (typeof computeInitialDepthPly === 'function') ? computeInitialDepthPly(b.line, Date.now()) : b.line.moves.length;
+          if(S.ply >= S.stageIntroEndPly){ S.stageIntroEndPly = 0; S.stageFullOverride = true; }
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
@@ -621,6 +628,8 @@ function render(){
           S.mistakes=0; S.usedHint=false;
         } else {
           S.intro=false; S.extIntro=false; S.ungradedReplay=false;
+          const targetEffEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : S.line.moves.length;
+          if(S.ply >= targetEffEnd) S.stageFullOverride = true;
           S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
           S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
           if(b.transposed){ S.plyFailCnt = {}; S.plyHintLevel = {}; S.moveTimes = []; S.plyTimeRecorded = new Set(); S.lineHighlights = []; S.lineNewAuto = 0; S.runNewAutoPks = new Set(); }
@@ -2246,9 +2255,13 @@ function buildFinishCardHtml(){
   }
   const pct = lf.totalUser ? Math.round((lf.cleanCnt / lf.totalUser) * 100) : 100;
   if(lf.mode === 'intro'){
+    const smI = (lf.stageEndPly > 0 && lf.stageEndPly < S.line.moves.length && typeof stageMetaForLine === 'function')
+      ? stageMetaForLine(S.line, lf.stageEndPly) : null;
+    const stageBadgeI = (smI && smI.isStaged) ? ('<div class="fc-hi"><span>Stage ' + smI.stageNum + ' · ply ' + lf.stageEndPly + '/' + S.line.moves.length + '</span></div>') : '';
     return '<div class="fc-box">' +
       '<div class="fc-top"><span class="fc-acc ok">Moves Seen · '+lf.totalUser+' moves</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
       '<div class="fc-srs"><span class="fc-chip">New</span><span class="fc-arrow">→</span><span class="fc-chip lrn">Learning · '+ankiCfg().learnSteps[0]+'m lock-in</span></div>' +
+      stageBadgeI +
       (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
     '</div>';
   }
@@ -2256,6 +2269,17 @@ function buildFinishCardHtml(){
     return '<div class="fc-box">' +
       '<div class="fc-top"><span class="fc-acc ok">New Tail Seen · '+lf.totalUser+' moves</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
       '<div class="fc-srs"><span class="fc-chip">Extended</span><span class="fc-arrow">→</span><span class="fc-chip lrn">'+ankiCfg().learnSteps[0]+'m tail check · FSRS kept</span></div>' +
+      (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
+    '</div>';
+  }
+  if(lf.mode === 'stageIntro'){
+    const smS = (lf.stageEndPly > 0 && lf.stageEndPly < S.line.moves.length && typeof stageMetaForLine === 'function')
+      ? stageMetaForLine(S.line, lf.stageEndPly) : null;
+    const stageBadgeS = (smS && smS.isStaged) ? ('<div class="fc-hi"><span>Stage ' + smS.stageNum + ' · ply ' + lf.stageEndPly + '/' + S.line.moves.length + '</span></div>') : '';
+    return '<div class="fc-box">' +
+      '<div class="fc-top"><span class="fc-acc ok">New Stage Seen · '+lf.totalUser+' moves</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
+      '<div class="fc-srs"><span class="fc-chip">Stage</span><span class="fc-arrow">→</span><span class="fc-chip lrn">'+ankiCfg().learnSteps[0]+'m stage check · FSRS kept</span></div>' +
+      stageBadgeS +
       (S.line.i ? '<div class="fc-recap">'+escHtml(S.line.i)+'</div>' : '') +
     '</div>';
   }
@@ -2363,6 +2387,16 @@ function buildFinishCardHtml(){
     if(h && h.type !== 'fixed') his.push('<span>'+escHtml(h.text)+'</span>');
   });
   if(!cue && lf.newAuto > 0) his.push('<span>+'+lf.newAuto+' move'+(lf.newAuto>1?'s':'')+' now Automatic</span>');
+  if(lf.stageEndPly > 0 && lf.stageEndPly < S.line.moves.length && typeof stageMetaForLine === 'function'){
+    const smD = stageMetaForLine(S.line, lf.stageEndPly);
+    if(smD && smD.isStaged) his.push('<span>Stage '+smD.stageNum+' · ply '+lf.stageEndPly+'/'+S.line.moves.length+'</span>');
+  }
+  if(lf.stageUnlocked){
+    const unlTxt = (lf.stageNextPly >= S.line.moves.length)
+      ? 'Full line unlocked on next review'
+      : ('Next stage unlocked (ply '+lf.stageNextPly+'/'+S.line.moves.length+' on next review)');
+    his.push('<span>'+escHtml(unlTxt)+'</span>');
+  }
   if(lf.rewindDone) his.push('<span>'+(lf.rewindClean ? '🔒 Repair clean' : '🔒 Repair done')+'</span>');
   if(lf.slowestMove && !lf.slowestMove.afk && lf.slowestMove.sec >= 4){
     his.push('<span class="slow">Slowest: '+escHtml(fmtPlySan(S.line, lf.slowestMove.ply))+' ('+lf.slowestMove.sec.toFixed(1)+'s)</span>');
