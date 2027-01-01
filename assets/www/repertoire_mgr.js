@@ -1054,15 +1054,23 @@ const GAME_REPLAY_CACHE = new Map();
 
 function parseClkSec(comment){
   if(!comment) return null;
-  const m = String(comment).match(/\[%clk\s+(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*\]/i);
+  const m = String(comment).match(/\[%clk\s+(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*\]/i);
   if(!m) return null;
-  const sec = (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]);
+  const hh = m[1] !== undefined ? (+m[1]) : 0;
+  const mm = +m[2];
+  const ss = +m[3];
+  if(!Number.isFinite(hh) || !Number.isFinite(mm) || !Number.isFinite(ss)) return null;
+  if(hh < 0 || mm < 0 || mm >= 60 || ss < 0 || ss >= 60) return null;
+  const sec = hh * 3600 + mm * 60 + ss;
   return isFinite(sec) ? Math.round(sec * 10) / 10 : null;
 }
 
 function parsePgnTimeControl(tcStr, eventStr){
   let initSec = 0, incSec = 0, speed = '';
   const tc = (tcStr || '').trim();
+  if(/^1\/(\d+)$/.test(tc)){
+    return { initSec: 0, incSec: 0, speed: 'daily' };
+  }
   const tm = tc.match(/^(\d+)(?:\+(\d+))?$/);
   if(tm){
     initSec = parseInt(tm[1], 10) || 0;
@@ -1075,7 +1083,7 @@ function parsePgnTimeControl(tcStr, eventStr){
     else if(est < 1500) speed = 'rapid';
     else speed = 'classical';
   } else if(eventStr){
-    const em = String(eventStr).match(/(bullet|blitz|rapid|classical)/i);
+    const em = String(eventStr).match(/(bullet|blitz|rapid|classical|daily)/i);
     if(em) speed = em[1].toLowerCase();
   }
   return { initSec, incSec, speed };
@@ -1157,6 +1165,8 @@ function extractPgnGameId(headers, sans){
 function parsePgnToCompactGames(raw, user){
   if(!raw || typeof raw !== 'string') return [];
   const u = (user || '').trim().toLowerCase();
+  const liHostRe = /^https?:\/\/(?:[a-z0-9-]+\.)*lichess\.org(?::\d+)?(?:[/?#]|$)/i;
+  const ccHostRe = /^https?:\/\/(?:[a-z0-9-]+\.)*chess\.com(?::\d+)?(?:[/?#]|$)/i;
   const out = [];
   const blocks = splitPgnGames(raw);
   for(let bIdx = 0; bIdx < blocks.length; bIdx++){
@@ -1167,7 +1177,7 @@ function parsePgnToCompactGames(raw, user){
     if(!toks.length) continue;
     let node = parsePgnTree(toks);
     const rawNodes = [];
-    while(node.children.length && rawNodes.length < 40){
+    while(node.children.length && rawNodes.length < 60){
       node = node.children[0];
       rawNodes.push(node);
     }
@@ -1194,6 +1204,8 @@ function parsePgnToCompactGames(raw, user){
     const rated = headers.Event ? !/casual/i.test(headers.Event) : true;
     const rawOppElo = side === 'w' ? headers.BlackElo : (side === 'b' ? headers.WhiteElo : '');
     const oppElo = parseInt(rawOppElo, 10) || 0;
+    const rawOppName = side === 'w' ? (headers.Black || '') : (side === 'b' ? (headers.White || '') : '');
+    const oppName = rawOppName.trim() ? rawOppName.trim().slice(0, 48) : (side ? 'Opponent' : '');
     const resHdr = (headers.Result || '*').trim();
     let score = null;
     if(side){
@@ -1201,9 +1213,13 @@ function parsePgnToCompactGames(raw, user){
       else if(resHdr === '0-1') score = side === 'b' ? 1 : 0;
       else if(resHdr === '1/2-1/2') score = 0.5;
     }
+    const siteHdr = (headers.Site || '').trim();
+    const src = liHostRe.test(siteHdr) ? 'li' : (ccHostRe.test(siteHdr) ? 'cc' : 'raw');
     const id = extractPgnGameId(headers, sans);
     const ts = parsePgnTs(headers);
-    const rec = { id, ts, side, speed, rated, oppElo, score, initSec, incSec, sans, clk: hasClk ? clkArr : null };
+    const endTimeSec = (Number.isFinite(ts) && ts > 0) ? Math.floor(ts / 1000) : 0;
+    const isWin = score === 1;
+    const rec = { id, ts, endTimeSec, side, speed, rated, oppName, oppElo, score, isWin, initSec, incSec, sans, clk: hasClk ? clkArr : null, src };
     if(!side) rec.result = resHdr;
     out.push(rec);
   }
@@ -1221,7 +1237,7 @@ function replayCompactSans(sansArr){
   }
   let pos = startPos();
   const moves = [], sans = [], keys = [posKey(pos)];
-  for(let i = 0; i < sansArr.length && i < 40; i++){
+  for(let i = 0; i < sansArr.length && i < 60; i++){
     const m = parseSAN(pos, sansArr[i]);
     if(!m) break;
     sans.push(moveToSAN(pos, m));
@@ -1316,7 +1332,9 @@ function analyzeGames(rawOrGames, user, filterOpt){
   const flt = (filterOpt && typeof filterOpt === 'object') ? filterOpt : (S.gmFilter || {});
   const speedSet = Array.isArray(flt.speeds) ? new Set(flt.speeds) : null;
   const ratedOnly = !!flt.ratedOnly;
+  const platFilter = (flt.platform === 'li' || flt.platform === 'cc') ? flt.platform : 'all';
   const lineIsNew = (typeof isNew === 'function') ? isNew : (() => true);
+  const analyzedGames = [];
 
   const lapses = new Map();
   const res = {
@@ -1328,6 +1346,9 @@ function analyzeGames(rawOrGames, user, filterOpt){
     depthSum: 0,
     gameDepths: [],
     gidDepths: new Map(),
+    bySrc: { li: 0, cc: 0, raw: 0 },
+    bounties: [],
+    kills: [],
     ts: now,
     source: isRaw ? 'raw' : 'cache',
     unseenHits: new Map(),
@@ -1378,10 +1399,12 @@ function analyzeGames(rawOrGames, user, filterOpt){
   for(let gi = 0; gi < gamesArr.length; gi++){
     const g = gamesArr[gi];
     if(!g || typeof g !== 'object'){ res.skipped++; continue; }
+    const gSrc = (g.src === 'li' || g.src === 'cc' || g.src === 'raw') ? g.src : 'li';
+    if(platFilter !== 'all' && gSrc !== platFilter){ res.filteredOut++; continue; }
     if(ratedOnly && g.rated === false){ res.filteredOut++; continue; }
     if(speedSet){
       if(speedSet.size === 0){ res.filteredOut++; continue; }
-      if(g.speed && !speedSet.has(g.speed)){ res.filteredOut++; continue; }
+      if(g.speed && g.speed !== 'unknown' && g.speed !== 'daily' && !speedSet.has(g.speed)){ res.filteredOut++; continue; }
     }
     const rep = replayCompactSans(g.sans);
     if(!rep || rep.moves.length < 2){ res.skipped++; continue; }
@@ -1398,6 +1421,8 @@ function analyzeGames(rawOrGames, user, filterOpt){
     }
 
     res.games++;
+    res.bySrc[gSrc] = (res.bySrc[gSrc] || 0) + 1;
+    analyzedGames.push(Object.assign({}, g, { side, src: gSrc }));
     const depthPly = Math.min(walk.dev, moves.length);
     res.depthSum += depthPly;
 
@@ -1763,11 +1788,18 @@ function analyzeGames(rawOrGames, user, filterOpt){
     .filter(h => h.scoreN >= 2 && (h.scored / h.scoreN) <= 0.40)
     .sort((a, b) => ((a.scored / a.scoreN) - (b.scored / b.scoreN)) || (b.count - a.count) || (b.lastTs - a.lastTs));
 
+  if(typeof extractBountiesAndKills === 'function'){
+    const bk = extractBountiesAndKills(analyzedGames, user, now);
+    res.bounties = bk.bounties;
+    res.kills = bk.kills;
+  }
+
   return res;
 }
 
-function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
+function isLiveSpotResolvedAfter(pk, gameLastTs, lines, opts){
   if(!isSafeMapKey(pk) || !(gameLastTs > 0)) return false;
+  const allowStFallback = !(opts && opts.allowStFallback === false);
   let latestDrillErr = 0;
   const pe = (typeof POS_ERR !== 'undefined' && isPlainObj(POS_ERR) && hasOwn(POS_ERR, pk)) ? POS_ERR[pk] : null;
   if(pe && isPlainObj(pe.moves)){
@@ -1800,7 +1832,7 @@ function isLiveSpotResolvedAfter(pk, gameLastTs, lines){
   const pmMismatchAfterGame = isPlainObj(pm) && !mvOk && pmLast > gameLastTs;
   const posProved = !!(isPlainObj(pm) && mvOk && pmLast > gameLastTs && pmOk >= 1 && !(pmBad && pmBad >= pmLast) && latestDrillErr < pmLast);
   if(posProved) return true;
-  if(Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && isPlainObj(ST)){
+  if(allowStFallback && Array.isArray(lines) && lines.length > 0 && typeof ST !== 'undefined' && isPlainObj(ST)){
     return lines.some(l => {
       if(!l || !isSafeMapKey(l.id) || !hasOwn(ST, l.id)) return false;
       const r = ST[l.id];
@@ -2636,6 +2668,29 @@ function ccMonthCacheKey(uLower, year, mm){
   return 'reps.cc.' + String(uLower || '').trim().toLowerCase() + '.' + year + '_' + mm;
 }
 
+function pruneCcMonthCache(maxKeep, excludeKey){
+  const limit = Math.max(0, Math.floor(maxKeep || 6));
+  try{
+    const keys = [];
+    for(let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if(!k || !k.startsWith('reps.cc.') || k === excludeKey) continue;
+      let ts = 0;
+      const ymMatch = k.match(/_(\d{4})_(\d{2})$/);
+      const ymNum = ymMatch ? (parseInt(ymMatch[1], 10) * 100 + parseInt(ymMatch[2], 10)) : 0;
+      try{
+        const p = JSON.parse(localStorage.getItem(k) || 'null');
+        ts = (p && typeof p.fetchedAtMs === 'number') ? p.fetchedAtMs : 0;
+      }catch(e){}
+      keys.push({ k, ymNum, ts });
+    }
+    keys.sort((a, b) => (b.ymNum - a.ymNum) || (b.ts - a.ts));
+    for(let i = limit; i < keys.length; i++){
+      localStorage.removeItem(keys[i].k);
+    }
+  }catch(e){}
+}
+
 function evictOldestCcMonthCache(keepKey){
   try{
     const keys = [];
@@ -2660,17 +2715,25 @@ function evictOldestCcMonthCache(keepKey){
 }
 
 function writeCcMonthCacheSafe(cacheKey, obj){
+  pruneCcMonthCache(5, cacheKey);
   const payload = JSON.stringify(obj);
   try{
     localStorage.setItem(cacheKey, payload);
+    pruneCcMonthCache(6, '');
     return true;
   }catch(e){
     if(evictOldestCcMonthCache(cacheKey)){
-      try{ localStorage.setItem(cacheKey, payload); return true; }catch(e2){}
+      try{
+        localStorage.setItem(cacheKey, payload);
+        pruneCcMonthCache(6, '');
+        return true;
+      }catch(e2){}
     }
   }
   return false;
 }
+
+const CC_DRAW_RESULTS = new Set(['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient']);
 
 async function fetchChessComMonthArchive(uLower, year, month1To12, opts){
   const o = (opts && typeof opts === 'object') ? opts : {};
@@ -2690,7 +2753,7 @@ async function fetchChessComMonthArchive(uLower, year, month1To12, opts){
   }catch(e){}
 
   if(cached){
-    if(cached.sealed === true){
+    if(cached.sealed === true && !o.force){
       return { games: cached.games, fromCache: true, sealed: true };
     }
     if(!o.force && nowMs <= monthEndUtcMs && (nowMs - (cached.fetchedAtMs || 0)) < 15 * 60 * 1000){
@@ -2726,19 +2789,21 @@ async function fetchChessComMonthArchive(uLower, year, month1To12, opts){
     const endSec = (typeof g.end_time === 'number' && Number.isFinite(g.end_time) && g.end_time > 0)
       ? Math.floor(g.end_time)
       : Math.floor((+rec.ts || fetchedAtMs) / 1000);
-    const isWin = !!(userObj && userObj.result === 'win');
-    const score = isWin ? 1 : ((rec.score === 0.5) ? 0.5 : 0);
+    const uRes = (userObj && typeof userObj.result === 'string') ? userObj.result.toLowerCase() : '';
+    const isWin = uRes === 'win';
+    const isDraw = !isWin && (CC_DRAW_RESULTS.has(uRes) || rec.score === 0.5);
+    const score = isWin ? 1 : (isDraw ? 0.5 : 0);
     const oppName = (oppObj && typeof oppObj.username === 'string' && oppObj.username.trim()) ? oppObj.username.trim().slice(0, 48) : 'Opponent';
     const oppElo = (oppObj && typeof oppObj.rating === 'number' && Number.isFinite(oppObj.rating) && oppObj.rating > 0) ? Math.floor(oppObj.rating) : (rec.oppElo || 0);
-    const uuid = (typeof g.uuid === 'string' && g.uuid.trim()) ? g.uuid.trim() : rec.id;
+    const uuid = (typeof g.uuid === 'string' && g.uuid.trim()) ? g.uuid.trim().slice(0, 100) : rec.id;
     slimGames.push({
       id: rec.id || uuid,
       uuid,
       ts: endSec * 1000,
       endTimeSec: endSec,
       side: isWhite ? 'w' : 'b',
-      speed: rec.speed || 'blitz',
-      rated: !!g.rated || !!rec.rated,
+      speed: rec.speed || 'unknown',
+      rated: typeof g.rated === 'boolean' ? g.rated : !!rec.rated,
       oppName,
       oppElo,
       score,
@@ -2752,7 +2817,7 @@ async function fetchChessComMonthArchive(uLower, year, month1To12, opts){
     });
   }
 
-  const isSealed = fetchedAtMs > monthEndUtcMs;
+  const isSealed = fetchedAtMs > monthEndUtcMs + 6 * 3600 * 1000;
   writeCcMonthCacheSafe(cacheKey, {
     sealed: isSealed,
     fetchedAtMs,
@@ -2770,25 +2835,30 @@ function isBountyResolved(b){
   if(b.pk && endMs > 0){
     const pe = (typeof POS_ERR !== 'undefined' && POS_ERR) ? POS_ERR[b.pk] : null;
     if(pe && (pe.streak || 0) >= 3 && (pe.lastOk || 0) > endMs) return true;
-    const pm = (typeof POS_M !== 'undefined' && POS_M) ? POS_M[b.pk] : null;
-    if(pm && (pm.ok || 0) > 0 && (pm.last || 0) > endMs && (pm.bad || 0) < pm.last) return true;
+    const anchorLine = (b.anchorLineId && typeof ALL !== 'undefined' && Array.isArray(ALL))
+      ? ALL.find(l => l && l.id === b.anchorLineId)
+      : null;
+    if(typeof isLiveSpotResolvedAfter === 'function' && isLiveSpotResolvedAfter(b.pk, endMs, anchorLine ? [anchorLine] : [], { allowStFallback: false })) return true;
   }
   return false;
 }
 
-function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
+function extractBountiesAndKills(compactGames, username, nowMsOpt){
   const list = Array.isArray(compactGames) ? compactGames : [];
   const uLower = String(username || '').trim().toLowerCase();
   const nowSec = ((typeof nowMsOpt === 'number' && Number.isFinite(nowMsOpt)) ? nowMsOpt : Date.now()) / 1000;
 
   const activeLines = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && Array.isArray(l.moves) && Array.isArray(l.keys));
+  const byId = new Map(activeLines.map(l => [l.id, l]));
   const index = { w: new Map(), b: new Map() };
   for(let i = 0; i < activeLines.length; i++){
     const l = activeLines[i];
     const sideMap = index[l.side];
     if(!sideMap) continue;
     const userParity = l.side === 'b' ? 1 : 0;
-    const isTrap = (tierOf(l) === 'trap' || l.k === 'p');
+    const lt = tierOf(l);
+    const isTrap = (lt === 'trap' || l.k === 'p');
+    const isCore = (lt === 'core' && !isTrap);
     for(let ply = 0; ply < l.moves.length; ply++){
       if(ply % 2 !== userParity) continue;
       const pk = l.keys[ply];
@@ -2804,12 +2874,24 @@ function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
       if(!mk) continue;
       let ent = node.expectedMoves.get(mk);
       if(!ent){
-        ent = { move: mv, san: (l.sans && l.sans[ply]) || '', lineIds: [] };
+        ent = { move: mv, san: (l.sans && l.sans[ply]) || '', lineIds: [], hasTrapLine: false, hasCoreLine: false };
         node.expectedMoves.set(mk, ent);
       }
+      if(isTrap) ent.hasTrapLine = true;
+      if(isCore) ent.hasCoreLine = true;
       if(!ent.lineIds.includes(l.id)) ent.lineIds.push(l.id);
     }
   }
+
+  const findAnchorPly = (line, pk, targetSide) => {
+    if(!line || !Array.isArray(line.keys)) return -1;
+    const parity = targetSide === 'b' ? 1 : 0;
+    for(let k = 0; k < line.keys.length; k++){
+      if(line.keys[k] === pk && (k % 2) === parity) return k;
+    }
+    return line.keys.indexOf(pk);
+  };
+  const isStudiedId = id => !!(ST[id] && (ST[id].reps || 0) >= 1);
 
   const rawBounties = [];
   const rawKills = [];
@@ -2835,6 +2917,7 @@ function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
     const oppRating = (typeof g.oppElo === 'number' && g.oppElo > 0) ? Math.floor(g.oppElo) : 0;
     const isWin = g.isWin === true || g.score === 1;
     const isLossOrDraw = !isWin;
+    const gSrc = (g.src === 'li' || g.src === 'cc' || g.src === 'raw') ? g.src : 'cc';
 
     let pos = startPos();
     let firstStudiedLapse = null;
@@ -2856,31 +2939,50 @@ function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
         if(!node) continue; // Keep scanning for transpositions back into studied book!
         lastBookAnchorLineId = node.anchorLineId;
         if(node.expectedMoves.has(playedMk)){
+          const playedEnt = node.expectedMoves.get(playedMk);
           cleanUserBookMoves++;
-          if(node.hasTrapLine) hitTrapNode = true;
+          if(playedEnt && playedEnt.hasTrapLine && !playedEnt.hasCoreLine) hitTrapNode = true;
         } else {
           const expectedList = [...node.expectedMoves.values()];
           let studiedEnt = null;
           let studiedLineId = null;
           for(let ei = 0; ei < expectedList.length; ei++){
             const exp = expectedList[ei];
-            const matchId = exp.lineIds.find(id => ST[id] && (ST[id].reps || 0) >= 1);
-            if(matchId){
+            const coreMatchId = exp.lineIds.find(id => {
+              const ln = byId.get(id);
+              return ln && tierOf(ln) === 'core' && isStudiedId(id);
+            });
+            if(coreMatchId){
               studiedEnt = exp;
-              studiedLineId = matchId;
+              studiedLineId = coreMatchId;
               break;
+            }
+          }
+          if(!studiedEnt){
+            for(let ei = 0; ei < expectedList.length; ei++){
+              const exp = expectedList[ei];
+              const matchId = exp.lineIds.find(isStudiedId);
+              if(matchId){
+                studiedEnt = exp;
+                studiedLineId = matchId;
+                break;
+              }
             }
           }
           const moveNumber = (ply >> 1) + 1;
           if(studiedEnt && !firstStudiedLapse){
             const sep = side === 'b' ? '...' : '.';
+            const anchorLine = byId.get(studiedLineId) || null;
+            const anchorPly = findAnchorPly(anchorLine, pkBefore, side);
             firstStudiedLapse = {
               type: 'BOOK_LAPSE',
               id: String(gidKey || (uLower + '_' + endTimeSec)) + '|' + pkBefore,
               gameUuid: String(gidKey || ''),
               endTimeSec,
               side,
-              ply,
+              ply: anchorPly >= 0 ? anchorPly : ply,
+              gamePly: ply,
+              src: gSrc,
               moveNumber,
               playedSan,
               expectedSan: studiedEnt.san,
@@ -2916,6 +3018,7 @@ function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
         gameUuid: String(gidKey || ''),
         endTimeSec,
         side,
+        src: gSrc,
         cleanUserBookMoves,
         hitTrapNode,
         anchorLineId: lastBookAnchorLineId || '',
@@ -2933,14 +3036,16 @@ function extractChessComBountiesAndKills(compactGames, username, nowMsOpt){
     kills: rawKills.slice(0, 20)
   };
 }
+const extractChessComBountiesAndKills = extractBountiesAndKills;
 
 function recomputeCcBountiesFromCache(){
   if(typeof CC_SYNC === 'undefined' || !CC_SYNC) return;
-  const ccGames = (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games))
-    ? GAME_CACHE.games.filter(g => g && g.src === 'cc')
+  const cachedGames = (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games))
+    ? GAME_CACHE.games.filter(g => g && Array.isArray(g.sans))
     : [];
-  if(ccGames.length){
-    const res = extractChessComBountiesAndKills(ccGames, CC_SYNC.user || GAME_CACHE.user || '');
+  if(cachedGames.length){
+    const uname = CC_SYNC.user || (GAME_CACHE.users && (GAME_CACHE.users.cc || GAME_CACHE.users.li)) || GAME_CACHE.user || '';
+    const res = extractBountiesAndKills(cachedGames, uname);
     CC_SYNC.bounties = res.bounties;
     CC_SYNC.kills = res.kills;
   } else if(Array.isArray(CC_SYNC.bounties) && CC_SYNC.bounties.length){
@@ -2969,8 +3074,8 @@ async function syncChessComGames(username, opts){
     CC_SYNC = defaultCcSync();
   }
   const merged = (typeof mergeGamesIntoCache === 'function')
-    ? mergeGamesIntoCache(combined, username.trim())
-    : { added: combined.length, total: combined.length };
+    ? mergeGamesIntoCache(combined, username.trim(), { src: 'cc' })
+    : { added: combined.length, total: combined.length, srcTotal: combined.length };
   CC_SYNC.user = username.trim();
   CC_SYNC.lastSyncTs = nowMs;
   const seenSet = new Set(CC_SYNC.processedIds || []);
@@ -2984,6 +3089,7 @@ async function syncChessComGames(username, opts){
   return {
     added: merged.added,
     total: merged.total,
+    srcTotal: merged.srcTotal,
     bounties: CC_SYNC.bounties.slice(),
     kills: CC_SYNC.kills.slice(),
     cachedOnly: !!(prevRes.fromCache && curRes.fromCache)
@@ -3067,9 +3173,12 @@ function buildDailySeededBlitzDeck(ymdStr){
 function parseDailyBlitzChallengeCode(text){
   const m = String(text || '').trim().match(/\bOR-(\d{4})(\d{2})(\d{2})-(\d{1,3})\b/i);
   if(!m) return null;
+  const y = parseInt(m[1], 10);
   const mo = parseInt(m[2], 10);
   const da = parseInt(m[3], 10);
   if(mo < 1 || mo > 12 || da < 1 || da > 31) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, da));
+  if(dt.getUTCFullYear() !== y || (dt.getUTCMonth() + 1) !== mo || dt.getUTCDate() !== da) return null;
   return {
     ymd: m[1] + '-' + m[2] + '-' + m[3],
     broScore: parseInt(m[4], 10),
@@ -3231,6 +3340,426 @@ function decodeOr1GhostCode(rawText){
   }catch(e){
     return null;
   }
+}
+
+function encodeOr2ClashCode(opts){
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const rawItems = Array.isArray(o.items) ? o.items : [];
+  if(rawItems.length !== 3) return '';
+  const replyBit = o.isReply ? 1 : 0;
+  const headerByte = (2 & 0x0F) | (replyBit << 5) | (1 << 6);
+  const body = [headerByte, 3];
+  const seenHashes = new Set();
+
+  for(let i = 0; i < 3; i++){
+    const it = rawItems[i];
+    const line = it && it.line;
+    if(!line || !Array.isArray(line.moves) || !line.moves.length) return '';
+    const sideBit = line.side === 'b' ? 1 : 0;
+    const hash24 = computeLineHash24(line);
+    if(seenHashes.has(hash24)) return '';
+    seenHashes.add(hash24);
+    const slips = Math.max(0, Math.floor(+it.slips || 0));
+    const elapsedCs = Math.round(Math.max(0, +it.elapsedMs || 0) / 10);
+    body.push(
+      sideBit,
+      (hash24 >>> 16) & 0xFF,
+      (hash24 >>> 8) & 0xFF,
+      hash24 & 0xFF
+    );
+    writeVarintOr(body, line.moves.length);
+    writeVarintOr(body, slips);
+    writeVarintOr(body, elapsedCs);
+  }
+
+  const nowMs = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  const dayIndex = Math.floor(nowMs / 86400000);
+  writeVarintOr(body, dayIndex);
+
+  const bodyBytes = new Uint8Array(body);
+  const sum16 = fnv1a16Or(bodyBytes);
+  const full = new Uint8Array(bodyBytes.length + 2);
+  full.set(bodyBytes, 0);
+  full[bodyBytes.length] = (sum16 >>> 8) & 0xFF;
+  full[bodyBytes.length + 1] = sum16 & 0xFF;
+  return 'OR2:' + bytesToBase64UrlOr(full);
+}
+
+function decodeOr2ClashCode(rawText){
+  if(!rawText || typeof rawText !== 'string') return null;
+  const match = rawText.match(/OR2:([A-Za-z0-9_-]{24,80})/);
+  if(!match) return null;
+  try{
+    const full = base64UrlToBytesOr(match[1]);
+    if(full.length < 22) return null;
+    const bodyBytes = full.subarray(0, full.length - 2);
+    const expectedSum = (full[full.length - 2] << 8) | full[full.length - 1];
+    if(fnv1a16Or(bodyBytes) !== expectedSum) return null;
+
+    const header = bodyBytes[0];
+    const version = header & 0x0F;
+    const kind = (header >>> 6) & 0x03;
+    if(version !== 2 || kind !== 1) return null;
+    const isReply = ((header >>> 5) & 1) === 1;
+    const count = bodyBytes[1];
+    if(count !== 3) return null;
+
+    const ptr = { i: 2 };
+    const items = [];
+    const seenHashes = new Set();
+    for(let i = 0; i < 3; i++){
+      if(ptr.i + 4 > bodyBytes.length) return null;
+      const sideByte = bodyBytes[ptr.i++];
+      if(sideByte !== 0 && sideByte !== 1) return null;
+      const side = sideByte === 1 ? 'b' : 'w';
+      const lineHash24 = (bodyBytes[ptr.i] << 16) | (bodyBytes[ptr.i + 1] << 8) | bodyBytes[ptr.i + 2];
+      ptr.i += 3;
+      if(seenHashes.has(lineHash24)) return null;
+      seenHashes.add(lineHash24);
+      const plies = readVarintOr(bodyBytes, ptr);
+      const slips = readVarintOr(bodyBytes, ptr);
+      const elapsedMs = readVarintOr(bodyBytes, ptr) * 10;
+      items.push({ side, lineHash24, plies, slips, elapsedMs });
+    }
+    const dayIndex = readVarintOr(bodyBytes, ptr);
+    if(ptr.i !== bodyBytes.length) return null;
+
+    const searchPool = (typeof ALL !== 'undefined' && Array.isArray(ALL)) ? ALL.concat(getAllCompiledBaseLines()) : getAllCompiledBaseLines();
+    const matchedLines = items.map(it =>
+      searchPool.find(l => l && l.side === it.side && Array.isArray(l.moves) && l.moves.length === it.plies && computeLineHash24(l) === it.lineHash24)
+      || searchPool.find(l => l && Array.isArray(l.moves) && computeLineHash24(l) === it.lineHash24)
+      || null
+    );
+    const allMatched = matchedLines.every(Boolean);
+    const totalSlips = items.reduce((s, it) => s + it.slips, 0);
+    const totalElapsedMs = items.reduce((s, it) => s + it.elapsedMs, 0);
+
+    return {
+      rawCode: match[0],
+      version: 2,
+      isClash: true,
+      isReply,
+      dayIndex,
+      items,
+      matchedLines,
+      allMatched,
+      totalSlips,
+      totalElapsedMs
+    };
+  }catch(e){
+    return null;
+  }
+}
+
+// ======================= PURE MOVE-PURPOSE & FALLBACK PLAN SYNTHESIS (JE #4) =======================
+const OR_PIECE_NAMES = { P: 'pawn', N: 'knight', B: 'bishop', R: 'rook', Q: 'queen', K: 'king' };
+const OR_PIECE_VALS = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 100 };
+
+function toStraightAsciiCue(raw, maxLen){
+  const clean = String(raw || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if(!maxLen || clean.length <= maxLen) return clean;
+  let cut = clean.slice(0, maxLen - 1);
+  const sp = cut.lastIndexOf(' ');
+  if(sp > Math.floor(maxLen * 0.55)) cut = cut.slice(0, sp);
+  cut = cut.replace(/[,;:\- ]+$/, '');
+  return (cut.endsWith('.') ? cut : (cut + '.')).slice(0, maxLen);
+}
+
+function isSquareDefendedLegal(pos, sq, defenderSide){
+  if(!pos || !Array.isArray(pos.b) || sq < 0 || sq > 63) return false;
+  const savedTurn = pos.turn;
+  const probePos = savedTurn === defenderSide ? pos : { b: pos.b.slice(), turn: defenderSide, cr: Object.assign({}, pos.cr), ep: pos.ep };
+  for(let r = 0; r < 64; r++){
+    const pc = probePos.b[r];
+    if(!pc || colorOf(pc) !== defenderSide) continue;
+    if(userMove(probePos, r, sq)) return true;
+  }
+  return false;
+}
+
+function findCreatedKingPin(nextPos, fromSq, moverSide, oppSide){
+  if(!nextPos || !Array.isArray(nextPos.b)) return null;
+  const pc = nextPos.b[fromSq];
+  if(!pc || colorOf(pc) !== moverSide) return null;
+  const pt = pc.toUpperCase();
+  if(pt !== 'B' && pt !== 'R' && pt !== 'Q') return null;
+  const dirs = [];
+  if(pt === 'B' || pt === 'Q') dirs.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
+  if(pt === 'R' || pt === 'Q') dirs.push([-1, 0], [1, 0], [0, -1], [0, 1]);
+  const oppKing = oppSide === 'w' ? 'K' : 'k';
+  const r0 = fromSq >> 3, f0 = fromSq & 7;
+  for(let di = 0; di < dirs.length; di++){
+    const dr = dirs[di][0], df = dirs[di][1];
+    let r = r0 + dr, f = f0 + df;
+    let victimSq = -1;
+    while(r >= 0 && r < 8 && f >= 0 && f < 8){
+      const sq = r * 8 + f;
+      const occ = nextPos.b[sq];
+      if(occ){
+        if(victimSq < 0){
+          if(colorOf(occ) === oppSide && occ !== oppKing){
+            victimSq = sq;
+          } else {
+            break;
+          }
+        } else {
+          if(occ === oppKing){
+            const vPt = nextPos.b[victimSq].toUpperCase();
+            // Confirm pin with userMove() (no legalMoves() in chess.js)
+            let canLeaveRay = false;
+            for(let t = 0; t < 64; t++){
+              const tr = t >> 3, tf = t & 7;
+              const onRay = ((tr - r0) * df === (tf - f0) * dr) &&
+                ((dr === 0 || (tr - r0) * dr >= 0) && (df === 0 || (tf - f0) * df >= 0));
+              if(!onRay && userMove(nextPos, victimSq, t)){
+                canLeaveRay = true;
+                break;
+              }
+            }
+            if(!canLeaveRay){
+              return { sq: victimSq, piece: vPt, name: OR_PIECE_NAMES[vPt] || 'piece' };
+            }
+          }
+          break;
+        }
+      }
+      r += dr;
+      f += df;
+    }
+  }
+  return null;
+}
+
+function findOverlayPurposeHint(line, fromSqName, toSqName, isPawn){
+  const arr = (line && isPlainObj(line.p) && Array.isArray(line.p.a)) ? line.p.a : [];
+  if(!arr.length) return '';
+  const ovRe = (typeof OVERLAY_RE !== 'undefined' && OVERLAY_RE instanceof RegExp)
+    ? OVERLAY_RE
+    : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+  let destFallback = '';
+  for(let i = 0; i < arr.length; i++){
+    const tok = arr[i];
+    if(typeof tok !== 'string' || !ovRe.test(tok)) continue;
+    if(tok.length === 4 && tok.startsWith('r:')){
+      if(tok.slice(2) === toSqName && !destFallback){
+        destFallback = 'Targets the planned ' + toSqName + ' square.';
+      }
+      continue;
+    }
+    const col = tok[0];
+    const parts = tok.slice(2).split('-');
+    const aFrom = parts[0], aTo = parts[1];
+    if(aFrom === fromSqName && aTo === toSqName){
+      if(col === 'g') return isPawn ? ('Plays the planned ' + toSqName + ' pawn break.') : ('Reaches the planned ' + toSqName + ' square.');
+      if(col === 'b') return 'Follows the planned route to ' + toSqName + '.';
+      return 'Launches the planned threat on ' + toSqName + '.';
+    }
+    if(aTo === toSqName && !destFallback){
+      if(col === 'g') destFallback = isPawn ? ('Prepares the ' + toSqName + ' break idea.') : ('Supports the ' + toSqName + ' break.');
+      else if(col === 'b') destFallback = 'Reaches the planned ' + toSqName + ' outpost.';
+      else destFallback = 'Pressures the planned ' + toSqName + ' target.';
+    }
+  }
+  return destFallback;
+}
+
+function synthesizeMovePurpose(pos, move, line, ply){
+  if(!pos || !Array.isArray(pos.b) || !move || !Number.isInteger(move.from) || !Number.isInteger(move.to)) return '';
+  const pc = pos.b[move.from];
+  if(!pc) return '';
+  const moverSide = colorOf(pc);
+  if(moverSide !== pos.turn) return '';
+  const m = userMove(pos, move.from, move.to, move.promo) || null;
+  if(!m) return '';
+  const pt = pc.toUpperCase();
+  const oppSide = moverSide === 'w' ? 'b' : 'w';
+  const fromName = sqNameOf(m.from);
+  const toName = sqNameOf(m.to);
+  const pName = OR_PIECE_NAMES[pt] || 'piece';
+  const nextPos = makeMove(pos, m);
+  const capPc = pos.b[m.to] || (pt === 'P' && m.to === pos.ep ? (moverSide === 'w' ? 'p' : 'P') : null);
+  const capPt = capPc ? capPc.toUpperCase() : '';
+  const capName = capPt ? (OR_PIECE_NAMES[capPt] || 'piece') : '';
+  const givesCheck = inCheck(nextPos, oppSide);
+  const stRaw = (line && isPlainObj(line.p) && typeof line.p.st === 'string') ? line.p.st.trim() : '';
+  const stSuffix = stRaw ? (' (' + stRaw + ')') : '';
+  const addSt = (msg) => {
+    const base = toStraightAsciiCue(msg, 90);
+    if(!stSuffix) return base;
+    const cand = base.replace(/\.$/, '') + stSuffix + '.';
+    return cand.length <= 90 ? toStraightAsciiCue(cand, 90) : base;
+  };
+
+  if(pt === 'K' && Math.abs(m.to - m.from) === 2){
+    return addSt('Castles ' + (m.to > m.from ? 'kingside' : 'queenside') + ' for king safety and rook activity.');
+  }
+  if(givesCheck){
+    if(capPt){
+      return toStraightAsciiCue('Captures the ' + capName + ' on ' + toName + ' with check.', 90);
+    }
+    const pinAfterChk = findCreatedKingPin(nextPos, m.to, moverSide, oppSide);
+    if(pinAfterChk){
+      return toStraightAsciiCue('Checks from ' + toName + ' and pins the ' + pinAfterChk.name + '.', 90);
+    }
+    return addSt('Gives check from ' + toName + ' to seize the initiative.');
+  }
+  if(capPt){
+    const myVal = OR_PIECE_VALS[pt] || 1;
+    const capVal = OR_PIECE_VALS[capPt] || 1;
+    const defended = isSquareDefendedLegal(nextPos, m.to, oppSide);
+    if(capVal > myVal || !defended){
+      return toStraightAsciiCue('Wins the ' + (defended ? '' : 'loose ') + capName + ' on ' + toName + '.', 90);
+    }
+  }
+  const pinHit = findCreatedKingPin(nextPos, m.to, moverSide, oppSide);
+  if(pinHit){
+    return toStraightAsciiCue('Pins the ' + pinHit.name + ' on ' + sqNameOf(pinHit.sq) + ' to the king.', 90);
+  }
+  const ovHint = findOverlayPurposeHint(line, fromName, toName, pt === 'P');
+  if(ovHint){
+    return addSt(ovHint);
+  }
+  if(capPt){
+    return addSt('Trades ' + pName + ' for ' + capName + ' on ' + toName + '.');
+  }
+  const innerCenter = ['d4', 'e4', 'd5', 'e5'];
+  const outerCenter = ['c4', 'c5', 'f4', 'f5', 'c3', 'c6', 'f3', 'f6'];
+  const toFile = m.to & 7;
+  const fromRank = m.from >> 3;
+  const backRank = moverSide === 'w' ? 0 : 7;
+  if(pt === 'P'){
+    if(innerCenter.includes(toName)) return addSt('Claims central space with ' + toName + '.');
+    const dir = moverSide === 'w' ? 1 : -1;
+    const oppPawn = moverSide === 'w' ? 'p' : 'P';
+    const nextRank = (m.to >> 3) + dir;
+    if(nextRank >= 0 && nextRank < 8){
+      const leftHit = toFile > 0 && nextPos.b[nextRank * 8 + toFile - 1] === oppPawn;
+      const rightHit = toFile < 7 && nextPos.b[nextRank * 8 + toFile + 1] === oppPawn;
+      if(leftHit || rightHit) return addSt('Challenges the center with the ' + toName + ' pawn lever.');
+    }
+    if(toName === 'g3' || toName === 'g6' || toName === 'b3' || toName === 'b6'){
+      return addSt('Prepares to fianchetto on the long diagonal.');
+    }
+    if(toName === 'h3' || toName === 'h6' || toName === 'a3' || toName === 'a6'){
+      return addSt('Prophylactic ' + toName + ' push curbing enemy piece access.');
+    }
+    return addSt('Gains space and supports pawn structure via ' + toName + '.');
+  }
+  if((pt === 'N' || pt === 'B') && fromRank === backRank){
+    if(innerCenter.includes(toName) || outerCenter.includes(toName)){
+      return addSt('Develops the ' + pName + ' to control the center.');
+    }
+    return addSt('Develops the ' + pName + ' to ' + toName + ' for piece activity.');
+  }
+  if(pt === 'R' || pt === 'Q'){
+    const myPawn = moverSide === 'w' ? 'P' : 'p';
+    let hasOwnPawn = false;
+    for(let rk = 1; rk < 7; rk++){
+      if(nextPos.b[rk * 8 + toFile] === myPawn){ hasOwnPawn = true; break; }
+    }
+    if(!hasOwnPawn){
+      return addSt('Activates the ' + pName + ' on the open ' + FILES[toFile] + '-file.');
+    }
+  }
+  if(typeof ply === 'number' && ply <= 6 && innerCenter.includes(toName)){
+    return addSt('Centralizes the ' + pName + ' on ' + toName + '.');
+  }
+  return addSt('Repositions the ' + pName + ' to ' + toName + '.');
+}
+
+function synthesizeFallbackPlan(line){
+  if(!line || typeof line !== 'object'){
+    return { g: 'Develop pieces actively and fight for the center.', b: 'Look for c4/d4/e4 or c5/d5/e5 pawn levers.', r: 'Castle early and activate rooks on central files.', w: 'Watch for loose pieces and tactical checks.' };
+  }
+  const side = line.side === 'b' ? 'b' : 'w';
+  const opp = side === 'w' ? 'b' : 'w';
+  const hasCompiled = Array.isArray(line.moves) && Array.isArray(line.sans) && line.moves.length > 0;
+  const comp = hasCompiled ? { moves: line.moves, sans: line.sans } : (typeof compile === 'function' ? compile(line) : null);
+  const moves = (comp && !comp.err && Array.isArray(comp.moves)) ? comp.moves : [];
+  const sans = (comp && !comp.err && Array.isArray(comp.sans)) ? comp.sans : [];
+  let pos = startPos();
+  let castledSelf = false, castledOpp = false, selfCastleType = '';
+  for(let i = 0; i < moves.length; i++){
+    const mv = moves[i];
+    const san = sans[i] || '';
+    const turnSide = (i % 2 === 0) ? 'w' : 'b';
+    if(san.startsWith('O-O')){
+      if(turnSide === side){ castledSelf = true; selfCastleType = san.startsWith('O-O-O') ? 'queenside' : 'kingside'; }
+      else castledOpp = true;
+    }
+    pos = makeMove(pos, mv);
+  }
+  const myP = side === 'w' ? 'P' : 'p';
+  const oppP = opp === 'w' ? 'P' : 'p';
+  const centerNames = side === 'w' ? ['d4', 'e4', 'c4'] : ['d5', 'e5', 'c5'];
+  const heldCenter = centerNames.filter(sn => pos.b[sqi(sn)] === myP);
+  const goalParts = [];
+  if(heldCenter.length) goalParts.push('Keep control over ' + heldCenter.join('/'));
+  else goalParts.push('Challenge the center with piece play');
+  if(castledSelf) goalParts.push('king is castled ' + selfCastleType);
+  else goalParts.push('finish development and castle safely');
+  const gText = toStraightAsciiCue(goalParts.join('; ') + '.', 140);
+
+  const leverFiles = side === 'w' ? ['c', 'd', 'e', 'f'] : ['c', 'd', 'e', 'f'];
+  const targetRank = side === 'w' ? 3 : 4;
+  const breakCands = [];
+  for(let fi = 0; fi < leverFiles.length; fi++){
+    const fIdx = FILES.indexOf(leverFiles[fi]);
+    const tSq = targetRank * 8 + fIdx;
+    const prevSq = (side === 'w' ? 2 : 5) * 8 + fIdx;
+    const homeSq = (side === 'w' ? 1 : 6) * 8 + fIdx;
+    if(!pos.b[tSq] && (pos.b[prevSq] === myP || pos.b[homeSq] === myP)){
+      breakCands.push(FILES[fIdx] + (targetRank + 1));
+    }
+  }
+  const bText = toStraightAsciiCue(
+    breakCands.length
+      ? ('Consider ' + breakCands.slice(0, 3).join(', ') + ' pawn breaks to open lines.')
+      : ('Prepare a flank break (' + (side === 'w' ? 'a4/b4 or f4' : 'a5/b5 or f5') + ') once developed.'),
+    140
+  );
+
+  const backRank = side === 'w' ? 0 : 7;
+  const devNeeded = [];
+  const minorTypes = [side === 'w' ? 'N' : 'n', side === 'w' ? 'B' : 'b'];
+  for(let f = 0; f < 8; f++){
+    const pc = pos.b[backRank * 8 + f];
+    if(pc && minorTypes.includes(pc)) devNeeded.push(pc.toUpperCase() + FILES[f] + (backRank + 1));
+  }
+  const openFiles = [];
+  for(let f = 0; f < 8; f++){
+    let hasMyP = false, hasOppP = false;
+    for(let r = 1; r < 7; r++){
+      const pc = pos.b[r * 8 + f];
+      if(pc === myP) hasMyP = true;
+      if(pc === oppP) hasOppP = true;
+    }
+    if(!hasMyP && (hasOppP || f === 2 || f === 3 || f === 4)) openFiles.push(FILES[f]);
+  }
+  const rParts = [];
+  if(devNeeded.length) rParts.push('develop ' + devNeeded.slice(0, 3).join('/'));
+  if(openFiles.length) rParts.push('route rooks to ' + openFiles.slice(0, 2).join('/') + '-file');
+  const rText = toStraightAsciiCue((rParts.length ? rParts.join('; ') : 'Coordinate rooks behind central levers') + '.', 140);
+
+  const wParts = [];
+  if(line.k === 'p' || (typeof tierOf === 'function' && tierOf(line) === 'trap')){
+    wParts.push('Trappy line - double-check forcing replies and tactics');
+  } else if(!castledSelf && castledOpp){
+    wParts.push('Opponent is already castled - avoid opening the center prematurely');
+  } else if(inCheck(pos, side)){
+    wParts.push('Your king is currently in check');
+  } else {
+    wParts.push('Check opponent threats and central tension before each move');
+  }
+  const wText = toStraightAsciiCue(wParts.join('. ') + '.', 140);
+  return { g: gText, b: bText, r: rText, w: wText };
 }
 
 async function shareGhostCodeToClipboard(label, text){

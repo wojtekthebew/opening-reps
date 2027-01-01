@@ -19,6 +19,7 @@ public class StreakWidgetProvider extends AppWidgetProvider {
     public static final String PREFS_NAME = "or_widget_prefs";
     public static final String KEY_STREAK = "streak_days";
     public static final String KEY_LOCKED_YMD = "locked_operational_ymd";
+    public static final String KEY_PROFILE = "profile_name";
     public static final String ACTION_ALARM_FLIP = "com.nara.openingreps.ACTION_WIDGET_FLIP";
     public static final String EXTRA_LAUNCH_MODE = "launch_mode";
     public static final String MODE_FIVE_PIP_RUN = "five_pip_lock_in";
@@ -101,12 +102,33 @@ public class StreakWidgetProvider extends AppWidgetProvider {
         return hourOfDay >= 18 || hourOfDay < 4;
     }
 
+    static String sanitizeProfileName(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.length() > 16) {
+            t = t.substring(0, 15).trim() + "\u2026";
+        }
+        return t;
+    }
+
+    static String formatWidgetSub(String baseSub, String profileName) {
+        String base = baseSub != null ? baseSub : "";
+        String prof = sanitizeProfileName(profileName);
+        if (prof.isEmpty()) return base;
+        return base + " \u00B7 " + prof;
+    }
+
     public static void saveStreakAndRefresh(Context context, int streakDays, String lockedYmd) {
+        saveStreakAndRefresh(context, streakDays, lockedYmd, "");
+    }
+
+    public static void saveStreakAndRefresh(Context context, int streakDays, String lockedYmd, String profileName) {
         if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit()
                 .putInt(KEY_STREAK, streakDays > 0 ? streakDays : 0)
                 .putString(KEY_LOCKED_YMD, lockedYmd != null ? lockedYmd : "")
+                .putString(KEY_PROFILE, sanitizeProfileName(profileName))
                 .apply();
         renderAllWidgets(context);
         scheduleNextBoundaryAlarm(context);
@@ -123,6 +145,7 @@ public class StreakWidgetProvider extends AppWidgetProvider {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         int storedStreak = prefs.getInt(KEY_STREAK, 0);
         String lockedYmd = prefs.getString(KEY_LOCKED_YMD, "");
+        String profileName = prefs.getString(KEY_PROFILE, "");
 
         long nowMs = System.currentTimeMillis();
         String todayOpYmd = formatOperationalYmd(nowMs);
@@ -150,7 +173,7 @@ public class StreakWidgetProvider extends AppWidgetProvider {
                 views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_locked);
                 views.setTextViewText(R.id.widget_title, "\u2713 " + effectiveStreak + "d Locked In");
                 views.setTextColor(R.id.widget_title, Color.parseColor("#34D399"));
-                views.setTextViewText(R.id.widget_sub, "Streak safe until 4 AM");
+                views.setTextViewText(R.id.widget_sub, formatWidgetSub("Streak safe until 4 AM", profileName));
                 views.setTextColor(R.id.widget_sub, Color.parseColor("#A7F3D0"));
                 views.setTextViewText(R.id.widget_cta, "Bonus \u2192");
             } else if (isAmberWindow) {
@@ -160,14 +183,14 @@ public class StreakWidgetProvider extends AppWidgetProvider {
                         : "\u26A0\uFE0F Lock In Tonight";
                 views.setTextViewText(R.id.widget_title, headline);
                 views.setTextColor(R.id.widget_title, Color.parseColor("#FCD34D"));
-                views.setTextViewText(R.id.widget_sub, "90s 5-Pip Rescue \u00B7 Resets 4 AM");
+                views.setTextViewText(R.id.widget_sub, formatWidgetSub("90s 5-Pip Rescue \u00B7 Resets 4 AM", profileName));
                 views.setTextColor(R.id.widget_sub, Color.parseColor("#FDE68A"));
                 views.setTextViewText(R.id.widget_cta, "Rescue \u2192");
             } else {
                 views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.bg_widget_idle);
                 views.setTextViewText(R.id.widget_title, "\uD83D\uDD25 " + effectiveStreak + "d Streak");
                 views.setTextColor(R.id.widget_title, Color.parseColor("#FAFAFA"));
-                views.setTextViewText(R.id.widget_sub, "90s Lock-In Ready");
+                views.setTextViewText(R.id.widget_sub, formatWidgetSub("90s Lock-In Ready", profileName));
                 views.setTextColor(R.id.widget_sub, Color.parseColor("#A1A1AA"));
                 views.setTextViewText(R.id.widget_cta, "Lock In \u2192");
             }

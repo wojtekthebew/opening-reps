@@ -795,10 +795,16 @@ function easyPreviewIvl(before, now, cfg){
 
 function overrideLastGrade(mode, opts){
   cancelAutoNext();
-  if(S.workout) return;
+  if(S.workout || (typeof isUngradedRun === 'function' && isUngradedRun())) return;
   const lf = S.lastFinish;
   if(!lf || lf.mode !== 'drill' || !lf.line || !lf.before) return;
   if(mode === 'shaky' && (lf.q === 'again' || (lf.res && lf.res.grade === 'again'))) return;
+  if(typeof clearRewindState === 'function') clearRewindState();
+  if(S.lockIn && S.lockIn.timerId){
+    clearTimeout(S.lockIn.timerId);
+    S.lockIn.timerId = 0;
+    if(typeof armLockInAdvanceTimer === 'function') armLockInAdvanceTimer();
+  }
   const now = (opts && opts.now) || Date.now(), cfg = ankiCfg();
   const b = lf.before;
   const r = ST[lf.line.id] || (ST[lf.line.id] = {});

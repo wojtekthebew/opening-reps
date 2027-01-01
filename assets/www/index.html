@@ -186,6 +186,11 @@
         <button type="button" id="gmChessComBtn" class="pri">♟️ Sync Chess.com (Revenge &amp; Book Kills)</button>
       </div>
       <div id="gmFilterRow" class="gm-filter">
+        <div class="gm-chips gm-plat-chips" role="group" aria-label="Game platform filter">
+          <button type="button" class="gm-chip on" data-gmp="all" aria-pressed="true">All</button>
+          <button type="button" class="gm-chip" data-gmp="li" aria-pressed="false">Lichess</button>
+          <button type="button" class="gm-chip" data-gmp="cc" aria-pressed="false">Chess.com</button>
+        </div>
         <div class="gm-chips" role="group" aria-label="Game speed and rated filters">
           <button type="button" class="gm-chip" data-gms="bullet" aria-pressed="false">Bullet</button>
           <button type="button" class="gm-chip on" data-gms="blitz" aria-pressed="true">Blitz</button>
@@ -390,12 +395,16 @@
 
     <div id="woDuelSec" class="wo-sec">
       <div class="wo-sec-hd"><span class="wo-sec-t">Brother Rivalry</span><span class="wo-sec-tag">2-Phone Duel</span></div>
-      <div class="wo-sec-desc">Paste an OR1: Ghost Duel code or OR-YYYYMMDD-NN Daily Blitz code, or race today&apos;s shared 60s deck.</div>
+      <div id="woRivalStrip" class="wo-rival-strip" aria-live="polite">Duels 0-0-0 · Seed PB 0 · Streak 0d · Clash 0-0-0</div>
+      <div class="wo-sec-desc">Paste an OR1: Ghost Duel, OR2: Hub Clash, or OR-YYYYMMDD-NN Daily Blitz code, or start a shared challenge.</div>
       <div class="wo-duel-row">
-        <input id="woDuelInput" type="text" aria-label="Paste OR1 or Daily Blitz challenge code" placeholder="Paste OR1:... or OR-YYYYMMDD-NN" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <input id="woDuelInput" type="text" aria-label="Paste OR1, OR2, or Daily Blitz challenge code" placeholder="Paste OR1:..., OR2:..., or OR-YYYYMMDD-NN" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         <button id="woAcceptDuelBtn" type="button" class="wo-btn pri">⚔️ Play Code</button>
       </div>
-      <button id="woDailyBlitzBtn" type="button" class="wo-btn" style="margin-top:6px">⚡ 60s Daily Bro Seed</button>
+      <div class="wo-fin-btns" style="margin-top:6px">
+        <button id="woDailyBlitzBtn" type="button" class="wo-btn">⚡ 60s Daily Bro Seed</button>
+        <button id="woStartClashBtn" type="button" class="wo-btn">⚔️ 3-Line Hub Clash</button>
+      </div>
     </div>
 
     <div id="woWarmupSec" class="wo-sec wo-sec-warmup">

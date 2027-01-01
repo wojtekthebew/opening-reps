@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -142,8 +143,12 @@ public class MainActivity extends Activity {
     private int nextSaveSeq = 0;
     private volatile boolean appPageLoaded = false;
     private volatile boolean pendingFivePipLaunch = false;
+    private static final String PREFS_CLIP = "or_clip_prefs";
+    private static final String KEY_LAST_OWN_CLIP = "last_own_copied_text";
+    private static final String KEY_LAST_SEEN_CLIP_TS = "last_seen_clip_ts";
+
     private long lastSeenClipTimestamp = -1L;
-    private boolean notifiedLegacyClipOnce = false;
+    private String lastLegacyClipSig = "";
     private volatile String lastOwnCopiedText = "";
 
     private final Runnable deferredWebViewPause = new Runnable() {
@@ -164,6 +169,9 @@ public class MainActivity extends Activity {
         // Pre-warm memory caches once so JavascriptInterface reads never block on disk fsync
         cachedAtomicSnapshot = readFileUtf8(atomicStoreFile());
         cachedLegacyDump = readFileUtf8(legacyDumpFile());
+        SharedPreferences clipPrefs = getSharedPreferences(PREFS_CLIP, Context.MODE_PRIVATE);
+        lastOwnCopiedText = clipPrefs.getString(KEY_LAST_OWN_CLIP, "");
+        lastSeenClipTimestamp = clipPrefs.getLong(KEY_LAST_SEEN_CLIP_TS, -1L);
 
         final boolean isColdStart = (savedInstanceState == null);
         if (savedInstanceState != null) {
@@ -372,6 +380,43 @@ public class MainActivity extends Activity {
         return -1L;
     }
 
+    private void persistClipPrefs() {
+        try {
+            getSharedPreferences(PREFS_CLIP, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_OWN_CLIP, lastOwnCopiedText != null ? lastOwnCopiedText : "")
+                .putLong(KEY_LAST_SEEN_CLIP_TS, lastSeenClipTimestamp)
+                .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    static String clipPrefsName() {
+        return PREFS_CLIP;
+    }
+
+    static boolean isOwnDuelClipLabel(String labelStr) {
+        if (labelStr == null) return false;
+        return labelStr.startsWith("OR1") || labelStr.startsWith("OR2") || labelStr.startsWith("OR_BLITZ");
+    }
+
+    static boolean shouldSuppressColdExternalClip(long prevSeenTs, boolean isOwnDuelLabel) {
+        return prevSeenTs == -1L && !isOwnDuelLabel;
+    }
+
+    static boolean shouldSkipLegacyClip(String prevSig, String curSig) {
+        return curSig == null || curSig.isEmpty() || curSig.equals(prevSig);
+    }
+
+    private static String buildLegacyClipSignature(String labelStr, ClipData clip) {
+        String textPart = "";
+        if (clip != null && clip.getItemCount() > 0) {
+            CharSequence cs = clip.getItemAt(0).getText();
+            if (cs != null) textPart = cs.toString().trim();
+        }
+        return (labelStr != null ? labelStr : "") + "|" + textPart.length() + "|" + textPart.hashCode();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -384,20 +429,37 @@ public class MainActivity extends Activity {
             boolean isText = desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) || desc.hasMimeType("text/*");
             if (!isText) return;
 
+            CharSequence label = desc.getLabel();
+            String labelStr = (label != null) ? label.toString() : "";
+            boolean isOwnDuelLabel = isOwnDuelClipLabel(labelStr);
+            ClipData clip = null;
+
             if (Build.VERSION.SDK_INT >= 26) {
                 long ts = readClipTimestampCompat(desc);
                 if (ts > 0 && ts == lastSeenClipTimestamp) return;
-                if (ts > 0) lastSeenClipTimestamp = ts;
+                boolean suppressCold = shouldSuppressColdExternalClip(lastSeenClipTimestamp, isOwnDuelLabel);
+                if (ts > 0) {
+                    lastSeenClipTimestamp = ts;
+                    persistClipPrefs();
+                } else if (suppressCold) {
+                    lastSeenClipTimestamp = 0L;
+                    persistClipPrefs();
+                }
+                if (suppressCold) return;
             } else {
-                if (notifiedLegacyClipOnce) return;
-                notifiedLegacyClipOnce = true;
+                clip = cm.getPrimaryClip();
+                String sig = buildLegacyClipSignature(labelStr, clip);
+                if (shouldSkipLegacyClip(lastLegacyClipSig, sig)) return;
+                lastLegacyClipSig = sig;
+                if (shouldSuppressColdExternalClip(lastSeenClipTimestamp, isOwnDuelLabel)) {
+                    lastSeenClipTimestamp = 0L;
+                    persistClipPrefs();
+                    return;
+                }
             }
 
-            CharSequence label = desc.getLabel();
-            String labelStr = (label != null) ? label.toString() : "";
-            boolean isOwnDuelLabel = labelStr.startsWith("OR1") || labelStr.startsWith("OR_BLITZ");
             if (isOwnDuelLabel) {
-                ClipData clip = cm.getPrimaryClip();
+                if (clip == null) clip = cm.getPrimaryClip();
                 if (clip != null && clip.getItemCount() > 0) {
                     CharSequence text = clip.getItemAt(0).getText();
                     String trimmed = (text != null) ? text.toString().trim() : "";
@@ -1549,11 +1611,25 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void onStreakLockedInForProfile(final int streakDays, final String operationalYmd, final String profileName) {
+            try {
+                StreakWidgetProvider.saveStreakAndRefresh(
+                    getApplicationContext(),
+                    streakDays,
+                    operationalYmd != null ? operationalYmd : "",
+                    profileName != null ? profileName : ""
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
         public void copyGhostText(final String label, final String text) {
             final String safeLabel = (label != null && !label.isEmpty()) ? label : "OR1_GHOST";
             final String safeText = (text != null) ? text.trim() : "";
             if (safeText.isEmpty()) return;
             lastOwnCopiedText = safeText;
+            persistClipPrefs();
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -1563,7 +1639,10 @@ public class MainActivity extends Activity {
                             ClipData clip = ClipData.newPlainText(safeLabel, safeText);
                             cm.setPrimaryClip(clip);
                             long ts = readClipTimestampCompat(cm.getPrimaryClipDescription());
-                            if (ts > 0) lastSeenClipTimestamp = ts;
+                            if (ts > 0) {
+                                lastSeenClipTimestamp = ts;
+                                persistClipPrefs();
+                            }
                         }
                     } catch (Exception ignored) {
                     }
@@ -1843,6 +1922,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         isResumed = false;
+        lastLegacyClipSig = "";
         if (webView != null) {
             mainHandler.postDelayed(deferredWebViewPause, 160);
             webView.evaluateJavascript(

@@ -42,6 +42,69 @@ function triggerBoardComboFlash(kind){
     if(bw && bw.classList) bw.classList.remove('combo-ok', 'combo-hot', 'combo-bad');
   }, ms);
 }
+function syncSubRunnerState(){
+  if(S.lockIn && S.lockIn.active){
+    const cur = Array.isArray(S.lockIn.queue) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+    S.sub = {
+      kind: 'lockIn',
+      graded: !!(cur && cur.graded),
+      hideName: false,
+      endPly: S.lockInEndPly || 0,
+      timerId: S.lockIn.timerId || 0
+    };
+  } else if(S.ghostDuel && S.ghostDuel.active){
+    S.sub = {
+      kind: 'ghostDuel',
+      graded: false,
+      hideName: true,
+      endPly: 0,
+      timerId: 0,
+      isClash: !!S.ghostDuel.clash
+    };
+  } else if(S.revengeBounty){
+    S.sub = {
+      kind: 'revenge',
+      graded: false,
+      hideName: false,
+      endPly: S.revengeEndPly || 0,
+      timerId: 0
+    };
+  } else if(S.inRewindPhase){
+    S.sub = {
+      kind: 'rewind',
+      graded: false,
+      hideName: false,
+      endPly: S.rewindEndPly || 0,
+      timerId: S.rewindTimer || 0
+    };
+  } else {
+    S.sub = null;
+  }
+  return S.sub;
+}
+function isSingleLineSubRunnerActive(){
+  return !!(
+    S.inRewindPhase ||
+    (S.lockIn && S.lockIn.active) ||
+    (S.ghostDuel && S.ghostDuel.active) ||
+    S.revengeBounty ||
+    (S.sub && (S.sub.kind === 'rewind' || S.sub.kind === 'lockIn' || S.sub.kind === 'ghostDuel' || S.sub.kind === 'revenge'))
+  );
+}
+function isUngradedRun(){
+  const activeLockPip = (S.lockIn && S.lockIn.active && Array.isArray(S.lockIn.queue)) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+  return !!(
+    S.workout ||
+    S.ungradedReplay ||
+    S.spotDrill ||
+    (S.mode === 'blitz' && S.blitz && S.blitz.isDailySeed) ||
+    (S.sub && !S.sub.graded) ||
+    S.inRewindPhase ||
+    (S.ghostDuel && S.ghostDuel.active) ||
+    S.revengeBounty ||
+    (activeLockPip && !activeLockPip.graded)
+  );
+}
 function clearRewindState(){
   if(S.rewindTimer){ clearTimeout(S.rewindTimer); S.rewindTimer = 0; }
   S.inRewindPhase = false;
@@ -49,6 +112,119 @@ function clearRewindState(){
   S.rewindEndPly = 0;
   S.rewindClean = true;
   S.rewindSavedFinish = null;
+  syncSubRunnerState();
+}
+function cancelRewindToFinish(){
+  const fin = S.rewindSavedFinish;
+  const had = !!(S.inRewindPhase || S.rewindTimer);
+  clearRewindState();
+  if(!had) return false;
+  S.ungradedReplay = false;
+  S.done = true;
+  S.graded = true;
+  if(fin && S.line && fin.line && fin.line.id === S.line.id){
+    S.lastFinish = fin;
+  }
+  setMsg('Repair skipped - original finish restored.', 'info');
+  if(typeof render === 'function') render();
+  return true;
+}
+function exitActiveSubRunner(silent){
+  const hadLock = !!S.lockIn;
+  const hadGhost = !!S.ghostDuel;
+  const hadRev = !!S.revengeBounty;
+  const hadRw = !!(S.inRewindPhase || S.rewindTimer);
+  if(hadLock) exitFivePipLockIn(!!silent);
+  if(hadGhost) exitGhostDuel(!!silent);
+  if(hadRev) exitRevengeBounty(!!silent);
+  if(hadRw){
+    if(silent) clearRewindState();
+    else cancelRewindToFinish();
+  }
+  if(silent){
+    S.sub = null;
+    clearBoardComboFlash();
+  }
+  syncSubRunnerState();
+  return hadLock || hadGhost || hadRev || hadRw;
+}
+function resolveBountyStartPly(line, pk, fallbackPly, lastUser){
+  let sp = -1;
+  if(pk && line && Array.isArray(line.keys)){
+    const want = line.side === 'b' ? 1 : 0;
+    for(let i = 0; i < line.keys.length; i++){
+      if(line.keys[i] === pk && (i % 2 === want)){ sp = i; break; }
+    }
+    if(sp < 0) sp = line.keys.indexOf(pk);
+  }
+  if(sp < 0) sp = +fallbackPly || 0;
+  return Math.max(0, Math.min(lastUser, sp));
+}
+function resolveBountyFromRun(b, nowMs){
+  if(!b) return false;
+  const ts = (typeof nowMs === 'number' && Number.isFinite(nowMs)) ? nowMs : Date.now();
+  b.resolvedAt = ts;
+  const rk = b.id || ((b.gameUuid && b.pk) ? (b.gameUuid + '|' + b.pk) : '');
+  const sameBounty = x => {
+    if(!x) return false;
+    if(b.id && x.id && x.id === b.id) return true;
+    const xk = x.id || ((x.gameUuid && x.pk) ? (x.gameUuid + '|' + x.pk) : '');
+    return !!(rk && xk === rk);
+  };
+  if(typeof CC_SYNC !== 'undefined' && CC_SYNC){
+    if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
+    if(rk && !CC_SYNC.resolvedIds.includes(rk)) CC_SYNC.resolvedIds.push(rk);
+    if(Array.isArray(CC_SYNC.bounties)){
+      CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && !sameBounty(x));
+    }
+    if(typeof saveCcSync === 'function') saveCcSync();
+  }
+  if(typeof GAME_SCAN !== 'undefined' && GAME_SCAN && Array.isArray(GAME_SCAN.bounties)){
+    GAME_SCAN.bounties = GAME_SCAN.bounties.filter(x => x && !sameBounty(x));
+  }
+  if(typeof refreshGameScanAfterChange === 'function') refreshGameScanAfterChange();
+  else if(typeof renderGameScan === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN) renderGameScan();
+  return true;
+}
+function recordRivalOutcome(kind, outcome){
+  if(typeof RIVAL_REC === 'undefined' || !RIVAL_REC) return;
+  const o = outcome || {};
+  const now = (typeof o.nowMs === 'number' && Number.isFinite(o.nowMs)) ? o.nowMs : Date.now();
+  RIVAL_REC.lastRivalTs = now;
+  if(kind === 'duel'){
+    if(o.tie){
+      RIVAL_REC.duelD = (RIVAL_REC.duelD || 0) + 1;
+    } else if(o.won){
+      RIVAL_REC.duelW = (RIVAL_REC.duelW || 0) + 1;
+      RIVAL_REC.duelStreak = (RIVAL_REC.duelStreak || 0) + 1;
+      if(RIVAL_REC.duelStreak > (RIVAL_REC.duelBestStreak || 0)){
+        RIVAL_REC.duelBestStreak = RIVAL_REC.duelStreak;
+      }
+    } else {
+      RIVAL_REC.duelL = (RIVAL_REC.duelL || 0) + 1;
+      RIVAL_REC.duelStreak = 0;
+    }
+  } else if(kind === 'seed'){
+    const score = Math.max(0, Math.floor(o.score || 0));
+    const ymd = o.ymd || localDayKey();
+    if(score > (RIVAL_REC.seedBest || 0)) RIVAL_REC.seedBest = score;
+    if(RIVAL_REC.seedLastYmd !== ymd){
+      const prevYmd = (typeof prevStudyDayKey === 'function') ? prevStudyDayKey(new Date(now)) : '';
+      RIVAL_REC.seedStreak = (prevYmd && RIVAL_REC.seedLastYmd === prevYmd) ? ((RIVAL_REC.seedStreak || 0) + 1) : 1;
+      RIVAL_REC.seedLastYmd = ymd;
+    }
+    RIVAL_REC.seedLastScore = score;
+    if(typeof o.broScore === 'number' && Number.isFinite(o.broScore)){
+      if(score > o.broScore) RIVAL_REC.seedW = (RIVAL_REC.seedW || 0) + 1;
+      else if(score === o.broScore) RIVAL_REC.seedD = (RIVAL_REC.seedD || 0) + 1;
+      else RIVAL_REC.seedL = (RIVAL_REC.seedL || 0) + 1;
+    }
+  } else if(kind === 'clash'){
+    if(o.tie) RIVAL_REC.clashD = (RIVAL_REC.clashD || 0) + 1;
+    else if(o.won) RIVAL_REC.clashW = (RIVAL_REC.clashW || 0) + 1;
+    else RIVAL_REC.clashL = (RIVAL_REC.clashL || 0) + 1;
+  }
+  if(typeof saveRivalRec === 'function') saveRivalRec();
 }
 
 const userTurn=()=>{
@@ -93,7 +269,7 @@ function isSisterLine(a, b){
 }
 
 function penalizeIfDirty(){
-  if(S.workout || S.spotDrill || S.ungradedReplay || S.inRewindPhase || S.ghostDuel || S.revengeBounty) return;
+  if(isUngradedRun()) return;
   if(S.mode==='drill'&&S.line&&!S.graded&&!S.intro&&!S.extIntro&&(S.mistakes>0||S.usedHint)){
     if(S.spotOnly.has(S.line.id) && S.isFromRetry){
       S.spotOnly.delete(S.line.id); delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id];
@@ -131,7 +307,7 @@ function penalizeIfDirty(){
   }
 }
 function snapshotRunUndo(kind, key){
-  if(!S.runUndo || S.graded || S.mode!=='drill' || S.spotDrill || S.intro || S.extIntro || S.workout || !S.line) return;
+  if(!S.runUndo || S.graded || S.mode!=='drill' || S.intro || S.extIntro || isUngradedRun() || !S.line) return;
   if(kind==='posM'){
     if(!S.runUndo.posM.has(key)) S.runUndo.posM.set(key, POS_M[key] ? JSON.parse(JSON.stringify(POS_M[key])) : null);
   } else if(kind==='posErr'){
@@ -314,7 +490,7 @@ function firstUserPlyOf(){
   return ((a % 2 === 0 ? 'w' : 'b') !== S.line.side) ? (a + 1) : a;
 }
 function needsRestartConfirm(){
-  if(S.workout || S.inRewindPhase || S.ghostDuel || S.revengeBounty) return false;
+  if(S.workout || isSingleLineSubRunnerActive()) return false;
   if(!S.line || S.done || S.sandbox) return false;
   if(S.mode === 'blitz') return false;
   return (S.ply > firstUserPlyOf()) || (S.mistakes > 0) || !!S.usedHint;
@@ -322,7 +498,21 @@ function needsRestartConfirm(){
 function requestRestartLine(forceFull){
   if(!S.line || S.sandbox) return;
   if(S.workout){ restartWorkoutCard(); return; }
-  if(S.ghostDuel && S.ghostDuel.active){ startGhostDuel(S.ghostDuel); return; }
+  if(S.ghostDuel && S.ghostDuel.active){
+    if(S.ghostDuel.clash){
+      const cl = S.ghostDuel.clash;
+      startHubClash(cl.isFreshCreate ? null : {
+        matchedLines: cl.lines,
+        allMatched: true,
+        items: cl.broItems,
+        totalSlips: cl.broTotalSlips,
+        totalElapsedMs: cl.broTotalMs
+      });
+    } else {
+      startGhostDuel(S.ghostDuel);
+    }
+    return;
+  }
   if(S.revengeBounty){ startRevengeBounty(S.revengeBounty); return; }
   if(S.inRewindPhase){ clearRewindState(); S._keepUngradedReplay = true; startLine(false); return; }
   if(S.spotDrill && S.done){ startLine(true); return; }
@@ -566,6 +756,8 @@ function endBlitzRun(reason){
     if(S.blitz.score>BLITZ_REC.bestScore) BLITZ_REC.bestScore=S.blitz.score;
     if(S.blitz.maxStreak>BLITZ_REC.bestStreak) BLITZ_REC.bestStreak=S.blitz.maxStreak;
     saveBlitz();
+  } else {
+    recordRivalOutcome('seed', { score: S.blitz.score, ymd: dailyYmd, broScore, nowMs: Date.now() });
   }
   setMsg(reason+' Final score: '+S.blitz.score,'bad');
   const box=$('blitzOver');
@@ -581,7 +773,11 @@ function endBlitzRun(reason){
     const outcome = broScore !== null
       ? (S.blitz.score > broScore ? ('🏆 Beat Bro (' + S.blitz.score + ' vs ' + broScore + ')!') : (S.blitz.score === broScore ? ('🤝 Tied Bro (' + S.blitz.score + ')') : ('Bro leads (' + S.blitz.score + ' vs ' + broScore + ')')))
       : '';
+    const rTag = (typeof RIVAL_REC !== 'undefined' && RIVAL_REC)
+      ? ('Seed PB ' + (RIVAL_REC.seedBest || 0) + ' · Streak ' + (RIVAL_REC.seedStreak || 0) + 'd · vs Bro ' + (RIVAL_REC.seedW || 0) + '-' + (RIVAL_REC.seedL || 0) + '-' + (RIVAL_REC.seedD || 0))
+      : '';
     seedHtml = (outcome ? ('<div style="font-size:12.5px;color:var(--ok);margin-top:4px;font-weight:700">'+escHtml(outcome)+'</div>') : '') +
+      (rTag ? ('<div style="font-size:11px;color:var(--mute);margin-top:2px">'+escHtml(rTag)+'</div>') : '') +
       '<pre class="bh-rcpt" id="bhSeedReceipt">'+escHtml(receipt)+'</pre>' +
       '<div class="drow" style="margin-top:6px"><button id="bhShareSeedBtn" type="button" class="go">📤 Copy Bro Challenge</button><span id="bhShareTip" class="bh-copy-tip" role="status" aria-live="polite"></span></div>';
   }
@@ -1235,7 +1431,16 @@ function syncDrillPauseState(forcePause){
 function advanceNextLine(){
   if(S.workout){ advanceWorkoutCard(); return; }
   if(S.inRewindPhase || S.rewindTimer){ clearRewindState(); }
-  if(S.lockIn && S.lockIn.active){ advanceLockInPip(); return; }
+  if(S.lockIn && S.lockIn.active){
+    const curPip = Array.isArray(S.lockIn.queue) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+    if(curPip && curPip.allowSkip === false && !S.done){
+      setMsg('Complete this required Lock-In pip first (or tap ✕ Exit).', 'info');
+      if(typeof render === 'function') render();
+      return;
+    }
+    advanceLockInPip();
+    return;
+  }
   if(S.ghostDuel){ exitGhostDuel(true); }
   if(S.revengeBounty){ exitRevengeBounty(true); }
   cancelAutoNext();
@@ -1369,7 +1574,7 @@ function startLine(fresh, opts){
     S.startReason = '';
   } else if(S.revengeBounty){
     S.ungradedReplay = true;
-    const sp = Math.max(0, Math.min(lastUser, +S.revengeBounty.ply || 0));
+    const sp = resolveBountyStartPly(L, S.revengeBounty.pk, S.revengeBounty.ply, lastUser);
     jumpPly = Math.max(0, sp - 1);
     S.revengeEndPly = Math.min(L.moves.length, sp + 3);
     S.startReason = '⚔️ Revenge Bounty vs ' + (S.revengeBounty.opponentName || 'Opponent');
@@ -1383,7 +1588,8 @@ function startLine(fresh, opts){
     } else {
       S.ungradedReplay = true;
       if(activeLockPip.type === 'revenge'){
-        const sp = Math.max(0, Math.min(lastUser, +activeLockPip.slipPly || 0));
+        const bPk = (activeLockPip.bounty && activeLockPip.bounty.pk) || activeLockPip.pk || '';
+        const sp = resolveBountyStartPly(L, bPk, activeLockPip.slipPly, lastUser);
         jumpPly = Math.max(0, sp - 1);
         S.lockInEndPly = Math.min(L.moves.length, sp + 3);
       } else {
@@ -1554,8 +1760,8 @@ function step(){
   if(S.lockIn && S.lockIn.active && S.lockInEndPly > 0 && S.ply >= S.lockInEndPly){ finish(); return; }
   if(S.spotDrill && S.spotCur && S.ply >= S.spotEndPly){ finish(); return; }
   if(S.ply>=S.line.moves.length){
-    const canAutoRewind = S.mode==='drill' && !S.spotDrill && !S.workout && !S.lockIn && !S.ghostDuel && !S.revengeBounty &&
-      !S.intro && !S.extIntro && !S.ungradedReplay && !S.graded && !S.inRewindPhase &&
+    const canAutoRewind = S.mode==='drill' && !S.spotDrill && !S.workout && !isSingleLineSubRunnerActive() &&
+      !S.intro && !S.extIntro && !S.ungradedReplay && !S.graded &&
       S.plyMissed && [...S.plyMissed].some(p => p >= 4);
     if(canAutoRewind){
       const firstSlipPly = Math.min(...[...S.plyMissed].filter(p => p >= 4));
@@ -1571,33 +1777,45 @@ function step(){
       const tkRw = S.token;
       setMsg('🔒 Lock It In · 2-move repair (Ungraded)...', 'info');
       render();
-      S.rewindTimer = setTimeout(()=>{
-        S.rewindTimer = 0;
-        if(tkRw !== S.token || !S.line || S.sandbox || S.workout) return;
-        S.inRewindPhase = true;
-        S.ungradedReplay = true;
-        S.done = false;
-        S.graded = false;
-        S.rewindEndPly = endPly;
-        S.autoTo = 0;
-        S.hint = 0;
-        S.selSq = -1;
-        S.flash = -1;
-        S.lastWrong = null;
-        S.tacDiff = '';
-        S.pos = startPos();
-        S.last = null;
-        S.ply = 0;
-        for(let k = 0; k < cuePly && k < S.line.moves.length; k++){
-          const rm = S.line.moves[k];
-          S.pos = makeMove(S.pos, rm);
-          S.last = rm;
-          S.ply++;
-        }
-        setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
-        render();
-        step();
-      }, 380);
+      if(!S.lockIn){
+        S.rewindTimer = setTimeout(()=>{
+          S.rewindTimer = 0;
+          if(tkRw !== S.token || !S.line || S.sandbox || S.workout || S.lockIn || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)) return;
+          const enterRewind = () => {
+            if(tkRw !== S.token || !S.line || S.sandbox || S.workout || S.lockIn || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)) return;
+            S.inRewindPhase = true;
+            S.ungradedReplay = true;
+            S.done = false;
+            S.graded = false;
+            S.rewindEndPly = endPly;
+            S.autoTo = 0;
+            S.hint = 0;
+            S.selSq = -1;
+            S.flash = -1;
+            S.lastWrong = null;
+            S.tacDiff = '';
+            S.pos = startPos();
+            S.last = null;
+            S.ply = 0;
+            for(let k = 0; k < cuePly && k < S.line.moves.length; k++){
+              const rm = S.line.moves[k];
+              S.pos = makeMove(S.pos, rm);
+              S.last = rm;
+              S.ply++;
+            }
+            syncSubRunnerState();
+            setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+            render();
+            step();
+          };
+          if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+            deferredAdvanceFn = enterRewind;
+            deferredAdvanceToken = tkRw;
+            return;
+          }
+          enterRewind();
+        }, 380);
+      }
       return;
     }
     finish();
@@ -1644,7 +1862,7 @@ function step(){
       render();
       return;
     }
-    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.workout && !S.inRewindPhase && !S.ungradedReplay && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
+    if(S.mode==='drill' && !S.intro && !S.extIntro && !isUngradedRun() && S.plyTimeRecorded && !S.plyTimeRecorded.has(S.ply) && S.moveT0 === 0){
       S.moveT0 = Date.now(); S.movePausedMs = 0; S.moveHiddenAt = isDrillUiPaused() ? S.moveT0 : 0;
     }
     if(S.inRewindPhase){
@@ -1728,13 +1946,13 @@ function play(m, byUser){
     step();
     return;
   }
-  const isDailySeedBlitz = (S.mode==='blitz' && S.blitz && S.blitz.isDailySeed);
+  const canTrackPos = !isUngradedRun() || (S.spotDrill && !S.workout && !S.ungradedReplay && !isSingleLineSubRunnerActive() && !(S.mode === 'blitz' && S.blitz && S.blitz.isDailySeed));
   if(byUser && S.lockIn && S.lockIn.active && S.line && Array.isArray(S.line.moves) && typeof moveKeyOf === 'function'){
     if(!S.lockIn.playedPrefixes) S.lockIn.playedPrefixes = new Set();
     const pfx = S.line.moves.slice(0, S.ply + 1).map(mv => moveKeyOf(mv)).join(' ');
     if(pfx) S.lockIn.playedPrefixes.add(pfx);
   }
-  if(byUser && ((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay){
+  if(byUser && (S.mode==='drill' || S.mode==='blitz') && canTrackPos && S.line && S.line.keys && !S.intro && !S.extIntro){
     const pk=S.line.keys[S.ply];
     if(pk && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
       const now=Date.now();
@@ -1778,7 +1996,7 @@ function play(m, byUser){
   }
   if(byUser){ S.moveT0=0; S.movePausedMs=0; S.moveHiddenAt=0; }
   const quiet = !byUser && S.ply < S.autoTo - 1;
-  if(byUser && ((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && S.line.keys && !S.intro && !S.extIntro && !S.ungradedReplay && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
+  if(byUser && (S.mode==='drill' || S.mode==='blitz') && canTrackPos && S.line && S.line.keys && !S.intro && !S.extIntro && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
     const pk = S.line.keys[S.ply];
     const pe = pk && POS_ERR[pk];
     if(pe && pe.moves && Object.keys(pe.moves).length){
@@ -1812,7 +2030,7 @@ function play(m, byUser){
   step();
 }
 function jumpToPly(targetPly){
-  if(S.workout) return;
+  if(S.workout || isSingleLineSubRunnerActive()) return;
   dismissPromoModal();
   exitSandbox(true); S.altBranch=null;
   S.token++;
@@ -1863,24 +2081,105 @@ function finish(){
   if(S.ghostDuel && S.ghostDuel.active){
     S.graded = true;
     const duel = S.ghostDuel;
-    duel.active = false;
-    duel.done = true;
     const myElapsedMs = Math.max(100, nowFinish - (duel.startMs || S.lineT0 || nowFinish));
     const mySlips = missedSet.size;
-    const won = (mySlips < duel.slips) || (mySlips === duel.slips && myElapsedMs <= duel.elapsedMs);
+    if(duel.clash && Array.isArray(duel.clash.lines)){
+      const cl = duel.clash;
+      const broIt = (Array.isArray(cl.broItems) && cl.broItems[cl.idx]) ? cl.broItems[cl.idx] : null;
+      if(!Array.isArray(cl.results)) cl.results = [];
+      cl.results.push({
+        line: S.line,
+        lineId: S.line.id,
+        name: S.line.n,
+        plies: S.line.moves.length,
+        slips: mySlips,
+        elapsedMs: myElapsedMs,
+        broSlips: broIt ? (broIt.slips || 0) : 0,
+        broElapsedMs: broIt ? (broIt.elapsedMs || 0) : 0
+      });
+      if(cl.idx + 1 < cl.lines.length){
+        cl.idx++;
+        const nextIt = (Array.isArray(cl.broItems) && cl.broItems[cl.idx]) ? cl.broItems[cl.idx] : null;
+        duel.matchedLine = cl.lines[cl.idx];
+        duel.elapsedMs = nextIt ? (nextIt.elapsedMs || 0) : 0;
+        duel.slips = nextIt ? (nextIt.slips || 0) : 0;
+        duel.done = false;
+        beep('ok'); haptic(16);
+        showToast('⚔️ Clash ' + cl.idx + '/' + cl.lines.length + ' done!');
+        syncSubRunnerState();
+        startLine(false);
+        return;
+      }
+      duel.active = false;
+      duel.done = true;
+      const myTotalSlips = cl.results.reduce((a, x) => a + (x.slips || 0), 0);
+      const myTotalMs = cl.results.reduce((a, x) => a + (x.elapsedMs || 0), 0);
+      const isFreshCreate = !!cl.isFreshCreate;
+      const tie = !isFreshCreate && myTotalSlips === cl.broTotalSlips && Math.abs(myTotalMs - cl.broTotalMs) <= 200;
+      const won = isFreshCreate ? true : (!tie && ((myTotalSlips < cl.broTotalSlips) || (myTotalSlips === cl.broTotalSlips && myTotalMs < cl.broTotalMs)));
+      duel.won = won;
+      duel.tie = tie;
+      duel.myElapsedMs = myTotalMs;
+      duel.mySlips = myTotalSlips;
+      if(!isFreshCreate){
+        recordRivalOutcome('clash', { won, tie, nowMs: nowFinish });
+      }
+      const replyCode = (typeof encodeOr2ClashCode === 'function')
+        ? encodeOr2ClashCode({
+            items: cl.results.map(x => ({ line: x.line, plies: x.plies, slips: x.slips, elapsedMs: x.elapsedMs })),
+            isReply: !isFreshCreate,
+            nowMs: nowFinish
+          })
+        : '';
+      duel.replyCode = replyCode;
+      syncSubRunnerState();
+      S.planRevealed = true;
+      S.lastFinish = {
+        mode: 'ghostDuel',
+        isClash: true,
+        isFreshCreate,
+        line: S.line,
+        duel,
+        clash: cl,
+        won,
+        tie,
+        myElapsedMs: myTotalMs,
+        mySlips: myTotalSlips,
+        broElapsedMs: cl.broTotalMs || 0,
+        broSlips: cl.broTotalSlips || 0,
+        replyCode,
+        elapsedSec,
+        cleanCnt,
+        totalUser
+      };
+      if(isFreshCreate){ beep('ok'); haptic(20); setMsg('⚔️ Hub Clash ready - copy OR2 code for Bro!', 'ok'); }
+      else if(tie){ beep('ok'); haptic(18); setMsg('🤝 Hub Clash Draw!', 'info'); }
+      else if(won){ beep('ok'); haptic(20); setMsg('🏆 Won 3-Line Hub Clash vs Bro!', 'ok'); }
+      else { beep('bad'); haptic([30, 25, 30]); setMsg('👻 Bro wins Hub Clash - rematch or reply!', 'info'); }
+      render();
+      return;
+    }
+    duel.active = false;
+    duel.done = true;
+    const tie = mySlips === duel.slips && Math.abs(myElapsedMs - duel.elapsedMs) <= 200;
+    const won = !tie && ((mySlips < duel.slips) || (mySlips === duel.slips && myElapsedMs < duel.elapsedMs));
     duel.won = won;
+    duel.tie = tie;
     duel.myElapsedMs = myElapsedMs;
     duel.mySlips = mySlips;
+    recordRivalOutcome('duel', { won, tie, nowMs: nowFinish });
     const replyCode = (typeof encodeOr1GhostCode === 'function')
       ? encodeOr1GhostCode({ line: S.line, slips: mySlips, elapsedMs: myElapsedMs, isReply: true, nowMs: nowFinish })
       : '';
     duel.replyCode = replyCode;
+    syncSubRunnerState();
     S.planRevealed = true;
     S.lastFinish = {
       mode: 'ghostDuel',
       line: S.line,
       duel,
       won,
+      tie,
       myElapsedMs,
       mySlips,
       replyCode,
@@ -1888,7 +2187,8 @@ function finish(){
       cleanCnt,
       totalUser
     };
-    if(won){ beep('ok'); haptic(20); setMsg('🏆 Won Ghost Duel vs Bro!', 'ok'); }
+    if(tie){ beep('ok'); haptic(18); setMsg('🤝 Ghost Duel Draw!', 'info'); }
+    else if(won){ beep('ok'); haptic(20); setMsg('🏆 Won Ghost Duel vs Bro!', 'ok'); }
     else { beep('bad'); haptic([30, 25, 30]); setMsg('👻 Bro wins this round — rematch or reply!', 'info'); }
     render();
     return;
@@ -1899,17 +2199,7 @@ function finish(){
     const b = S.revengeBounty;
     const ok = missedSet.size === 0 && !S.usedHint;
     if(ok){
-      b.resolvedAt = nowFinish;
-      if(typeof CC_SYNC !== 'undefined' && CC_SYNC){
-        if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
-        const rk = b.id || ((b.gameUuid && b.pk) ? (b.gameUuid + '|' + b.pk) : '');
-        if(rk && !CC_SYNC.resolvedIds.includes(rk)) CC_SYNC.resolvedIds.push(rk);
-        if(Array.isArray(CC_SYNC.bounties)){
-          CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && x.id !== b.id);
-        }
-        if(typeof saveCcSync === 'function') saveCcSync();
-      }
-      if(typeof renderGameScan === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN) renderGameScan();
+      resolveBountyFromRun(b, nowFinish);
       beep('ok'); haptic(20);
       showToast('⚔️ Revenge claimed vs ' + (b.opponentName || 'Opponent') + '!');
       setMsg('⚔️ Revenge claimed vs ' + (b.opponentName || 'Opponent') + ' (ungraded).', 'ok');
@@ -1927,20 +2217,15 @@ function finish(){
   if(finishLockPip && !finishLockPip.graded){
     S.graded = true;
     const ok = missedSet.size === 0 && !S.usedHint;
-    if(finishLockPip.type === 'revenge' && finishLockPip.bounty && ok && typeof CC_SYNC !== 'undefined' && CC_SYNC){
-      const b = finishLockPip.bounty;
-      b.resolvedAt = nowFinish;
-      if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
-      if(b.id && !CC_SYNC.resolvedIds.includes(b.id)) CC_SYNC.resolvedIds.push(b.id);
-      if(Array.isArray(CC_SYNC.bounties)) CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && x.id !== b.id);
-      if(typeof saveCcSync === 'function') saveCcSync();
+    if(finishLockPip.type === 'revenge' && finishLockPip.bounty && ok){
+      resolveBountyFromRun(finishLockPip.bounty, nowFinish);
     }
-    beep('ok'); haptic(18);
+    beep(ok ? 'ok' : 'bad'); haptic(18);
     S.lastFinish = { mode: 'practice', ok, line: S.line, elapsedSec, cleanCnt, totalUser, highlights: [], newAuto: 0 };
     S.planRevealed = true;
     if(typeof renderDailyBar === 'function') renderDailyBar();
     render();
-    completeCurrentLockInPip();
+    completeCurrentLockInPip(ok);
     return;
   }
 
@@ -2226,7 +2511,8 @@ function finish(){
   }
   buildTabs(); buildSel(); render();
   if(isGradedLockInDone){
-    completeCurrentLockInPip();
+    const lockPipClean = (!S.plyMissed || S.plyMissed.size === 0) && !S.usedHint;
+    completeCurrentLockInPip(lockPipClean);
   }
 }
 
@@ -2271,7 +2557,7 @@ function altLine(m){
 }
 
 function recordMoveThinkTime(ply){
-  if(S.workout || S.mode !== 'drill' || S.intro || S.extIntro || S.spotDrill) return;
+  if(S.mode !== 'drill' || S.intro || S.extIntro || isUngradedRun()) return;
   if(!S.moveT0 || !S.plyTimeRecorded || S.plyTimeRecorded.has(ply)) return;
   const now = Date.now();
   const extraPaused = S.moveHiddenAt ? Math.max(0, now - S.moveHiddenAt) : 0;
@@ -2365,7 +2651,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       const tk0=S.token; setTimeout(()=>{ if(tk0!==S.token) return; S.flash=-1; render(); },450);
       return;
     }
-    const alt = (!S.spotDrill && !S.lockIn && !S.ghostDuel && !S.revengeBounty && !S.inRewindPhase) ? altLine(m) : null;
+    const alt = (!S.spotDrill && !isSingleLineSubRunnerActive() && !(S.mode==='blitz' && S.blitz && S.blitz.isDailySeed)) ? altLine(m) : null;
     if(alt){
       const tagTr = alt.transposed ? ' (transposed → "' : ' (branch → "';
       if(S.mode==='drill' && S.hideName && !S.done && !alt.transposed && !S.intro && !S.extIntro){
@@ -2384,7 +2670,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
           : passF(alt.line));
       const altRec = recOf(alt.line);
       const altNeedsExt = altRec.extFromPly > 0 && altRec.extFromPly < alt.line.moves.length;
-      const canAutoSwitch = !S.workout && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
+      const canAutoSwitch = !S.workout && !isSingleLineSubRunnerActive() && !(S.mode==='blitz' && S.blitz && S.blitz.isDailySeed) && ((S.mode==='blitz' && blitzPoolLines().some(x=>x.id===alt.line.id)) ||
         (S.mode==='drill' && !S.intro && !S.extIntro && !S.ungradedReplay && S.sel==='random' && altScopeOk && passSubtree(alt.line) && (!S.hideName || alt.transposed) && (!alt.transposed || (S.mistakes === 0 && !S.usedHint)) && !isNew(alt.line) && !altNeedsExt && isDue(alt.line, Date.now())));
       if(canAutoSwitch){
         S.altBranch=null;
@@ -2467,7 +2753,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
     const curFailCnt = prevFailCnt + 1;
     S.plyFailCnt[S.ply] = curFailCnt;
 
-    const canOfferMisclick = S.mode==='drill' && !S.intro && !S.extIntro && !S.spotDrill && !S.ungradedReplay &&
+    const canOfferMisclick = S.mode==='drill' && !S.intro && !S.extIntro && !isUngradedRun() &&
       !S.misclickUsed && prevFailCnt === 0 && S.hint === 0 &&
       !(S.plyHinted && S.plyHinted.has(S.ply)) && !(S.plyMissed && S.plyMissed.has(S.ply));
 
@@ -2500,6 +2786,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
     }
 
     const isDailySeedBlitz = (S.mode==='blitz' && S.blitz && S.blitz.isDailySeed);
+    const canTrackWrongPos = !isUngradedRun() || (S.spotDrill && !S.workout && !S.ungradedReplay && !isSingleLineSubRunnerActive() && !isDailySeedBlitz);
     let repeatCnt = 0, prevLast = 0;
     S.mistakes++; S.altBranch=null;
     S.comboStreak = 0;
@@ -2512,7 +2799,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
         ? diagnoseTacticalSlip(S.pos, m, exp)
         : '';
     }
-    if(((S.mode==='drill') || (S.mode==='blitz' && !isDailySeedBlitz)) && S.line && !S.ungradedReplay){
+    if((S.mode==='drill' || S.mode==='blitz') && canTrackWrongPos && S.line){
       if(S.mode==='drill' || ST[S.line.id]){
         snapshotRunUndo('pm', S.ply);
         const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,ease:2.5,due:0,lapses:0,s:0});
@@ -4752,11 +5039,19 @@ function buildFivePipLockInQueue(nowOpt){
     return true;
   };
 
-  // Pip 1: Top unresolved Chess.com Revenge Bounty (else top unresolved live lapse)
+  // Pip 1: Top unresolved bounty (GAME_SCAN.bounties -> CC_SYNC.bounties -> GAME_SCAN.lapses)
   let pip1Done = false;
+  const bountySources = [];
+  if(typeof GAME_SCAN !== 'undefined' && GAME_SCAN && Array.isArray(GAME_SCAN.bounties)){
+    bountySources.push(GAME_SCAN.bounties);
+  }
   if(typeof CC_SYNC !== 'undefined' && CC_SYNC && Array.isArray(CC_SYNC.bounties)){
-    for(let i = 0; i < CC_SYNC.bounties.length; i++){
-      const b = CC_SYNC.bounties[i];
+    bountySources.push(CC_SYNC.bounties);
+  }
+  for(let sIdx = 0; sIdx < bountySources.length && !pip1Done; sIdx++){
+    const bList = bountySources[sIdx];
+    for(let i = 0; i < bList.length; i++){
+      const b = bList[i];
       if(!b || (typeof isBountyResolved === 'function' && isBountyResolved(b))) continue;
       const line = lineById.get(b.anchorLineId);
       if(line){
@@ -4766,6 +5061,7 @@ function buildFivePipLockInQueue(nowOpt){
           allowSkip: true,
           lineId: line.id,
           line,
+          pk: b.pk || '',
           slipPly: Math.max(0, +b.ply || 0),
           bounty: b,
           label: 'Pip 1/5 · Revenge Spot'
@@ -4787,6 +5083,7 @@ function buildFivePipLockInQueue(nowOpt){
           allowSkip: true,
           lineId: line.id,
           line,
+          pk: top.pk || '',
           slipPly: Math.max(0, +top.k || 0),
           bounty: null,
           label: 'Pip 1/5 · Live Lapse'
@@ -4858,6 +5155,7 @@ function buildFivePipLockInQueue(nowOpt){
 }
 
 function exitFivePipLockIn(silent){
+  const prevTab = (S.lockIn && typeof S.lockIn.prevTab === 'number') ? S.lockIn.prevTab : null;
   if(S.lockIn && S.lockIn.timerId){
     clearTimeout(S.lockIn.timerId);
     S.lockIn.timerId = 0;
@@ -4865,15 +5163,68 @@ function exitFivePipLockIn(silent){
   const had = !!S.lockIn;
   S.lockIn = null;
   S.lockInEndPly = 0;
+  syncSubRunnerState();
   if(had && !silent){
+    if(prevTab !== null && typeof TABS !== 'undefined' && Array.isArray(TABS) && TABS.length){
+      S.tab = Math.max(0, Math.min(TABS.length - 1, prevTab));
+    }
     S.ungradedReplay = false;
     S.comboStreak = 0;
     clearBoardComboFlash();
     clearRewindState();
     setMsg('Exited 5-Pip Lock-In.', '');
+    if(typeof buildTabs === 'function') buildTabs();
+    if(typeof buildStructSel === 'function') buildStructSel();
+    if(typeof buildSel === 'function') buildSel();
     if(typeof renderDailyBar === 'function') renderDailyBar();
     startLine(true);
   }
+}
+
+function finishFivePipRun(li){
+  const queue = (li && Array.isArray(li.queue)) ? li.queue : [];
+  const rawResults = (li && Array.isArray(li.results)) ? li.results : [];
+  const reqIdxs = [];
+  queue.forEach((it, idx) => { if(it && it.allowSkip === false) reqIdxs.push(idx); });
+  const allReqDone = reqIdxs.every(idx => !!rawResults[idx]);
+  const results = rawResults.filter(Boolean);
+  const canLockStreak = results.length > 0 && allReqDone && (reqIdxs.length > 0 || results.length >= queue.length);
+  const cleanCnt = results.filter(r => r.ok).length;
+  const total = queue.length || results.length;
+  const elapsedSec = Math.max(1, Math.round((Date.now() - ((li && li.startedAtMs) || Date.now())) / 1000));
+  const prevTab = (li && typeof li.prevTab === 'number') ? li.prevTab : null;
+  const locked = canLockStreak && typeof recordDailyStreakLockIn === 'function'
+    ? recordDailyStreakLockIn()
+    : { streak: (typeof activeStreak === 'function' ? activeStreak() : 0) };
+  const streak = (locked && locked.streak) || (typeof activeStreak === 'function' ? activeStreak() : 0);
+  S.lockIn = null;
+  S.lockInEndPly = 0;
+  S.ungradedReplay = false;
+  syncSubRunnerState();
+  S.done = true;
+  S.graded = true;
+  S.planRevealed = true;
+  S.lastFinish = {
+    mode: 'fivePip',
+    line: S.line,
+    results,
+    streak,
+    elapsedSec,
+    cleanCnt,
+    total,
+    prevTab,
+    streakLocked: canLockStreak
+  };
+  beep('ok'); haptic(22);
+  if(canLockStreak){
+    showToast('🔥 Streak Locked In (' + streak + 'd)!');
+    setMsg('🔥 5-Pip Lock-In complete! Streak safe until 4 AM.', 'ok');
+  } else {
+    setMsg('5-Pip Lock-In ended (' + cleanCnt + '/' + total + ' clean).', 'info');
+  }
+  if(typeof buildTabs === 'function') buildTabs();
+  if(typeof renderDailyBar === 'function') renderDailyBar();
+  if(typeof render === 'function') render();
 }
 
 function startLockInPip(){
@@ -4881,18 +5232,13 @@ function startLockInPip(){
   if(S.lockIn.timerId){ clearTimeout(S.lockIn.timerId); S.lockIn.timerId = 0; }
   const cur = S.lockIn.queue[S.lockIn.idx];
   if(!cur || !cur.line){
-    const locked = (typeof recordDailyStreakLockIn === 'function') ? recordDailyStreakLockIn() : { streak: activeStreak() };
-    exitFivePipLockIn(true);
-    beep('ok'); haptic(22);
-    showToast('🔥 Streak Locked In (' + (locked.streak || activeStreak()) + 'd)!');
-    setMsg('🔥 5-Pip Lock-In complete! Streak safe until 4 AM.', 'ok');
-    if(typeof buildTabs === 'function') buildTabs();
-    if(typeof renderDailyBar === 'function') renderDailyBar();
-    if(typeof render === 'function') render();
+    finishFivePipRun(S.lockIn);
     return;
   }
+  S.lockIn.pipStartMs = Date.now();
   S.mode = 'drill';
   S.sel = 'random';
+  syncSubRunnerState();
   if(typeof document !== 'undefined' && document.querySelectorAll){
     document.querySelectorAll('#modeSeg button').forEach(x=>{
       x.classList.toggle('on', x.dataset.mode === 'drill');
@@ -4906,36 +5252,65 @@ function startLockInPip(){
 
 function advanceLockInPip(){
   if(!S.lockIn || !S.lockIn.active) return;
-  if(S.lockIn.timerId){ clearTimeout(S.lockIn.timerId); S.lockIn.timerId = 0; }
-  S.lockIn.idx++;
-  if(S.lockIn.idx >= S.lockIn.queue.length){
-    const locked = (typeof recordDailyStreakLockIn === 'function') ? recordDailyStreakLockIn() : { streak: activeStreak() };
-    S.lockIn = null;
-    S.lockInEndPly = 0;
-    S.ungradedReplay = false;
-    beep('ok'); haptic(22);
-    showToast('🔥 Streak Locked In (' + (locked.streak || activeStreak()) + 'd)!');
-    setMsg('🔥 5-Pip Lock-In complete! Streak safe until 4 AM.', 'ok');
-    if(typeof buildTabs === 'function') buildTabs();
-    if(typeof renderDailyBar === 'function') renderDailyBar();
-    if(typeof render === 'function') render();
+  const li = S.lockIn;
+  if(li.timerId){ clearTimeout(li.timerId); li.timerId = 0; }
+  li.idx++;
+  if(li.idx >= li.queue.length){
+    finishFivePipRun(li);
     return;
   }
   startLockInPip();
 }
 
-function completeCurrentLockInPip(){
+function armLockInAdvanceTimer(){
+  if(!S.lockIn || !S.lockIn.active) return false;
+  const li = S.lockIn;
+  if(li.timerId){ clearTimeout(li.timerId); li.timerId = 0; }
+  const tk = S.token;
+  li.timerId = setTimeout(()=>{
+    if(S.lockIn !== li || tk !== S.token || S.sandbox || S.workout || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)){
+      if(S.lockIn === li) li.timerId = 0;
+      syncSubRunnerState();
+      return;
+    }
+    li.timerId = 0;
+    const doAdv = () => {
+      if(S.lockIn !== li || tk !== S.token || S.sandbox || S.workout || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)) return;
+      advanceLockInPip();
+    };
+    if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+      deferredAdvanceFn = doAdv;
+      deferredAdvanceToken = tk;
+      return;
+    }
+    doAdv();
+  }, 520);
+  syncSubRunnerState();
+  return true;
+}
+
+function completeCurrentLockInPip(wasClean){
   if(!S.lockIn || !S.lockIn.active) return;
   const li = S.lockIn;
   if(li.timerId){ clearTimeout(li.timerId); li.timerId = 0; }
-  li.completed = Math.min(li.queue.length, (li.completed || 0) + 1);
+  const cur = Array.isArray(li.queue) ? li.queue[li.idx] : null;
+  const ok = wasClean !== undefined ? !!wasClean : (!S.plyMissed || S.plyMissed.size === 0) && !S.usedHint;
+  const sec = Math.max(1, Math.round((Date.now() - (li.pipStartMs || S.lineT0 || Date.now())) / 1000));
+  if(!Array.isArray(li.results)) li.results = [];
+  if(!li.results[li.idx]){
+    li.results[li.idx] = {
+      lineId: (cur && cur.lineId) || (S.line && S.line.id) || '',
+      name: (cur && cur.line && cur.line.n) || (S.line && S.line.n) || 'Line',
+      type: (cur && cur.type) || 'rep',
+      ok,
+      sec
+    };
+    if(ok){
+      li.completed = Math.min(li.queue.length, (li.completed || 0) + 1);
+    }
+  }
   if(typeof renderDailyBar === 'function') renderDailyBar();
-  const tk = S.token;
-  li.timerId = setTimeout(()=>{
-    if(S.lockIn !== li || tk !== S.token) return;
-    li.timerId = 0;
-    advanceLockInPip();
-  }, 520);
+  armLockInAdvanceTimer();
 }
 
 function startFivePipLockIn(){
@@ -4955,15 +5330,22 @@ function startFivePipLockIn(){
   if(S.revengeBounty) exitRevengeBounty(true);
   clearRewindState();
   S.comboStreak = 0;
+  const prevTab = S.tab;
   S.tab = 0;
+  const now = Date.now();
   S.lockIn = {
     active: true,
     queue,
     idx: 0,
     completed: 0,
     timerId: 0,
-    playedPrefixes: new Set()
+    playedPrefixes: new Set(),
+    prevTab,
+    startedAtMs: now,
+    pipStartMs: now,
+    results: []
   };
+  syncSubRunnerState();
   startLockInPip();
   return true;
 }
@@ -4994,6 +5376,7 @@ function startRevengeBounty(bounty){
   }
   if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
   S.revengeBounty = Object.assign({}, bounty, { anchorLine: line });
+  syncSubRunnerState();
   startLine(false);
   return true;
 }
@@ -5002,6 +5385,7 @@ function exitRevengeBounty(silent){
   const had = !!S.revengeBounty;
   S.revengeBounty = null;
   S.revengeEndPly = 0;
+  syncSubRunnerState();
   if(had && !silent){
     S.ungradedReplay = false;
     clearRewindState();
@@ -5059,6 +5443,102 @@ function startGhostDuel(duelObj){
   }
   if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
   S.ghostDuel = Object.assign({}, duelObj, { active: true, done: false, startMs: Date.now() });
+  delete S.ghostDuel.clash;
+  syncSubRunnerState();
+  startLine(false);
+  return true;
+}
+
+function startHubClash(clashObjOrNull){
+  const sharedGids = (typeof SHARED_BRO_GIDS !== 'undefined' && Array.isArray(SHARED_BRO_GIDS)) ? SHARED_BRO_GIDS : ['dr', 'qg', 'si', 'sd', 'fr', 'cw'];
+  let lines = [];
+  let broItems = [];
+  let broTotalMs = 0;
+  let broTotalSlips = 0;
+  let isFreshCreate = false;
+
+  if(clashObjOrNull && Array.isArray(clashObjOrNull.matchedLines)){
+    if(clashObjOrNull.allMatched === false || clashObjOrNull.matchedLines.length !== 3 || clashObjOrNull.matchedLines.some(x => !x)){
+      showToast('Hub Clash lines not found in this repertoire.');
+      return false;
+    }
+    lines = clashObjOrNull.matchedLines.slice(0, 3);
+    broItems = Array.isArray(clashObjOrNull.items) ? clashObjOrNull.items.slice(0, 3) : [];
+    broTotalMs = Number(clashObjOrNull.totalElapsedMs || 0);
+    broTotalSlips = Number(clashObjOrNull.totalSlips || 0);
+  } else {
+    isFreshCreate = true;
+    const hubs = (typeof collectGauntletHubs === 'function') ? collectGauntletHubs({ limit: 50 }) : [];
+    const sharedHubs = hubs.filter(h => h && Array.isArray(h.replies) && h.replies.length >= 3 && (sharedGids.includes(h.gid) || h.replies.filter(r => r && r.line && sharedGids.includes(r.line.gid)).length >= 3));
+    if(sharedHubs.length){
+      const pickedHub = sharedHubs[Math.floor(Math.random() * sharedHubs.length)];
+      const seen = new Set();
+      pickedHub.replies
+        .slice()
+        .sort((a, b) => (tierOf(a.line) === 'core' ? 0 : 1) - (tierOf(b.line) === 'core' ? 0 : 1))
+        .forEach(r => {
+          if(lines.length < 3 && r && r.line && sharedGids.includes(r.line.gid) && !seen.has(r.line.id)){
+            seen.add(r.line.id);
+            lines.push(r.line);
+          }
+        });
+    }
+    if(lines.length < 3){
+      const pool = ALL.filter(l => l && sharedGids.includes(l.gid) && Array.isArray(l.moves) && l.moves.length >= 4 && tierOf(l) !== 'off');
+      const basePool = (typeof getAllCompiledBaseLines === 'function')
+        ? getAllCompiledBaseLines().filter(l => l && sharedGids.includes(l.gid) && Array.isArray(l.moves) && l.moves.length >= 4)
+        : [];
+      const combined = pool.concat(basePool);
+      const seen = new Set(lines.map(x => x.id));
+      for(let i = 0; i < combined.length && lines.length < 3; i++){
+        if(!seen.has(combined[i].id)){
+          seen.add(combined[i].id);
+          lines.push(combined[i]);
+        }
+      }
+    }
+    if(lines.length < 3){
+      showToast('Need 3 shared hub lines for Hub Clash.');
+      return false;
+    }
+  }
+
+  if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+  penalizeIfDirty();
+  if(S.workout) exitWorkout(true);
+  if(S.spotDrill) exitSpotDrill();
+  if(S.lockIn) exitFivePipLockIn(true);
+  if(S.revengeBounty) exitRevengeBounty(true);
+  cancelBlitzRun();
+  exitSandbox(true);
+  clearRewindState();
+  S.comboStreak = 0;
+  S.mode = 'drill';
+  if(typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('#modeSeg button').forEach(x=>{
+      x.classList.toggle('on', x.dataset.mode === 'drill');
+      x.classList.remove('blitz-on');
+    });
+  }
+  if(typeof $ === 'function' && $('blitzHud')) $('blitzHud').style.display = 'none';
+  S.ghostDuel = {
+    active: true,
+    done: false,
+    matchedLine: lines[0],
+    elapsedMs: broItems[0] ? (broItems[0].elapsedMs || 0) : 0,
+    slips: broItems[0] ? (broItems[0].slips || 0) : 0,
+    startMs: Date.now(),
+    clash: {
+      lines,
+      idx: 0,
+      results: [],
+      broTotalMs,
+      broTotalSlips,
+      broItems,
+      isFreshCreate
+    }
+  };
+  syncSubRunnerState();
   startLine(false);
   return true;
 }
@@ -5066,6 +5546,7 @@ function startGhostDuel(duelObj){
 function exitGhostDuel(silent){
   const had = !!S.ghostDuel;
   S.ghostDuel = null;
+  syncSubRunnerState();
   if(had && !silent){
     S.ungradedReplay = false;
     S.comboStreak = 0;

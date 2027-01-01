@@ -780,9 +780,9 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 .st-wo-s{font-size:10px;color:var(--mute);font-variant-numeric:tabular-nums;margin-top:1px;overflow-wrap:anywhere}
 
 /* Combo flash rings, 5-Pip Lock-In, Duel clip bar, Chess.com Bounties & Brother Rivalry */
-#boardWrap.combo-ok{box-shadow:inset 0 0 0 1.5px rgba(16,185,129,.55),0 6px 24px rgba(0,0,0,.45)}
-#boardWrap.combo-hot{box-shadow:inset 0 0 0 2px #10b981,0 6px 24px rgba(0,0,0,.45)}
-#boardWrap.combo-bad{box-shadow:inset 0 0 0 2.5px #ef4444,0 6px 24px rgba(0,0,0,.45)}
+#boardWrap.combo-ok{box-shadow:0 0 0 2px rgba(16,185,129,.75),0 6px 24px rgba(0,0,0,.45)}
+#boardWrap.combo-hot{box-shadow:0 0 0 2.5px #10b981,0 6px 24px rgba(0,0,0,.45)}
+#boardWrap.combo-bad{box-shadow:0 0 0 2.5px #ef4444,0 6px 24px rgba(0,0,0,.45)}
 @media (prefers-reduced-motion: reduce){
   .sc-fill.red{animation:none}
   #boardWrap.combo-ok,#boardWrap.combo-hot,#boardWrap.combo-bad{transition:none}
@@ -790,7 +790,14 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 .or-pips-slot{display:inline-flex;align-items:center;gap:5px;flex:none}
 .or-pip{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.22);display:inline-block}
 .or-pip.done{background:#10b981}
+.or-pip.slip{background:#f59e0b}
 .or-pip.cur{box-shadow:0 0 0 1.5px var(--acc)}
+.fc-pip-list{display:flex;flex-direction:column;gap:3px;margin:6px 0;font-size:11.5px}
+.fc-pip-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 7px;border-radius:5px;background:var(--card)}
+.fc-pip-row .fc-pip-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.fc-pip-row .fc-pip-st{flex:none;font-variant-numeric:tabular-nums;font-weight:700}
+.fc-pip-row .fc-pip-st.ok{color:var(--ok)}
+.fc-pip-row .fc-pip-st.slip{color:#f59e0b}
 #dbExitPipBtn{background:#202733;color:#8ec5ff;border:1px solid #3d5270;border-radius:6px;padding:3px 9px;min-height:28px;font-size:11px;font-weight:600;cursor:pointer;flex:none;white-space:nowrap}
 #dbExitPipBtn:hover{border-color:var(--acc);color:var(--acc)}
 .duel-clip-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;background:rgba(77,163,255,.11);border:1px solid rgba(77,163,255,.45);border-radius:8px;padding:6px 9px;margin:3px 0 4px;font-size:11.5px;color:var(--ink)}
@@ -800,6 +807,7 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 .duel-clip-bar button.pri{background:var(--acc);color:#1b1b1b;border-color:var(--acc)}
 #dr-games .gm-cc-row{margin-top:6px}
 #dr-games .gm-cc-row button{width:100%;min-height:38px}
+.gm-plat-chips{margin-bottom:4px}
 .gm-bounty-box{background:var(--card2);border:1px solid #383f4a;border-radius:8px;padding:8px 9px;margin:6px 0}
 .gm-bounty-hd{font-size:11.5px;font-weight:700;color:var(--acc);margin-bottom:5px;letter-spacing:.15px}
 .gm-bounty-item{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid #2a3038;padding:6px 0;font-size:11.5px}
@@ -811,6 +819,7 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 .gm-kill-pill{font-size:10.5px;font-weight:600;color:var(--ok);background:rgba(47,191,113,.12);border:1px solid rgba(47,191,113,.38);border-radius:999px;padding:2px 8px;max-width:100%;overflow-wrap:anywhere}
 .bh-rcpt{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#14171b;border:1px solid #2d333b;border-radius:7px;padding:7px 9px;margin-top:6px;font-size:11.5px;color:var(--ink);line-height:1.4}
 .bh-copy-tip{font-size:11.5px;font-weight:600;color:var(--ok);align-self:center}
+.wo-rival-strip{font-size:11.5px;color:var(--mute);background:var(--card);border:1px solid #2d333b;border-radius:7px;padding:5px 8px;margin-bottom:7px;line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .wo-duel-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #woDuelInput{flex:1 1 170px;min-width:0;min-height:40px;background:#14171b;color:var(--ink);border:1px solid #3b424d;border-radius:8px;padding:7px 9px;font-size:12.5px}
 .wo-duel-row #woAcceptDuelBtn{flex:1 1 110px;width:auto}
@@ -1022,14 +1031,14 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 
 /* Coarse touch devices (>=720px, incl. landscape phones >=720px): placed after landscape so targets stay >=44px */
 @media (min-width: 720px) and (pointer: coarse){
-  .iconBtn,.modal-hd .iconBtn,.prof-pill,.tab,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,.btns button,.tb-tabs button,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.drawer input[type=text],.drawer input[type=number],.drawer select,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go,.tr-sib-pill,.tr-prev-btn,#trCompareBackBtn,#trCompareBtn,.st-tab,.st-seg-btn,.st-btns button,.st-sel,.st-hz-cram,.set-row select,.set-row button,.rep-presets button,.rm-star,.rm-seg button,.rm-exp,.rm-ltier,.rm-lbar input,.rm-lbar button,#profCustomizeBtn,.prof-add input,.prof-add button,#filt button,#structSel,#q,.act-chip,.act-pre,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,.gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,#woDuelInput,#reset,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button{min-height:44px}
+  .iconBtn,.modal-hd .iconBtn,.prof-pill,.tab,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,.btns button,.tb-tabs button,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.drawer input[type=text],.drawer input[type=number],.drawer select,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go,.tr-sib-pill,.tr-prev-btn,#trCompareBackBtn,#trCompareBtn,.st-tab,.st-seg-btn,.st-btns button,.st-sel,.st-hz-cram,.set-row select,.set-row button,.rep-presets button,.rm-star,.rm-seg button,.rm-exp,.rm-ltier,.rm-lbar input,.rm-lbar button,#profCustomizeBtn,.prof-add input,.prof-add button,#filt button,#structSel,#q,.act-chip,.act-pre,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.wo-btn,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,#woDuelInput,#woStartClashBtn,#reset,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button{min-height:44px}
   .iconBtn,.modal-hd .iconBtn,.ctl-row .pillTog,.rm-star,.rm-seg button,.st-hz-cram,.wo-chip,#treeCloseBtn,#stCloseBtn,.st-btns button,.tr-crumb,.tr-sides button,.tr-sib-pill,.tr-prev-btn{min-width:44px}
   #reset{display:inline-flex;align-items:center;padding:0 6px}
 }
 
 /* Coarse touch devices on portrait phones & narrow viewports (<720px): full >=44px modal, panel & drawer targets */
 @media (max-width: 719px) and (pointer: coarse){
-  .tb-tabs button,#workoutSheet .iconBtn,#workoutSheet .wo-btn,#workoutSheet .wo-chip,#workoutSheet .wo-chk,#woDuelInput,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#repModal .rm-exp,#repModal .rm-ltier,#repModal .rep-presets button,#repModal .rm-lbar input,#repModal .rm-lbar button,#profileModal .iconBtn,#profileModal #profCustomizeBtn,#profileModal .prof-add input,#profileModal .prof-add button,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-tab,#statsPanel .st-seg-btn,#statsPanel .st-sel,#statsPanel .st-hz-cram,#statsPanel .st-btns button,#statsPanel .set-row select,#statsPanel .set-row button,#treePanel .tree-hd button,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-item,#treePanel .tree-go,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,#treePanel #trCompareBackBtn,#treePanel #trCompareBtn,.drawer input[type=text],.drawer input[type=number],.drawer select,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.wo-sh-tog,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button,.wo-fin-btns .wo-btn,#reset,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,#filterPanel #filt button,#filterPanel #structSel,#filterPanel #q,#filterPanel .pillTog,#filterPanel .act-pre,#filterPanel .act-chip,#filterPanel .act-new input,#filterPanel .act-new select,#filterPanel .act-new button{min-height:44px}
+  .tb-tabs button,#workoutSheet .iconBtn,#workoutSheet .wo-btn,#workoutSheet .wo-chip,#workoutSheet .wo-chk,#woDuelInput,#woStartClashBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#repModal .rm-exp,#repModal .rm-ltier,#repModal .rep-presets button,#repModal .rm-lbar input,#repModal .rm-lbar button,#profileModal .iconBtn,#profileModal #profCustomizeBtn,#profileModal .prof-add input,#profileModal .prof-add button,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-tab,#statsPanel .st-seg-btn,#statsPanel .st-sel,#statsPanel .st-hz-cram,#statsPanel .st-btns button,#statsPanel .set-row select,#statsPanel .set-row button,#treePanel .tree-hd button,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-item,#treePanel .tree-go,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,#treePanel #trCompareBackBtn,#treePanel #trCompareBtn,.drawer input[type=text],.drawer input[type=number],.drawer select,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.wo-sh-tog,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button,.wo-fin-btns .wo-btn,#reset,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,#filterPanel #filt button,#filterPanel #structSel,#filterPanel #q,#filterPanel .pillTog,#filterPanel .act-pre,#filterPanel .act-chip,#filterPanel .act-new input,#filterPanel .act-new select,#filterPanel .act-new button{min-height:44px}
   #workoutSheet .iconBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#profileModal .iconBtn,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-btns button,#statsPanel .st-hz-cram,#treePanel #treeCloseBtn,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,.wo-chip{min-width:44px}
   #reset{display:inline-flex;align-items:center;padding:0 6px}
 }

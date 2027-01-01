@@ -4883,7 +4883,7 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
                 context.close()
                 raise AssertionError(msg)
 
-    page.on("dialog", lambda d: d.dismiss())
+    page.on("dialog", lambda d: d.accept() if "Reset all SRS" in d.message else d.dismiss())
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
     page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 and r.url.startswith(base_url) else None)
@@ -4924,7 +4924,25 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
     check("Phase 3 360x800 boot keeps #duelClipBar hidden, #moves <= 800, 0 overflow", boot_ok["clipHidden"] and boot_ok["mvBot"] <= 800 and boot_ok["noOvf"], str(boot_ok))
     check("Phase 3 boot zero unsolicited external API requests", len(ext_reqs) == 0, str(ext_reqs))
 
-    # 2. 5-Pip Lock-In deep-link via window.onNativeLaunchFivePipRun()
+    # 1b. Visible outer-ring check on #boardWrap.combo-ok / .combo-hot / .combo-bad (not hidden inset)
+    ring_res = page.evaluate(
+        """() => {
+            const bw = document.getElementById('boardWrap');
+            if (!bw) return { ok: false, reason: 'missing boardWrap' };
+            const results = {};
+            for (const cls of ['combo-ok', 'combo-hot', 'combo-bad']) {
+                bw.classList.remove('combo-ok', 'combo-hot', 'combo-bad');
+                bw.classList.add(cls);
+                const bs = getComputedStyle(bw).boxShadow || '';
+                results[cls] = { bs, visibleOuter: bs !== 'none' && !bs.includes('inset') };
+            }
+            bw.classList.remove('combo-ok', 'combo-hot', 'combo-bad');
+            return { ok: Object.values(results).every(x => x.visibleOuter), results };
+        }"""
+    )
+    check("Phase 3 #boardWrap.combo-ok/hot/bad render visible outer ring (no inset)", ring_res["ok"], str(ring_res))
+
+    # 2. 5-Pip Lock-In deep-link via window.onNativeLaunchFivePipRun() + exit
     lock_res = page.evaluate(
         """() => {
             window.onNativeLaunchFivePipRun();
@@ -4939,9 +4957,64 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
     check("Phase 3 onNativeLaunchFivePipRun renders .or-pips-slot progressbar with 0 overflow", lock_res["active"] and lock_res["hasSlot"] and 2 <= lock_res["pipCnt"] <= 5 and lock_res["role"] == "progressbar" and lock_res["hasExit"] and lock_res["noOvf"], str(lock_res))
     page.click("#dbExitPipBtn")
     page.wait_for_timeout(80)
-    check("Phase 3 #dbExitPipBtn exits 5-Pip Lock-In cleanly", page.evaluate("() => !S.lockIn"))
+    check("Phase 3 #dbExitPipBtn exits 5-Pip Lock-In cleanly", page.evaluate("() => !S.lockIn && !S.sub"))
 
-    # 3. Toast-free clipboard prompt + OR1 Ghost Duel (masked title -> finish card)
+    # 2b. Full 5-Pip Lock-In run with 1 slip -> amber .or-pip.slip, summary receipt & prevTab restore
+    pip_run = page.evaluate(
+        """() => {
+            S.tab = Math.min(2, Math.max(0, TABS.length - 1));
+            const startTab = S.tab;
+            if (!startFivePipLockIn()) return { ok: false, reason: 'failed start' };
+            const total = S.lockIn.queue.length;
+            let sawAmber = false;
+            for (let i = 0; i < total; i++) {
+                const li = S.lockIn;
+                if (!li) break;
+                if (i === 0) {
+                    // Record 1 slip on pip 1 so amber .or-pip.slip appears
+                    completeCurrentLockInPip(false);
+                } else {
+                    completeCurrentLockInPip(true);
+                }
+                if (li.timerId) { clearTimeout(li.timerId); li.timerId = 0; }
+                renderDailyBar();
+                if (i === 0 && document.querySelector('#dailyBar .or-pip.slip')) sawAmber = true;
+                advanceLockInPip();
+            }
+            const lf = S.lastFinish;
+            const hasDone = !!document.getElementById('fcFivePipDoneBtn');
+            const hasPin = !!document.getElementById('fcFivePipPinBtn');
+            const rows = document.querySelectorAll('#idea .fc-pip-row').length;
+            const doneBtn = document.getElementById('fcFivePipDoneBtn');
+            if (doneBtn) doneBtn.click();
+            return {
+                ok: sawAmber && lf && lf.mode === 'fivePip' && hasDone && hasPin && rows === total && S.tab === startTab && !S.lockIn,
+                sawAmber, mode: lf ? lf.mode : '', hasDone, hasPin, rows, total, restoredTab: S.tab, startTab
+            };
+        }"""
+    )
+    check("Phase 3 5-Pip Lock-In slip shows amber .or-pip.slip, emits receipt & restores prevTab", pip_run["ok"], str(pip_run))
+
+    # 2c. lf.rewindClean = false shows 'Repair done' (not 'Repair clean')
+    rw_txt_res = page.evaluate(
+        """() => {
+            const l = ALL.find(x => isQueueLine(x)) || ALL[0];
+            S.mode = 'drill'; S.line = l; S.done = true; S.graded = true; S.planRevealed = true; S.planOpen = true;
+            const b = recOf(l);
+            S.lastFinish = {
+                mode: 'drill', line: l, before: b, res: Object.assign({}, b), elapsedSec: 12,
+                cleanCnt: 3, totalUser: 4, q: 'partial', gradeReason: 'test', gradeZone: 'mid',
+                isHesitation: false, slowestMove: null, firstSlipPly: 4, lastWrong: null,
+                highlights: [], newAuto: 0, overridden: null, rewindDone: true, rewindClean: false
+            };
+            render();
+            const txt = (document.getElementById('idea') || {}).textContent || '';
+            return { hasDone: txt.includes('Repair done'), hasClean: txt.includes('Repair clean'), txt: txt.slice(0, 240) };
+        }"""
+    )
+    check("Phase 3 lf.rewindClean=false renders 'Repair done' instead of 'Repair clean'", rw_txt_res["hasDone"] and not rw_txt_res["hasClean"], str(rw_txt_res))
+
+    # 3. Toast-free clipboard prompt + OR1 Ghost Duel (played moves -> finish card)
     clip_res = page.evaluate(
         """() => {
             window.onFreshExternalClipAvailable();
@@ -4967,19 +5040,57 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
     check("Phase 3 Ghost Duel masks title and shows Beat Bro banner", ghost_mid["active"] and ghost_mid["titleMasked"] and ghost_mid["bannerVis"] and ghost_mid["noOvf"], str(ghost_mid))
     ghost_fin = page.evaluate(
         """() => {
-            let p = startPos();
-            for (let i = 0; i < S.line.moves.length; i++) p = makeMove(p, S.line.moves[i]);
-            S.pos = p;
-            S.ply = S.line.moves.length;
-            finish();
+            let guard = 0;
+            while (S.ghostDuel && S.ghostDuel.active && !S.done && guard < 80) {
+                guard++;
+                const mv = S.line && S.line.moves && S.line.moves[S.ply];
+                if (!mv) break;
+                if (userTurn()) attemptMove(mv.from, mv.to, mv.promo);
+                else play(mv, false);
+            }
+            const rv = (typeof RIVAL_REC !== 'undefined' && RIVAL_REC) ? RIVAL_REC : {};
+            const played = (rv.duelW || 0) + (rv.duelL || 0) + (rv.duelD || 0);
             return {
+                guard,
+                done: !!(S.done && S.lastFinish && S.lastFinish.mode === 'ghostDuel'),
                 hasReply: !!document.getElementById('fcCopyReplyDuelBtn'),
                 hasRematch: !!document.getElementById('fcRematchDuelBtn'),
+                played,
                 noOvf: document.documentElement.scrollWidth <= window.innerWidth + 1
             };
         }"""
     )
-    check("Phase 3 Ghost Duel Finish Card renders reply & rematch buttons with 0 overflow", ghost_fin["hasReply"] and ghost_fin["hasRematch"] and ghost_fin["noOvf"], str(ghost_fin))
+    check("Phase 3 played Ghost Duel finishes cleanly via attemptMove & records RIVAL_REC", ghost_fin["done"] and ghost_fin["guard"] > 0 and ghost_fin["hasReply"] and ghost_fin["hasRematch"] and ghost_fin["played"] >= 1 and ghost_fin["noOvf"], str(ghost_fin))
+
+    # 3b. OR2: 3-Line Hub Clash launch, play all 3 lines, verify finish receipt & OR2 clip detection
+    clash_res = page.evaluate(
+        """() => {
+            const started = startHubClash(null);
+            if (!started) return { ok: false, reason: 'startHubClash failed' };
+            let steps = 0;
+            let linesSeen = new Set();
+            while (S.ghostDuel && S.ghostDuel.active && steps < 250) {
+                steps++;
+                if (S.line && S.line.id) linesSeen.add(S.line.id);
+                const mv = S.line && S.line.moves && S.line.moves[S.ply];
+                if (!mv) break;
+                if (userTurn()) attemptMove(mv.from, mv.to, mv.promo);
+                else play(mv, false);
+            }
+            const lf = S.lastFinish;
+            const code = lf && lf.replyCode ? lf.replyCode : '';
+            const decoded = (typeof decodeOr2ClashCode === 'function' && code) ? decodeOr2ClashCode(code) : null;
+            const hasReply = !!document.getElementById('fcCopyReplyDuelBtn');
+            const hasRematch = !!document.getElementById('fcRematchDuelBtn');
+            const clipOk = decoded && decoded.allMatched && window.onGhostClipDetected(code);
+            hideDuelClipBar();
+            return {
+                ok: !!(lf && lf.isClash && code.startsWith('OR2:') && decoded && decoded.allMatched && hasReply && hasRematch && clipOk && linesSeen.size === 3),
+                steps, linesCnt: linesSeen.size, codePrefix: code.slice(0, 6), hasReply, hasRematch, clipOk: !!clipOk
+            };
+        }"""
+    )
+    check("Phase 3 OR2 3-Line Hub Clash plays 3 lines, emits OR2 code & renders receipt", clash_res["ok"], str(clash_res))
 
     # 4. Daily Bro Seed (60s) Blitz HUD & receipt
     daily_res = page.evaluate(
@@ -4997,8 +5108,9 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
     check("Phase 3 Daily Bro Seed Blitz renders Bro HUD, receipt & #bhShareSeedBtn with 0 overflow", daily_res["isDaily"] and "Bro:" in daily_res["hudTxt"] and daily_res["hasShare"] and daily_res["hasRcpt"] and daily_res["noOvf"], str(daily_res))
     page.evaluate("() => { cancelBlitzRun(); S.mode = 'drill'; startLine(true); }")
 
-    # 5. Mocked Chess.com sync via #gmChessComBtn -> #gmBountyBox + Revenge Bounty launch
+    # 5. Mocked Lichess + Chess.com dual sync -> All | Lichess | Chess.com chips, #gmBountyBox & Revenge launch
     page.unroute("**/api.chess.com/**", _block_ext)
+    page.unroute("**/lichess.org/api/**", _block_ext)
     cc_pgn_sample = page.evaluate(
         """() => {
             const sc = ALL.find(l => l.gid === 'sc' && l.side === 'w' && l.sans.length >= 14 && tierOf(l) === 'core');
@@ -5039,7 +5151,8 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
             const kSans = sc.sans.slice(0, 12);
             return {
                 lapse: `[Event "Live Chess"]\\n[White "BroE2E"]\\n[Black "Rival1400"]\\n[Result "0-1"]\\n[TimeControl "300"]\\n\\n${toPgn(lSans)} 0-1\\n`,
-                kill: `[Event "Live Chess"]\\n[White "BroE2E"]\\n[Black "Victim1100"]\\n[Result "1-0"]\\n[TimeControl "300"]\\n\\n${toPgn(kSans)} 1-0\\n`
+                kill: `[Event "Live Chess"]\\n[White "BroE2E"]\\n[Black "Victim1100"]\\n[Result "1-0"]\\n[TimeControl "300"]\\n\\n${toPgn(kSans)} 1-0\\n`,
+                liLapse: `[Event "Rated Blitz game"]\\n[Site "https://lichess.org/e2eli001"]\\n[UTCDate "2026.12.25"]\\n[UTCTime "12:00:00"]\\n[White "LiE2E"]\\n[Black "LiRival1350"]\\n[Result "0-1"]\\n[TimeControl "300+0"]\\n\\n${toPgn(lSans)} 0-1\\n`
             };
         }"""
     )
@@ -5067,27 +5180,142 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
         }
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
+    def _mock_li(route):
+        route.fulfill(status=200, content_type="application/x-chess-pgn", body=cc_pgn_sample["liLapse"])
+
     page.route("**/api.chess.com/**", _mock_cc)
+    page.route("**/lichess.org/api/**", _mock_li)
     page.click('.tb-tabs button[data-dr="games"]')
     page.fill("#gmUser", "BroE2E")
     page.click("#gmChessComBtn")
     page.wait_for_function("() => !!document.getElementById('gmBountyBox')")
+    page.fill("#gmUser", "LiE2E")
+    page.click("#gmFetchBtn")
+    page.wait_for_function("() => typeof GAME_CACHE !== 'undefined' && GAME_CACHE.games && GAME_CACHE.games.some(g => g.src === 'li') && GAME_CACHE.games.some(g => g.src === 'cc')")
+
     cc_res = page.evaluate(
         """() => {
             const box = document.getElementById('gmBountyBox');
             const out = document.getElementById('gmOut');
             const nestedSecHd = box ? box.querySelectorAll('.gm-sec-hd').length : -1;
+            const headsDirect = out ? [...out.querySelectorAll('.gm-sec-hd')].every(h => h.parentElement === out) : false;
             const bountyBtns = box ? box.querySelectorAll('[data-cc-bounty]').length : 0;
             const killPills = box ? box.querySelectorAll('.gm-kill-pill').length : 0;
+            const platChips = document.querySelectorAll('#gmFilterRow [data-gmp]').length;
+            const topRowHasPlat = !!document.querySelector('#dr-games .gm-top-row [data-gmp]');
             const noOvf = document.documentElement.scrollWidth <= window.innerWidth + 1 && out.scrollWidth <= out.clientWidth + 2;
-            return { nestedSecHd, bountyBtns, killPills, noOvf };
+            const hasLi = GAME_CACHE.games.some(g => g.src === 'li');
+            const hasCc = GAME_CACHE.games.some(g => g.src === 'cc');
+            return { nestedSecHd, headsDirect, bountyBtns, killPills, platChips, topRowHasPlat, hasLi, hasCc, noOvf };
         }"""
     )
-    check("Phase 3 Chess.com #gmBountyBox renders bounties & kills without .gm-sec-hd and 0 overflow", cc_res["nestedSecHd"] == 0 and cc_res["bountyBtns"] >= 1 and cc_res["killPills"] >= 1 and cc_res["noOvf"], str(cc_res))
+    check(
+        "Phase 3 dual Lichess+Chess.com sync keeps both caches, direct .gm-sec-hd, .gm-plat-chips outside .gm-top-row & 0 overflow",
+        cc_res["nestedSecHd"] == 0 and cc_res["headsDirect"] and cc_res["bountyBtns"] >= 1 and cc_res["killPills"] >= 1 and cc_res["platChips"] == 3 and not cc_res["topRowHasPlat"] and cc_res["hasLi"] and cc_res["hasCc"] and cc_res["noOvf"],
+        str(cc_res),
+    )
+
+    page.click('#gmFilterRow [data-gmp="li"]')
+    page.wait_for_timeout(80)
+    li_flt_ok = page.evaluate("() => getGmFilter().platform === 'li' && GAME_SCAN && GAME_SCAN.games >= 1 && document.documentElement.scrollWidth <= window.innerWidth + 1")
+    check("Phase 3 Lichess platform filter chip works with 0 overflow", li_flt_ok)
+    page.click('#gmFilterRow [data-gmp="cc"]')
+    page.wait_for_timeout(80)
+    cc_flt_ok = page.evaluate("() => getGmFilter().platform === 'cc' && GAME_SCAN && GAME_SCAN.games >= 1 && !!document.getElementById('gmBountyBox')")
+    check("Phase 3 Chess.com platform filter chip shows Chess.com bounties", cc_flt_ok)
+    page.click('#gmFilterRow [data-gmp="all"]')
+    page.wait_for_timeout(80)
+
     page.click('#gmBountyBox [data-cc-bounty="0"]')
     page.wait_for_timeout(120)
-    rev_res = page.evaluate("() => ({ active: !!S.revengeBounty, banner: (document.getElementById('startHintBar').textContent || '').includes('Revenge vs') })")
-    check("Phase 3 clicking Revenge launches Revenge Bounty banner", rev_res["active"] and rev_res["banner"], str(rev_res))
+    rev_res = page.evaluate("() => ({ active: !!S.revengeBounty, subKind: S.sub ? S.sub.kind : '', banner: (document.getElementById('startHintBar').textContent || '').includes('Revenge vs') })")
+    check("Phase 3 clicking Revenge launches Revenge Bounty banner", rev_res["active"] and rev_res["subKind"] == "revenge" and rev_res["banner"], str(rev_res))
+
+    # 6. Mid-mode switchProfile() and resetAllSrsData() cleanup
+    cleanup_res = page.evaluate(
+        """() => {
+            startFivePipLockIn();
+            S.lastOwnSharedCode = 'OR1:TEST_OWN_CODE';
+            switchProfile('yatta');
+            const afterSwitch = !S.lockIn && !S.ghostDuel && !S.revengeBounty && !S.inRewindPhase && !S.sub && S.lastOwnSharedCode === '';
+            startFivePipLockIn();
+            resetAllSrsData();
+            const afterReset = !S.lockIn && !S.ghostDuel && !S.revengeBounty && !S.inRewindPhase && !S.sub;
+            switchProfile('nara');
+            return { afterSwitch, afterReset };
+        }"""
+    )
+    check("Phase 3 switchProfile() & resetAllSrsData() clear active sub-runners & S.lastOwnSharedCode", cleanup_res["afterSwitch"] and cleanup_res["afterReset"], str(cleanup_res))
+
+    # 7. Coarse-pointer >=44px target checks across 360x800, 820x1180, 800x360 + single-row .gm-top-row at 820x1180
+    for cw, ch in [(360, 800), (820, 1180), (800, 360)]:
+        cctx = browser.new_context(viewport={"width": cw, "height": ch}, has_touch=True, is_mobile=True)
+        cp = cctx.new_page()
+        cp.on("dialog", lambda d: d.dismiss())
+        cp.on("pageerror", lambda e: errors.append(f"coarse {cw}x{ch}: {e}"))
+        cp.route("**/lichess.org/api/**", lambda r: r.abort())
+        cp.route("**/api.chess.com/**", lambda r: r.abort())
+        cp.goto(base_url, wait_until="domcontentloaded")
+        cp.wait_for_function("() => document.querySelectorAll('#board .sq').length === 64")
+        cp.evaluate("() => { if (typeof SHOW_FIRST_LAUNCH !== 'undefined' && SHOW_FIRST_LAUNCH) { const p = document.querySelector('#profList [data-pid=\"nara\"]'); if (p) p.click(); } }")
+        cp.wait_for_timeout(120)
+        cres = cp.evaluate(
+            """() => {
+                const hOf = sel => {
+                    const el = document.querySelector(sel);
+                    return el ? Math.round(el.getBoundingClientRect().height * 10) / 10 : -1;
+                };
+                // Measure Games drawer controls & .gm-bounty-item button
+                const gmBtn = document.querySelector('.tb-tabs button[data-dr="games"]');
+                if (gmBtn) gmBtn.click();
+                const gmPlatH = [...document.querySelectorAll('#gmFilterRow .gm-chip')].map(b => Math.round(b.getBoundingClientRect().height * 10) / 10);
+                const topRow = document.querySelector('#dr-games .gm-top-row');
+                const topBtns = topRow ? [...topRow.querySelectorAll('input,button')].filter(e => getComputedStyle(e).display !== 'none') : [];
+                const topRowSingleLine = topBtns.length >= 2 && topBtns.every(e => Math.abs(e.getBoundingClientRect().top - topBtns[0].getBoundingClientRect().top) <= 6);
+                const prevCc = CC_SYNC.bounties;
+                const prevScan = GAME_SCAN;
+                GAME_SCAN = null;
+                CC_SYNC.bounties = [{ id: 'coarse-b1', opponentName: 'CoarseBot', egoCopy: 'vs CoarseBot', expectedSan: 'Nf3', anchorLineId: ALL[0].id, ply: 2 }];
+                renderGameScan();
+                const bountyBtnH = hOf('.gm-bounty-item button');
+                CC_SYNC.bounties = prevCc;
+                GAME_SCAN = prevScan;
+                const gmOutEl = document.getElementById('gmOut');
+                if (gmOutEl && !GAME_SCAN) { gmOutEl.style.display = 'none'; gmOutEl.innerHTML = ''; }
+                if (gmBtn) gmBtn.click();
+
+                // Measure #dbExitPipBtn
+                startFivePipLockIn();
+                const exitPipH = hOf('#dbExitPipBtn');
+                exitFivePipLockIn(true);
+
+                // Measure .duel-clip-bar button
+                window.onFreshExternalClipAvailable();
+                const clipBtnH = hOf('.duel-clip-bar button');
+                hideDuelClipBar();
+
+                // Measure #woDuelInput & #woStartClashBtn inside #workoutSheet
+                openWorkoutSheet();
+                const woInpH = hOf('#woDuelInput');
+                const woClashH = hOf('#woStartClashBtn');
+                closeWorkoutSheet();
+
+                const noOvf = document.documentElement.scrollWidth <= window.innerWidth + 1;
+                return { gmPlatH, bountyBtnH, topRowSingleLine, exitPipH, clipBtnH, woInpH, woClashH, noOvf };
+            }"""
+        )
+        ok_coarse = (
+            all(h >= 43.5 for h in cres["gmPlatH"]) and len(cres["gmPlatH"]) >= 3
+            and cres["bountyBtnH"] >= 43.5
+            and cres["exitPipH"] >= 43.5
+            and cres["clipBtnH"] >= 43.5
+            and cres["woInpH"] >= 43.5
+            and cres["woClashH"] >= 43.5
+            and cres["noOvf"]
+            and (cw < 640 or cres["topRowSingleLine"])
+        )
+        check(f"Phase 3 coarse {cw}x{ch} >=44px targets, 0 overflow" + (" & single-row .gm-top-row" if cw >= 640 else ""), ok_coarse, str(cres))
+        cctx.close()
 
     check("Phase 3 suite zero pageerror", len(errors) == 0, str(errors))
     check("Phase 3 suite zero HTTP >=400", len(bad_http) == 0, str(bad_http))

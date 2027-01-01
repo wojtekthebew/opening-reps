@@ -708,6 +708,8 @@ function exploreGap(prefix, side, gid){
   if(typeof exitWorkout === 'function') exitWorkout(true);
   if(typeof clearCurveballTimers === 'function') clearCurveballTimers();
   if(typeof exitSpotDrill === 'function') exitSpotDrill();
+  if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
+  else if(typeof exitRivalryAndLockInModes === 'function') exitRivalryAndLockInModes();
   if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
   if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
   cancelBlitzRun();

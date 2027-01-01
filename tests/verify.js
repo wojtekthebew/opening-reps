@@ -14504,6 +14504,7 @@ test('Phase 3 Step 1: pentatonic combo, 250ms tempo, misclick restore, 4-ply rew
 
     try {
       SHOW_FIRST_LAUNCH = false;
+      if ($('profileModal')) $('profileModal').style.display = 'none';
       // 1. beepCombo clamps cleanly across streak counts without throwing
       let comboAudioOk = true;
       try {
@@ -14770,6 +14771,8 @@ test('Phase 3 Step 4: Daily Seeded Blitz cross-profile determinism, OR1 FNV-1a r
     const tamperRejected = decodeOr1GhostCode(chars.join('')) === null;
 
     // Self-copy suppression on window.onGhostClipDetected
+    SHOW_FIRST_LAUNCH = false;
+    if ($('profileModal')) $('profileModal').style.display = 'none';
     S.lastOwnSharedCode = code;
     const selfSuppressed = window.onGhostClipDetected(code) === false;
     S.lastOwnSharedCode = '';
@@ -14788,6 +14791,696 @@ test('Phase 3 Step 4: Daily Seeded Blitz cross-profile determinism, OR1 FNV-1a r
     return { rcptOk, roundTripOk, tamperRejected, selfSuppressed, externalAccepted, dailyIsoOk };
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'Phase 3 Step 4 failed: ' + k));
+});
+
+test('v38 JVM: StreakWidgetProvider profile subtitle & MainActivity clip prefs, OR2 label, cold-launch & API<26 helpers', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_v38_jvm_'));
+  try {
+    const driverPath = path.join(tmpDir, 'V38NativeDriver.java');
+    const driverSrc = `package com.nara.openingreps;
+
+import android.content.Context;
+import java.lang.reflect.Method;
+
+public class V38NativeDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("FAILED: " + msg);
+    }
+    public static void main(String[] args) throws Exception {
+        // StreakWidgetProvider profile key, sanitizer, subtitle formatter, and 3/4-arg overloads
+        check("profile_name".equals(StreakWidgetProvider.KEY_PROFILE), "KEY_PROFILE constant");
+        check("".equals(StreakWidgetProvider.sanitizeProfileName(null)), "null profile -> empty");
+        check("Nara".equals(StreakWidgetProvider.sanitizeProfileName("  Nara  ")), "trim profile");
+        String longName = "VeryLongChessProfileName12345";
+        String sanLong = StreakWidgetProvider.sanitizeProfileName(longName);
+        check(sanLong.length() <= 16 && sanLong.endsWith("\\u2026"), "long profile capped with ellipsis");
+        check("90s Lock-In Ready".equals(StreakWidgetProvider.formatWidgetSub("90s Lock-In Ready", "")), "empty profile omits separator");
+        check("Streak safe until 4 AM \\u00B7 Yatta".equals(StreakWidgetProvider.formatWidgetSub("Streak safe until 4 AM", "Yatta")), "profile appended to subtitle");
+        Method m3 = StreakWidgetProvider.class.getMethod("saveStreakAndRefresh", Context.class, int.class, String.class);
+        Method m4 = StreakWidgetProvider.class.getMethod("saveStreakAndRefresh", Context.class, int.class, String.class, String.class);
+        check(m3 != null && m4 != null, "3-arg and 4-arg saveStreakAndRefresh must exist");
+
+        // MainActivity clip prefs, OR2 label recognition, cold external suppression, API < 26 skip logic
+        check("or_clip_prefs".equals(MainActivity.clipPrefsName()), "PREFS_CLIP must be or_clip_prefs");
+        check(MainActivity.isOwnDuelClipLabel("OR1_GHOST"), "OR1 recognized");
+        check(MainActivity.isOwnDuelClipLabel("OR2_CLASH"), "OR2 recognized");
+        check(MainActivity.isOwnDuelClipLabel("OR_BLITZ_DAILY"), "OR_BLITZ recognized");
+        check(!MainActivity.isOwnDuelClipLabel("https://lichess.org"), "external label not own duel");
+        check(!MainActivity.isOwnDuelClipLabel(null), "null label not own duel");
+
+        check(MainActivity.shouldSuppressColdExternalClip(-1L, false), "cold external clip must be suppressed");
+        check(!MainActivity.shouldSuppressColdExternalClip(-1L, true), "cold OR1/OR2/OR_BLITZ clip must NOT be suppressed");
+        check(!MainActivity.shouldSuppressColdExternalClip(0L, false), "warm external clip must NOT be suppressed");
+        check(!MainActivity.shouldSuppressColdExternalClip(12345L, false), "seeded external clip must NOT be suppressed");
+
+        check(MainActivity.shouldSkipLegacyClip("a", "a"), "same API<26 sig skipped");
+        check(!MainActivity.shouldSkipLegacyClip("a", "b"), "changed API<26 sig fires");
+        check(!MainActivity.shouldSkipLegacyClip("", "a"), "post-onPause empty sig fires");
+        check(MainActivity.shouldSkipLegacyClip("a", ""), "empty current sig skipped");
+
+        // Bridge exposes both onStreakLockedIn and onStreakLockedInForProfile
+        Class<?> bridgeCls = Class.forName("com.nara.openingreps.MainActivity$AndroidBridge");
+        Method bm2 = bridgeCls.getMethod("onStreakLockedIn", int.class, String.class);
+        Method bm3 = bridgeCls.getMethod("onStreakLockedInForProfile", int.class, String.class, String.class);
+        check(bm2 != null && bm3 != null, "both streak bridge methods must exist");
+
+        System.out.println("V38_JVM_OK");
+    }
+}
+`;
+    fs.writeFileSync(driverPath, driverSrc, 'utf8');
+    const { classesDir, androidJar } = ensureMainActivityCompiled();
+    execFileSync('javac', ['-cp', `${classesDir}:${androidJar}`, '-d', tmpDir, driverPath], { stdio: 'pipe', timeout: 15000 });
+    const out = execFileSync('java', ['-cp', `${tmpDir}:${classesDir}:${androidJar}`, 'com.nara.openingreps.V38NativeDriver'], { encoding: 'utf8', timeout: 15000 });
+    assert(out.includes('V38_JVM_OK'), 'V38NativeDriver did not print V38_JVM_OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v38 Storage: dual-platform GAME_CACHE (150 li + 150 cc), sanitization, RIVAL_REC schema/exclusion/quota-skip, REPLACE & profile widget sync', async () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = await env.eval(`(async () => {
+    const baseTs = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const mk = (id, src, ts, extra) => Object.assign({
+      id, src, ts, endTimeSec: Math.floor(ts / 1000), side: 'w', speed: 'blitz', rated: true,
+      oppName: 'Opp_' + id, oppElo: 1400, score: 1, isWin: true, initSec: 300, incSec: 0,
+      sans: ['e4', 'e5', 'Nf3', 'Nc6'], clk: null
+    }, extra || {});
+
+    // 1. Cross-platform retention: 160 li + 160 cc -> 150 li + 150 cc = 300 total
+    clearGameCache();
+    const liBatch = Array.from({ length: 160 }, (_, i) => mk('li_' + i, 'li', baseTs + i * 1000));
+    const ccBatch = Array.from({ length: 160 }, (_, i) => mk('cc_' + i, 'cc', baseTs + 500000 + i * 1000));
+    const mLi = mergeGamesIntoCache(liBatch, 'LiAlice', { src: 'li' });
+    const mCc = mergeGamesIntoCache(ccBatch, 'CcBob', { src: 'cc' });
+    const dualCountsOk = mLi.total === 150 && mLi.srcTotal === 150 &&
+      mCc.total === 300 && mCc.srcTotal === 150 && mCc.added === 150 &&
+      GAME_CACHE.users.li === 'LiAlice' && GAME_CACHE.users.cc === 'CcBob' &&
+      GAME_CACHE.newestTsBySrc.li === baseTs + 159000 &&
+      GAME_CACHE.newestTsBySrc.cc === baseTs + 500000 + 159000;
+
+    // 2. Switching cc username replaces ONLY cc games, preserving all 150 li games
+    const mCcSwitch = mergeGamesIntoCache([mk('cc_new_1', 'cc', baseTs + 900000)], 'CcCarol', { src: 'cc' });
+    const liPreserved = GAME_CACHE.games.filter(g => g.src === 'li').length === 150 &&
+      GAME_CACHE.games.filter(g => g.src === 'cc').length === 1 &&
+      mCcSwitch.total === 151 && mCcSwitch.srcTotal === 1 &&
+      GAME_CACHE.users.li === 'LiAlice' && GAME_CACHE.users.cc === 'CcCarol' &&
+      GAME_CACHE.newestTsBySrc.li === baseTs + 159000;
+
+    // 3. loadStorage() sanitization on GAME_CACHE + gmFilter.platform validation
+    const dirtyCache = {
+      user: 'LiAlice',
+      users: { li: 'LiAlice', cc: 'CcCarol' },
+      newestTs: 0,
+      games: [
+        mk('bad_src', 'bogus', baseTs + 1000, {
+          oppName: 'X'.repeat(90),
+          uuid: 'U'.repeat(140),
+          endTimeSec: 'not_a_num',
+          isWin: 1
+        })
+      ]
+    };
+    localStorage.setItem(pKey('gameCache'), JSON.stringify(dirtyCache));
+    localStorage.setItem(pKey('prefs'), JSON.stringify({ gmFilter: { platform: 'cc', speeds: ['blitz'] } }));
+    loadPrefsForProfile();
+    const platPrefOk = S.gmFilter.platform === 'cc';
+    localStorage.setItem(pKey('prefs'), JSON.stringify({ gmFilter: { platform: 'invalid_plat' } }));
+    loadPrefsForProfile();
+    const badPlatRejected = S.gmFilter.platform === 'all';
+    loadStorage();
+    const sg = GAME_CACHE.games[0];
+    const cacheSanOk = GAME_CACHE.games.length === 1 && sg.src === 'li' &&
+      sg.oppName.length === 48 && sg.uuid.length === 100 && sg.endTimeSec === 0 && sg.isWin === true;
+
+    // 4. RIVAL_REC schema (<= 512B), sanitization, REPS_V4 & native snapshot exclusion
+    const defR = defaultRivalRec();
+    const sanR = sanitizeRivalRec({ duelW: 5.9, duelL: -2, seedLastYmd: '2027-02-31', seedBest: 11, extraEvil: 'x', lastRivalTs: 1790000000123 });
+    const rivalSchemaOk = defR.v === 1 && JSON.stringify(defR).length <= 512 &&
+      sanR.duelW === 5 && sanR.duelL === 0 && sanR.seedLastYmd === '' &&
+      sanR.seedBest === 11 && sanR.lastRivalTs === 1790000000123 &&
+      !Object.prototype.hasOwnProperty.call(sanR, 'extraEvil') &&
+      Object.keys(sanR).length === 17;
+    RIVAL_REC = Object.assign(defaultRivalRec(), { duelW: 9, seedBest: 14, clashW: 2 });
+    saveRivalRec();
+    flushDirtyStorageNow();
+    const v4 = encodeSave();
+    const snap = buildNativeSnapshotPayload();
+    const rivalExclOk = !v4.includes('duelW') && !v4.includes('rivalRec') && !snap.includes('.rivalRec');
+
+    // 5. Quota-skip + warning toast on gameCache, ccSync, rehearsal, and rivalRec
+    const toasts = [];
+    const origToast = window.showToast;
+    const origSet = localStorage.setItem.bind(localStorage);
+    window.showToast = msg => { toasts.push(String(msg)); };
+    localStorage.setItem = (k, v) => {
+      if (k.endsWith('.gameCache') || k.endsWith('.ccSync') || k.endsWith('.rehearsal') || k.endsWith('.rivalRec')) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSet(k, v);
+    };
+    let quotaSkipOk = false;
+    try {
+      saveGameCache(); saveCcSync(); saveRehearsal(); saveRivalRec();
+      flushDirtyStorageNow();
+      quotaSkipOk = !DIRTY_STORE.has('gameCache') && !DIRTY_STORE.has('ccSync') &&
+        !DIRTY_STORE.has('rehearsal') && !DIRTY_STORE.has('rivalRec') &&
+        toasts.length >= 4 && toasts.every(t => t.includes('Warning:'));
+    } finally {
+      localStorage.setItem = origSet;
+      window.showToast = origToast;
+    }
+
+    // 6. syncNativeStreakWidget prefers onStreakLockedInForProfile(streak, ymd, profName)
+    const widgetCalls = [];
+    SHOW_FIRST_LAUNCH = false;
+    const ymdToday = localDayKey(new Date());
+    DAILY_STAT = { day: ymdToday, streak: 7, lastGoalDay: ymdToday, bypassDay: '', bonusDay: '', bonusNew: 0, snap: null, avgSec: 50 };
+    window.AndroidBridge = {
+      onStreakLockedIn(st, ymd) { widgetCalls.push({ fn: 'legacy', st, ymd }); },
+      onStreakLockedInForProfile(st, ymd, pn) { widgetCalls.push({ fn: 'prof', st, ymd, pn }); }
+    };
+    syncNativeStreakWidget(Date.now());
+    const profWidgetOk = widgetCalls.length === 1 && widgetCalls[0].fn === 'prof' &&
+      widgetCalls[0].st === 7 && widgetCalls[0].pn === 'Nara';
+
+    // 7. applySavePayload() REPLACE resets REHEARSAL_LOG, resets/recomputes CC_SYNC, and calls syncNativeStreakWidget()
+    REHEARSAL_LOG = [{ id: 'x', slipPly: 2, clean: true, ts: Date.now() }];
+    CC_SYNC = Object.assign(defaultCcSync(), { user: 'OldCc', resolvedIds: ['stale_id'] });
+    GAME_CACHE = defaultGameCache();
+    ST = { sc_potter_bb4: { reps: 2, ivl: 3, ease: 2.5, due: Date.now(), lapses: 0, s: 1, state: 'review', step: 0, seen: 1, S: 3, D: 5, lastRev: Date.now() - DAY } };
+    const origConfirm = window.confirm;
+    window.confirm = (msg) => String(msg).includes('Confirm REPLACE');
+    widgetCalls.length = 0;
+    const replacePayload = 'REPS_V4:' + btoa(unescape(encodeURIComponent(JSON.stringify({
+      v: 4, profile: currentProfile(), ts: Date.now(), st: {}, daily: { day: ymdToday, streak: 12, lastGoalDay: ymdToday }
+    }))));
+    let replaceOk = false;
+    try {
+      await applySavePayload(replacePayload);
+      replaceOk = REHEARSAL_LOG.length === 0 && CC_SYNC.resolvedIds.length === 0 &&
+        widgetCalls.some(c => c.fn === 'prof' && c.st === 12);
+    } finally {
+      window.confirm = origConfirm;
+    }
+
+    return { dualCountsOk, liPreserved, platPrefOk, badPlatRejected, cacheSanOk, rivalSchemaOk, rivalExclOk, quotaSkipOk, profWidgetOk, replaceOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Storage failed: ' + k));
+});
+
+test('v38 Games/PGN: parseClkSec validation, Daily 1/259200, 60-ply cap, draws, reps.cc.* cleanup/6-mo cap/force/6h seal & Lichess bounties', async () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = await env.eval(`(async () => {
+    // 1. parseClkSec supports H:MM:SS(.d) and MM:SS(.d) with mm<60 && ss<60 validation
+    const clkOk = parseClkSec('[%clk 4:32]') === 272 &&
+      parseClkSec('[%clk 1:04:32.5]') === 3872.5 &&
+      parseClkSec('[%clk 0:04:59.5]') === 299.5 &&
+      parseClkSec('[%clk 99:99]') === null &&
+      parseClkSec('[%clk 0:60:00]') === null &&
+      parseClkSec('[%clk 0:05:60]') === null;
+
+    // 2. Daily 1/259200 -> speed: 'daily' and no false hesitations
+    const tcDaily = parsePgnTimeControl('1/259200', 'Daily Game');
+    const dailyTcOk = tcDaily.speed === 'daily' && tcDaily.initSec === 0 && tcDaily.incSec === 0;
+
+    // 3. 60-ply PGN compact game + replayCompactSans 60-ply cap + src/oppName/endTimeSec/isWin
+    const legalSans = [];
+    const cycle = ['Nf3', 'Nf6', 'Ng1', 'Ng8'];
+    for (let i = 0; i < 64; i++) legalSans.push(cycle[i % 4]);
+    const moveParts = [];
+    for (let i = 0; i < legalSans.length; i += 2) {
+      moveParts.push((Math.floor(i / 2) + 1) + '. ' + legalSans[i] + (legalSans[i + 1] ? ' ' + legalSans[i + 1] : ''));
+    }
+    const pgn60 = '[Event "Rated Blitz"]\\n[Site "https://lichess.org/Ab12Cd34"]\\n[White "LiHero"]\\n[Black "OppName42"]\\n[Result "1-0"]\\n[TimeControl "300+0"]\\n[UTCDate "2026.12.20"]\\n[UTCTime "10:00:00"]\\n\\n' + moveParts.join(' ') + ' 1-0\\n';
+    const parsed60 = parsePgnToCompactGames(pgn60, 'LiHero');
+    const rep60 = replayCompactSans(legalSans);
+    const ply60Ok = parsed60.length === 1 && parsed60[0].sans.length === 60 &&
+      rep60.moves.length === 60 && parsed60[0].src === 'li' &&
+      parsed60[0].oppName === 'OppName42' && parsed60[0].isWin === true && parsed60[0].endTimeSec > 0;
+
+    // 4. Chess.com 6-month pruning, force refresh on sealed month, 6h seal grace, draw results, rated:false
+    const ccSamplePgn = '[Event "Daily Chess"]\\n[Site "https://www.chess.com/game/daily/123"]\\n[White "CcUser"]\\n[Black "DrawOpp"]\\n[Result "1/2-1/2"]\\n[TimeControl "1/259200"]\\n[UTCDate "2026.11.15"]\\n[UTCTime "12:00:00"]\\n\\n1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Bc5 5. Nb3 Bb6 6. Nc3 Nf6 1/2-1/2\\n';
+    // Seed 7 old months
+    for (let m = 1; m <= 7; m++) {
+      const mm = String(m).padStart(2, '0');
+      localStorage.setItem('reps.cc.ccuser.2026_' + mm, JSON.stringify({ sealed: true, fetchedAtMs: 1000 + m, games: [] }));
+    }
+    let ccFetchCnt = 0;
+    window.fetch = async (url, init) => {
+      ccFetchCnt++;
+      if (init && init.headers) throw new Error('Custom headers forbidden');
+      return {
+        ok: true, status: 200,
+        async json() {
+          return {
+            games: [{
+              uuid: 'cc-draw-1', rules: 'chess', rated: false, end_time: 1794744000, pgn: ccSamplePgn,
+              white: { username: 'CcUser', rating: 1200, result: 'repetition' },
+              black: { username: 'DrawOpp', rating: 1210, result: 'repetition' }
+            }]
+          };
+        }
+      };
+    };
+    const monthEndNov = Date.UTC(2026, 11, 1) - 1;
+    // Within 6h grace period -> NOT sealed yet
+    const withinGrace = await fetchChessComMonthArchive('ccuser', 2026, 11, { nowMs: monthEndNov + 2 * 3600 * 1000 });
+    const graceOk = withinGrace.sealed === false &&
+      withinGrace.games[0].speed === 'daily' &&
+      withinGrace.games[0].rated === false &&
+      withinGrace.games[0].score === 0.5 &&
+      withinGrace.games[0].isWin === false;
+    // After 6h grace period -> sealed
+    const afterGrace = await fetchChessComMonthArchive('ccuser', 2026, 11, { nowMs: monthEndNov + 7 * 3600 * 1000, force: true });
+    const sealedOk = afterGrace.sealed === true;
+    // Force refreshes sealed month
+    const cBeforeForce = ccFetchCnt;
+    await fetchChessComMonthArchive('ccuser', 2026, 11, { nowMs: monthEndNov + 8 * 3600 * 1000, force: true });
+    const forceRefreshedOk = ccFetchCnt === cBeforeForce + 1;
+    // 6-month cache cap
+    let ccKeysCount = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('reps.cc.')) ccKeysCount++;
+    }
+    const sixMonthCapOk = ccKeysCount <= 6;
+
+    // 5. clearGameCache deletes all reps.cc.* keys
+    clearGameCache();
+    let ccKeysAfterClear = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('reps.cc.')) ccKeysAfterClear++;
+    }
+    const clearDeletesCcKeys = ccKeysAfterClear === 0;
+
+    // 6. Lichess-only player gets bounties & kills + platform filter + bySrc counts
+    const scLine = ALL.find(l => l.gid === 'sc' && l.side === 'w' && l.sans.length >= 14 && tierOf(l) === 'core');
+    ST[scLine.id] = { reps: 2, ivl: 5, S: 5, D: 5, ease: 2.5, due: Date.now() - 1000, lastRev: Date.now() - 5 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    const liKillGame = {
+      id: 'li_kill_1', uuid: 'li_kill_1', src: 'li', ts: Date.now() - 3600000, endTimeSec: Math.floor((Date.now() - 3600000) / 1000),
+      side: 'w', speed: 'daily', rated: true, oppName: 'LiVictim', oppElo: 1300, score: 1, isWin: true,
+      initSec: 0, incSec: 0, sans: scLine.sans.slice(0, 12), clk: [100, 100, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    };
+    const ccOtherGame = Object.assign({}, liKillGame, { id: 'cc_other_1', uuid: 'cc_other_1', src: 'cc', speed: 'blitz' });
+    GAME_CACHE = defaultGameCache();
+    mergeGamesIntoCache([liKillGame], 'LiOnlyUser', { src: 'li' });
+    recomputeCcBountiesFromCache();
+    const liOnlyKillsOk = CC_SYNC.kills.length >= 1 && CC_SYNC.kills[0].src === 'li';
+    const scanAll = analyzeGames([liKillGame, ccOtherGame], 'LiOnlyUser', { speeds: ['blitz', 'rapid'], platform: 'all' });
+    const scanLi = analyzeGames([liKillGame, ccOtherGame], 'LiOnlyUser', { speeds: ['blitz', 'rapid'], platform: 'li' });
+    const platFilterOk = scanAll.games === 2 && scanAll.bySrc.li === 1 && scanAll.bySrc.cc === 1 &&
+      scanAll.hesitations.size === 0 && scanLi.games === 1 && scanLi.bySrc.cc === 0;
+
+    return { clkOk, dailyTcOk, ply60Ok, graceOk, sealedOk, forceRefreshedOk, sixMonthCapOk, clearDeletesCcKeys, liOnlyKillsOk, platFilterOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Games/PGN failed: ' + k));
+});
+
+test('v38 Bounties: pure Core win hitTrapNode=false, trap-exclusive=true, transposition anchorPly, Core priority & isBountyResolved live proof', () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = env.eval(`(() => {
+    const nowMs = Date.now();
+    const endSec = Math.floor((nowMs - 86400000) / 1000);
+    const endMs = endSec * 1000;
+
+    // 1. Find a trap line sharing early opening moves with a Core line
+    const coreLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.k !== 'p' && l.side === 'w' && l.sans.length >= 12);
+    if (!coreLine) return { foundCore: false };
+    const pureCoreWin = {
+      id: 'core_win_1', uuid: 'core_win_1', src: 'cc', ts: endMs, endTimeSec: endSec,
+      side: 'w', oppName: 'OppA', oppElo: 1200, score: 1, isWin: true,
+      sans: coreLine.sans.slice(0, 12)
+    };
+    const coreRes = extractBountiesAndKills([pureCoreWin], 'Player', nowMs);
+    const pureCoreNotTrap = coreRes.kills.length === 1 && coreRes.kills[0].hitTrapNode === false;
+
+    // 2. Trap-exclusive move win sets hitTrapNode = true
+    const trapLine = ALL.find(l => isActiveLine(l) && (tierOf(l) === 'trap' || l.k === 'p') && l.sans.length >= 12 && (() => {
+      const parity = l.side === 'b' ? 1 : 0;
+      for (let ply = parity; ply < Math.min(12, l.moves.length); ply += 2) {
+        const pk = l.keys[ply], mk = moveKeyOf(l.moves[ply]);
+        const hasCoreSameMove = ALL.some(c => isActiveLine(c) && tierOf(c) === 'core' && c.k !== 'p' && c.side === l.side && c.keys && c.keys[ply] === pk && c.moves && moveKeyOf(c.moves[ply]) === mk);
+        if (!hasCoreSameMove) return true;
+      }
+      return false;
+    })());
+    let trapExclusiveOk = false;
+    if (trapLine) {
+      const trapWin = {
+        id: 'trap_win_1', uuid: 'trap_win_1', src: 'cc', ts: endMs, endTimeSec: endSec,
+        side: trapLine.side, oppName: 'TrapVictim', oppElo: 1200, score: 1, isWin: true,
+        sans: trapLine.sans.slice(0, 12)
+      };
+      const tRes = extractBountiesAndKills([trapWin], 'Player', nowMs);
+      trapExclusiveOk = tRes.kills.length === 1 && tRes.kills[0].hitTrapNode === true;
+    }
+
+    // 3. Transposition anchorPly (7) vs gamePly (11), Core priority, and no false ST.lastRev resolution
+    ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; CC_SYNC = defaultCcSync();
+    const qgCore = ALL.find(l => isActiveLine(l) && l.id === 'qg_5bf4' && l.side === 'b' && tierOf(l) === 'core' && l.moves.length >= 8);
+    if (!qgCore) return { foundQgCore: false };
+    // lastRev is AFTER endMs to explicitly guard against bare ST.lastRev resolving game bounties!
+    ST[qgCore.id] = { reps: 3, ivl: 5, S: 5, D: 5, ease: 2.5, due: nowMs - 1000, lastRev: nowMs - 1000, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+    const trSans = ['Nf3', 'Nf6', 'Ng1', 'Ng8', 'd4', 'd5', 'c4', 'e6', 'Nf3', 'Nf6', 'Nc3'];
+    let tp = startPos();
+    for (let i = 0; i < trSans.length; i++) tp = makeMove(tp, parseSAN(tp, trSans[i]));
+    const tpKey = posKey(tp);
+    const expMks = new Set();
+    ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && l.side === 'b' && l.keys && l.keys.includes(tpKey))
+      .forEach(l => {
+        const idx = l.keys.indexOf(tpKey);
+        if (idx >= 0 && l.moves[idx]) expMks.add(moveKeyOf(l.moves[idx]));
+      });
+    let devMv = null;
+    for (let r = 0; r < 64 && !devMv; r++) {
+      const pc = tp.b[r];
+      if (!pc || colorOf(pc) !== 'b') continue;
+      for (let t = 0; t < 64 && !devMv; t++) {
+        const mv = userMove(tp, r, t);
+        if (mv && !expMks.has(moveKeyOf(mv))) devMv = mv;
+      }
+    }
+    trSans.push(moveToSAN(tp, devMv));
+    tp = makeMove(tp, devMv);
+    while (trSans.length < 14) {
+      let nx = null;
+      for (let r = 0; r < 64 && !nx; r++) {
+        const pc = tp.b[r];
+        if (!pc || colorOf(pc) !== tp.turn) continue;
+        for (let t = 0; t < 64 && !nx; t++) {
+          const mv = userMove(tp, r, t);
+          if (mv) nx = mv;
+        }
+      }
+      if (!nx) break;
+      trSans.push(moveToSAN(tp, nx));
+      tp = makeMove(tp, nx);
+    }
+    const trGame = { id: 'tr_b_1', uuid: 'tr_b_1', src: 'cc', ts: endMs, endTimeSec: endSec, side: 'b', oppName: 'TrOpp', oppElo: 1400, score: 0, isWin: false, sans: trSans };
+    const trRes = extractBountiesAndKills([trGame], 'Player', nowMs);
+    const hasCoreAnchor = trRes.bounties.length === 1 &&
+      tierOf(ALL.find(l => l.id === trRes.bounties[0].anchorLineId)) === 'core' &&
+      trRes.bounties[0].ply === 7 &&
+      trRes.bounties[0].gamePly === 11;
+
+    // 4. isBountyResolved rejects bare ST.lastRev, rejects mismatched POS_M / newer POS_ERR, accepts 3/3 POS_ERR
+    const b = trRes.bounties[0];
+    const rejectsBareStLastRev = b ? (isBountyResolved(b) === false) : false;
+    POS_M[b.pk] = { ok: 1, last: endMs + 1000, bad: 0, mv: '0-1' }; // wrong move key!
+    const rejectsMismatchedPm = isBountyResolved(b) === false;
+    POS_M[b.pk] = { ok: 1, last: endMs + 1000, bad: 0 };
+    POS_ERR[b.pk] = { streak: 0, lastOk: 0, moves: { [b.playedSan]: { cnt: 1, last: endMs + 2000, first: endMs + 2000 } } };
+    const rejectsNewerDrillErr = isBountyResolved(b) === false;
+    delete POS_M[b.pk];
+    POS_ERR[b.pk] = { streak: 3, lastOk: endMs + 5000, moves: { [b.playedSan]: { cnt: 1, last: endMs + 2000, first: endMs + 2000 } } };
+    const acceptsThreeStreak = isBountyResolved(b) === true;
+
+    return { pureCoreNotTrap, trapExclusiveOk, hasCoreAnchor, rejectsBareStLastRev, rejectsMismatchedPm, rejectsNewerDrillErr, acceptsThreeStreak };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Bounties failed: ' + k));
+});
+
+test('v38 Rivalry & Synthesis: OR2 codec validation, OR1 compat, OR-20270231-5 null, synthesizeMovePurpose pins & synthesizeFallbackPlan', () => {
+  const env = createAppEnv({ profile: 'yatta' });
+  const res = env.eval(`(() => {
+    // 1. Calendar validation rejects Feb 31
+    const feb31Null = parseDailyBlitzChallengeCode('OR-20270231-5') === null;
+    const validLeap = parseDailyBlitzChallengeCode('OR-20280229-5');
+    const leapOk = !!(validLeap && validLeap.ymd === '2028-02-29');
+
+    // 2. OR2 encode/decode across 3 distinct lines (including inactive Scotch 'sc' line)
+    const base = getAllCompiledBaseLines();
+    const l1 = base.find(l => l.gid === 'sc' && l.moves.length >= 6);
+    const l2 = base.find(l => l.gid === 'dr' && l.moves.length >= 6);
+    const l3 = base.find(l => l.gid === 'qg' && l.moves.length >= 6);
+    const or2 = encodeOr2ClashCode({
+      items: [
+        { line: l1, slips: 0, elapsedMs: 4120 },
+        { line: l2, slips: 1, elapsedMs: 6530 },
+        { line: l3, slips: 0, elapsedMs: 3200 }
+      ],
+      isReply: true,
+      nowMs: Date.UTC(2027, 0, 1)
+    });
+    const dec = decodeOr2ClashCode(or2);
+    const or2RoundTripOk = !!(or2.startsWith('OR2:') && dec && dec.version === 2 &&
+      dec.isClash === true && dec.isReply === true && dec.allMatched === true &&
+      dec.totalSlips === 1 && Math.abs(dec.totalElapsedMs - 13850) <= 30 &&
+      dec.matchedLines[0].id === l1.id && dec.matchedLines[1].id === l2.id && dec.matchedLines[2].id === l3.id);
+
+    // 3. OR2 tamper, trailing bytes, dup hash, and unmatched-3rd-line rejection
+    const tampered = or2.split('');
+    tampered[10] = tampered[10] === 'A' ? 'B' : 'A';
+    const tamperNull = decodeOr2ClashCode(tampered.join('')) === null;
+
+    const fullBytes = base64UrlToBytesOr(or2.slice(4));
+    const bodyWithExtra = new Uint8Array(fullBytes.length - 2 + 1);
+    bodyWithExtra.set(fullBytes.subarray(0, fullBytes.length - 2), 0);
+    bodyWithExtra[bodyWithExtra.length - 1] = 0x00;
+    const sumEx = fnv1a16Or(bodyWithExtra);
+    const fullEx = new Uint8Array(bodyWithExtra.length + 2);
+    fullEx.set(bodyWithExtra, 0);
+    fullEx[bodyWithExtra.length] = (sumEx >>> 8) & 0xFF;
+    fullEx[bodyWithExtra.length + 1] = sumEx & 0xFF;
+    const trailingNull = decodeOr2ClashCode('OR2:' + bytesToBase64UrlOr(fullEx)) === null;
+
+    const dupRejectedOnEncode = encodeOr2ClashCode({
+      items: [{ line: l1, slips: 0, elapsedMs: 1000 }, { line: l1, slips: 0, elapsedMs: 1000 }, { line: l2, slips: 0, elapsedMs: 1000 }]
+    }) === '';
+
+    const fakeLine = { side: 'w', moves: [{ from: 12, to: 28 }, { from: 52, to: 36 }, { from: 1, to: 18 }, { from: 57, to: 42 }, { from: 11, to: 27 }] };
+    const or2Unmatched = encodeOr2ClashCode({
+      items: [{ line: l1, slips: 0, elapsedMs: 2000 }, { line: l2, slips: 0, elapsedMs: 2000 }, { line: fakeLine, slips: 0, elapsedMs: 2000 }]
+    });
+    const decUnmatched = decodeOr2ClashCode(or2Unmatched);
+    const unmatchedRejected = !!(decUnmatched && decUnmatched.allMatched === false && decUnmatched.matchedLines[2] === null);
+
+    // 4. OR1 backward compatibility
+    const or1 = encodeOr1GhostCode({ line: l1, slips: 0, elapsedMs: 5000, nowMs: Date.UTC(2027, 0, 1) });
+    const dec1 = decodeOr1GhostCode(or1);
+    const or1CompatOk = !!(dec1 && dec1.version === 1 && dec1.matchedLine && dec1.matchedLine.id === l1.id);
+
+    // 5. synthesizeMovePurpose() pin accuracy, castling, straight ASCII <= 90 chars
+    const pinPos = parseFEN('rnbqk2r/pppp1ppp/5n2/2b1p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4');
+    // Move not a pin (e.g. Bc4)
+    const bc4Msg = synthesizeMovePurpose(pinPos, parseSAN(pinPos, 'Bc4'), null, 6);
+    // True king pin: White Bb5 pinning Black Nc6 to Ke8
+    const pinPos2 = parseFEN('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3');
+    const bb5Msg = synthesizeMovePurpose(pinPos2, parseSAN(pinPos2, 'Bb5'), null, 4);
+    const pinPos3 = parseFEN('r1bqkbnr/ppp2ppp/2np4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4');
+    const truePinMsg = synthesizeMovePurpose(pinPos3, parseSAN(pinPos3, 'Bb5'), null, 6);
+    const castlePos = parseFEN('rnbqk2r/pppp1ppp/5n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4');
+    const ooMsg = synthesizeMovePurpose(castlePos, parseSAN(castlePos, 'O-O'), null, 6);
+    const nonAsciiRe = /[^\\x20-\\x7E]/;
+    const synthOk = !bc4Msg.toLowerCase().includes('pin') &&
+      !bb5Msg.toLowerCase().includes('pins') &&
+      truePinMsg.toLowerCase().includes('pin') &&
+      ooMsg.toLowerCase().includes('castles kingside') &&
+      [bc4Msg, bb5Msg, truePinMsg, ooMsg].every(s => s.length > 0 && s.length <= 90 && !nonAsciiRe.test(s));
+
+    // 6. synthesizeFallbackPlan() is read-only & produces 4 straight-ASCII fields
+    const noPlanLine = Object.assign({}, l1);
+    delete noPlanLine.p;
+    const beforeStr = JSON.stringify(noPlanLine);
+    const fp = synthesizeFallbackPlan(noPlanLine);
+    const planOk = JSON.stringify(noPlanLine) === beforeStr &&
+      !Object.prototype.hasOwnProperty.call(noPlanLine, 'p') &&
+      ['g', 'b', 'r', 'w'].every(k => typeof fp[k] === 'string' && fp[k].length > 0 && !nonAsciiRe.test(fp[k]));
+
+    return { feb31Null, leapOk, or2RoundTripOk, tamperNull, trailingNull, dupRejectedOnEncode, unmatchedRejected, or1CompatOk, synthOk, planOk };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Rivalry/Synthesis failed: ' + k));
+});
+
+test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, overrideLastGrade windows, #next/jumpToPly/altLine/Back guards, 5-Pip Lock-In receipt, switchProfile & ghostDuel Draw', () => {
+  const env = createAppEnv({ profile: 'nara' });
+  const res = env.eval(`(() => {
+    const timers = new Map();
+    let tSeq = 900;
+    const origST = window.setTimeout, origCT = window.clearTimeout;
+    const origNow = Date.now;
+    let fakeNow = Date.UTC(2027, 0, 1, 12, 0, 0);
+    window.setTimeout = (fn, ms) => { const id = tSeq++; timers.set(id, { fn, ms }); return id; };
+    window.clearTimeout = (id) => { timers.delete(id); };
+    Date.now = () => fakeNow;
+
+    const snap6 = () => JSON.stringify({ ST, POS_M, POS_ERR, REVLOG, BLITZ_REC, WORKOUT_REC });
+    const stepGameplayTimers = () => {
+      const batch = [...timers.entries()].filter(([, v]) => v.ms !== 380 && v.ms !== 520 && v.ms < 4000);
+      batch.forEach(([id, v]) => { timers.delete(id); v.fn(); });
+      return batch.length;
+    };
+    const pickWrongNonAlt = () => {
+      for (let r = 0; r < 64; r++) {
+        const p = S.pos.b[r];
+        if (p && colorOf(p) === S.pos.turn) {
+          for (let t = 0; t < 64; t++) {
+            const mv = userMove(S.pos, r, t);
+            if (mv && moveKeyOf(mv) !== moveKeyOf(S.line.moves[S.ply]) && !altLine(mv)) return mv;
+          }
+        }
+      }
+      return null;
+    };
+    const playLineToEnd = (makeOneSlipAtPly) => {
+      let slipped = false;
+      let guard = 0;
+      while (S.ply < S.line.moves.length && !S.done && guard++ < 80) {
+        if (userTurn()) {
+          if (!slipped && makeOneSlipAtPly >= 0 && S.ply >= makeOneSlipAtPly) {
+            const bad = pickWrongNonAlt();
+            if (bad) { attemptMove(bad.from, bad.to, bad.promo); slipped = true; continue; }
+          }
+          const m = S.line.moves[S.ply];
+          attemptMove(m.from, m.to, m.promo);
+        }
+        if (!stepGameplayTimers() && !userTurn()) break;
+      }
+      return slipped;
+    };
+
+    try {
+      SHOW_FIRST_LAUNCH = false;
+      if ($('profileModal')) $('profileModal').style.display = 'none';
+      RIVAL_REC = defaultRivalRec();
+
+      // 1. Setup lines for 5-Pip Lock-In (graded due line at >= 10 plies so slip at ply >= 4 triggers rewind!)
+      const longCore = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.side === 'w' && l.moves.length >= 10);
+      ST[longCore.id] = { reps: 3, ivl: 6, S: 6, D: 5, ease: 2.5, due: fakeNow - 3600000, lastRev: fakeNow - 6 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+      S.tab = Math.max(0, TABS.findIndex(t => t.gid === longCore.gid));
+      const origTab = S.tab;
+
+      // 2. Start 5-Pip Lock-In; verify prevTab saved, S.sub synced, #next blocked on allowSkip:false pip, jumpToPly blocked
+      startFivePipLockIn();
+      const liActiveOk = !!(S.lockIn && S.lockIn.active && S.sub && S.sub.kind === 'lockIn' && S.lockIn.prevTab === origTab);
+      const jumpBlockedInLockIn = (() => {
+        const pBefore = S.ply;
+        jumpToPly(Math.max(0, S.ply - 2));
+        return S.ply === pBefore;
+      })();
+      let nextBlockedOk = true;
+      const curPip = S.lockIn.queue[S.lockIn.idx];
+      if (curPip && curPip.allowSkip === false) {
+        const idxBefore = S.lockIn.idx;
+        advanceNextLine();
+        nextBlockedOk = S.lockIn.idx === idxBefore;
+      }
+
+      // 3. Play through all 5-Pip Lock-In pips, making 1 slip on the graded due line (ply >= 4)
+      let pipGuard = 0;
+      let sawRewindCleanFalse = false;
+      while (S.lockIn && S.lockIn.active && pipGuard++ < 10) {
+        const p = S.lockIn.queue[S.lockIn.idx];
+        const shouldSlip = p && p.graded && !sawRewindCleanFalse && S.line && S.line.moves.length >= 10;
+        const slipped = playLineToEnd(shouldSlip ? 4 : -1);
+        const rwT = [...timers.entries()].find(([, v]) => v.ms === 380);
+        if (rwT) { timers.delete(rwT[0]); rwT[1].fn(); }
+        if (slipped && S.lastFinish && S.lastFinish.rewindClean === false) sawRewindCleanFalse = true;
+        // Also verify Back during rewind cancels cleanly
+        if (S.inRewindPhase) {
+          const backOk = window.__handleAndroidBack() === true && !S.inRewindPhase;
+          if (slipped && S.lastFinish && S.lastFinish.rewindClean === false) sawRewindCleanFalse = true;
+          if (!backOk) break;
+        }
+        const advT = [...timers.entries()].find(([, v]) => v.ms === 520);
+        if (advT) { timers.delete(advT[0]); advT[1].fn(); }
+        else if (S.lockIn && S.lockIn.active) break;
+      }
+      const fivePipReceiptOk = !!(S.lastFinish && S.lastFinish.mode === 'fivePip' &&
+        Array.isArray(S.lastFinish.results) && S.lastFinish.results.length >= 1 &&
+        S.lastFinish.prevTab === origTab);
+      if (S.lockIn) exitFivePipLockIn();
+      else {
+        if (typeof render === 'function') render();
+        const doneBtn = $('fcFivePipDoneBtn');
+        if (doneBtn && typeof doneBtn.onclick === 'function') doneBtn.onclick();
+        else if (S.lastFinish && typeof S.lastFinish.prevTab === 'number') {
+          S.tab = Math.max(0, Math.min(TABS.length - 1, S.lastFinish.prevTab));
+        }
+      }
+      const prevTabRestoredOk = S.tab === origTab;
+
+      // 4. overrideLastGrade() inside 380ms rewind window clears rewind state
+      S.mode = 'drill'; S.startMode = 'full'; S.sel = longCore.id;
+      ST[longCore.id].due = fakeNow - 3600000;
+      startLine(true);
+      playLineToEnd(4);
+      const has380 = [...timers.values()].some(v => v.ms === 380);
+      overrideLastGrade('easy', { now: fakeNow });
+      const ovrClearsRewindOk = has380 && !S.inRewindPhase && !(S.sub && S.sub.kind === 'rewind');
+
+      // 5. Daily Seed altLine() blocked & 6-store byte-equality across ungraded runners
+      const before6Seed = snap6();
+      const ch = parseDailyBlitzChallengeCode('OR-20270101-5');
+      startDailySeedBlitz(ch);
+      const seedUngradedOk = isUngradedRun() === true;
+      const seedAltBlocked = (() => {
+        if (!S.line || !S.line.moves.length) return false;
+        while (!userTurn() && S.ply < S.line.moves.length) stepGameplayTimers();
+        if (!userTurn()) return false;
+        const pk = posKey(S.pos);
+        const expMk = moveKeyOf(S.line.moves[S.ply]);
+        const ents = (ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[S.line.side] && ACTIVE_POS_INDEX[S.line.side].get(pk)) || [];
+        const altEnt = ents.find(e => moveKeyOf(e.move) !== expMk);
+        let altMv = altEnt ? altEnt.move : null;
+        if (!altMv) altMv = pickWrongNonAlt();
+        if (!altMv) return false;
+        const origId = S.line.id;
+        const m0 = S.mistakes;
+        attemptMove(altMv.from, altMv.to, altMv.promo);
+        return S.line.id === origId && !S.altBranch && S.mistakes === m0 + 1;
+      })();
+      endBlitzRun('Time!');
+      const seedIsolatedOk = snap6() === before6Seed;
+
+      // 6. ghostDuel full playthrough + <= 200ms Draw + 6-store isolation (except RIVAL_REC)
+      const duelLine = getAllCompiledBaseLines().find(l => l.gid === 'sc' && l.side === 'w' && l.moves.length >= 6);
+      const before6Duel = snap6();
+      const rDuelBefore = RIVAL_REC.duelD || 0;
+      const duelStart = startGhostDuel({
+        matchedLine: duelLine, slips: 0, elapsedMs: 5000, side: duelLine.side, rawCode: 'OR1:TEST'
+      });
+      const duelSubOk = duelStart && isUngradedRun() === true && S.sub && S.sub.kind === 'ghostDuel';
+      const duelJumpBlocked = (() => { const p0 = S.ply; jumpToPly(0); return S.ply === p0; })();
+      fakeNow += 5120; // +120ms delta -> within <= 200ms Draw band!
+      playLineToEnd(-1);
+      const duelDrawOk = !!(S.lastFinish && S.lastFinish.tie === true && (RIVAL_REC.duelD || 0) === rDuelBefore + 1);
+      const duelIsolatedOk = snap6() === before6Duel;
+      if (S.ghostDuel) exitGhostDuel(true);
+
+      // 7. revengeBounty 6-store isolation
+      const bLine = ALL.find(l => isActiveLine(l) && tierOf(l) === 'core' && l.side === 'w' && l.moves.length >= 6);
+      const before6Bounty = snap6();
+      const bStarted = startRevengeBounty({
+        id: 'b_test_1', gameUuid: 'g_b_1', pk: bLine.keys[2], ply: 2, anchorLineId: bLine.id,
+        side: 'w', opponentName: 'BountyOpp', opponentRating: 1300, expectedSan: bLine.sans[2], playedSan: 'h3', endTimeSec: Math.floor(fakeNow / 1000) - 3600
+      });
+      const bountyUngradedOk = bStarted && isUngradedRun() === true && S.sub && S.sub.kind === 'revenge';
+      if (S.revengeBounty) exitRevengeBounty(true);
+      const bountyIsolatedOk = snap6() === before6Bounty;
+
+      // 8. switchProfile() clears S.lastOwnSharedCode
+      S.lastOwnSharedCode = 'OR2:OWNTESTCODE1234567890123456';
+      switchProfile('yatta');
+      const clearedShareOnSwitch = S.lastOwnSharedCode === '';
+      switchProfile('nara');
+
+      return {
+        liActiveOk, jumpBlockedInLockIn, nextBlockedOk, fivePipReceiptOk, prevTabRestoredOk,
+        ovrClearsRewindOk, seedUngradedOk, seedAltBlocked, seedIsolatedOk,
+        duelSubOk, duelJumpBlocked, duelDrawOk, duelIsolatedOk,
+        bountyUngradedOk, bountyIsolatedOk, clearedShareOnSwitch
+      };
+    } finally {
+      window.setTimeout = origST;
+      window.clearTimeout = origCT;
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Runners/BlindSpots failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

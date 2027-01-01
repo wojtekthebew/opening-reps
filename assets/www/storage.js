@@ -812,7 +812,7 @@ function initProfiles(){
       if(rawSnap && rawSnap.length > 2){
         const snap = JSON.parse(rawSnap);
         if(isPlainObj(snap) && isPlainObj(snap.kv)){
-          const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && (k === PROFILES_KEY || k.startsWith('reps.p.')));
+          const snapKeys = Object.keys(snap.kv).filter(k => isSafeMapKey(k) && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && !k.endsWith('.rivalRec') && (k === PROFILES_KEY || k.startsWith('reps.p.')));
           const snapHasNonEmptySt = snapKeys.some(k => isStrictStKey(k) && isNonEmptyJsonObjStr(snap.kv[k]));
           const missingNonEmptyStKeys = snapKeys.filter(k => isStrictStKey(k) && !lsKeySet.has(k) && isNonEmptyJsonObjStr(snap.kv[k]));
           const shouldRestore = !hasProfilesKey || (!hasAnyStKey && snapHasNonEmptySt) || (missingProfileSt && missingNonEmptyStKeys.length > 0);
@@ -843,8 +843,47 @@ function initProfiles(){
 })();
 initProfiles();
 
+const RIVAL_REC_DEFAULTS = {
+  v: 1,
+  duelW: 0, duelL: 0, duelD: 0, duelStreak: 0, duelBestStreak: 0,
+  seedBest: 0, seedStreak: 0, seedLastYmd: '', seedLastScore: 0,
+  seedW: 0, seedL: 0, seedD: 0,
+  clashW: 0, clashL: 0, clashD: 0,
+  lastRivalTs: 0
+};
+function defaultRivalRec(){
+  return Object.assign({}, RIVAL_REC_DEFAULTS);
+}
+function sanitizeRivalRec(raw){
+  const out = defaultRivalRec();
+  if(!isPlainObj(raw)) return out;
+  const keys = Object.keys(RIVAL_REC_DEFAULTS);
+  for(let i = 0; i < keys.length; i++){
+    const k = keys[i];
+    if(k === 'v'){ out.v = 1; continue; }
+    if(!hasOwn(raw, k)) continue;
+    const val = raw[k];
+    if(k === 'seedLastYmd'){
+      out[k] = isValidDayKey(val) ? val : '';
+    } else if(k === 'lastRivalTs'){
+      out[k] = (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 8.64e15) ? (Math.floor(val) || 0) : 0;
+    } else {
+      out[k] = (typeof val === 'number' && Number.isFinite(val) && val >= 0) ? (Math.min(99999999, Math.floor(val)) || 0) : 0;
+    }
+  }
+  try{
+    if(JSON.stringify(out).length > 512) return defaultRivalRec();
+  }catch(e){
+    return defaultRivalRec();
+  }
+  return out;
+}
+function defaultGameCache(){
+  return { user: '', users: { li: '', cc: '' }, games: [], newestTs: 0, newestTsBySrc: { li: 0, cc: 0 } };
+}
 let ST={}, NOTES={}, BLITZ_REC={bestScore:0,bestStreak:0};
 let WORKOUT_REC = defaultWorkoutRec();
+let RIVAL_REC = defaultRivalRec();
 let CC_SYNC = defaultCcSync();
 let REHEARSAL_LOG = [];
 let STUDY_TIME={totalSec:0,days:{}}, sessionSec=0;
@@ -870,11 +909,12 @@ let PATCHES={added:[], updated:{}, removed:[], groups:[]};
 let POS_ERR={}, POS_M={};
 let DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
 let GAME_SCAN=null, GAP_SKIP=new Set();
-let GAME_CACHE={user:'', games:[], newestTs:0};
+let GAME_CACHE=defaultGameCache();
 let PROFILE_TIERS={};
 let REVLOG=[];
 const ANKI_DEFAULTS={learnSteps:[10], relearnSteps:[10], gradIvl:1, easyIvl:4, lapseMult:0.5, maxIvl:180, leechAt:8, fsrsRet:0.90, hesitationNudge:true, loadBalance:false};
-const GM_FILTER_DEFAULTS={speeds:['blitz','rapid','classical'], ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false};
+const VALID_GM_PLATFORMS=['all','li','cc'];
+const GM_FILTER_DEFAULTS={speeds:['blitz','rapid','classical'], ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false, platform:'all'};
 const VALID_GM_SPEEDS=['bullet','blitz','rapid','classical'];
 let RUNTIME_GROUPS = [];
 function cloneGroupWrapper(g){
@@ -1210,6 +1250,7 @@ function parsePrefsObj(pr){
     if(typeof pr.gmFilter.ratedOnly==='boolean') gmf.ratedOnly = pr.gmFilter.ratedOnly;
     if(typeof pr.gmFilter.pauseSkipOnHes==='boolean') gmf.pauseSkipOnHes = pr.gmFilter.pauseSkipOnHes;
     if(typeof pr.gmFilter.spotIncludeHes==='boolean') gmf.spotIncludeHes = pr.gmFilter.spotIncludeHes;
+    if(VALID_GM_PLATFORMS.includes(pr.gmFilter.platform)) gmf.platform = pr.gmFilter.platform;
     out.gmFilter = gmf;
   }
   if(isPlainObj(pr.newRot)){
@@ -1255,7 +1296,7 @@ function loadPrefsForProfile(){
   S.anki = Object.assign({}, ANKI_DEFAULTS);
   S.activeGids = defActive;
   S.focusGids = isNaraProf ? ['sc','dr'] : [];
-  S.gmFilter = { speeds: GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly: false, pauseSkipOnHes: false, spotIncludeHes: false };
+  S.gmFilter = { speeds: GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly: false, pauseSkipOnHes: false, spotIncludeHes: false, platform: 'all' };
   S.newRot = { lastSide: '', focusStreak: { w: 0, b: 0 }, recentNewGids: [], lastLineId: '' };
   let v20Migrated = false;
   let pr = {};
@@ -1300,17 +1341,18 @@ function loadStorage(){
     if(typeof console !== 'undefined' && console.warn) console.warn(warnMsg);
     notifyStoragePersistError(warnMsg);
   }
-  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; WORKOUT_REC=defaultWorkoutRec(); CC_SYNC=defaultCcSync(); REHEARSAL_LOG=[]; STUDY_TIME={totalSec:0,days:{}};
+  NOTES={}; BLITZ_REC={bestScore:0,bestStreak:0}; WORKOUT_REC=defaultWorkoutRec(); RIVAL_REC=defaultRivalRec(); CC_SYNC=defaultCcSync(); REHEARSAL_LOG=[]; STUDY_TIME={totalSec:0,days:{}};
   PATCHES={added:[], updated:{}, removed:[], groups:[]};
   POS_ERR={}; POS_M={}; ST={};
   DAILY_STAT={day:'',streak:0,lastGoalDay:'',bypassDay:'',bonusDay:'',bonusNew:0,snap:null,avgSec:50};
   GAP_SKIP=new Set();
-  GAME_CACHE={user:'', games:[], newestTs:0};
+  GAME_CACHE=defaultGameCache();
   PROFILE_TIERS={};
   REVLOG=[];
   try{ NOTES=sanitizeStringMap(JSON.parse(localStorage.getItem(pKey('notes'))||'{}')); }catch(e){ NOTES={}; }
   try{ BLITZ_REC=sanitizeBlitzRec(JSON.parse(localStorage.getItem(pKey('blitz'))||'{}')); }catch(e){ BLITZ_REC={bestScore:0,bestStreak:0}; }
   try{ WORKOUT_REC=sanitizeWorkoutRec(JSON.parse(localStorage.getItem(pKey('workoutRec'))||'{}')); }catch(e){ WORKOUT_REC=defaultWorkoutRec(); }
+  try{ RIVAL_REC=sanitizeRivalRec(JSON.parse(localStorage.getItem(pKey('rivalRec'))||'{}')); }catch(e){ RIVAL_REC=defaultRivalRec(); }
   try{ CC_SYNC=sanitizeCcSync(JSON.parse(localStorage.getItem(pKey('ccSync'))||'{}')); }catch(e){ CC_SYNC=defaultCcSync(); }
   try{ REHEARSAL_LOG=sanitizeRehearsalLog(JSON.parse(localStorage.getItem(pKey('rehearsal'))||'[]')); }catch(e){ REHEARSAL_LOG=[]; }
   try{ STUDY_TIME=sanitizeStudyTime(JSON.parse(localStorage.getItem(pKey('time'))||'{}')); }catch(e){ STUDY_TIME={totalSec:0,days:{}}; }
@@ -1324,12 +1366,62 @@ function loadStorage(){
   try{
     const gc=JSON.parse(localStorage.getItem(pKey('gameCache'))||'null');
     if(isPlainObj(gc)){
-      const games=Array.isArray(gc.games) ? gc.games.filter(g=>isPlainObj(g) && g.id && Array.isArray(g.sans)).slice(0,150) : [];
-      let maxTs=0;
-      games.forEach(g=>{ if((+g.ts||0) > maxTs) maxTs = +g.ts; });
-      GAME_CACHE={user:typeof gc.user==='string'?gc.user.trim():'', games, newestTs:maxTs};
+      const validSrcs = ['li', 'cc', 'raw'];
+      const cmpGame = (a, b) => ((+b.ts || 0) - (+a.ts || 0)) || String(b.id).localeCompare(String(a.id));
+      const liList = [], ccList = [], rawList = [];
+      if(Array.isArray(gc.games)){
+        for(let i = 0; i < gc.games.length; i++){
+          const g = gc.games[i];
+          if(!isPlainObj(g) || !g.id || !Array.isArray(g.sans)) continue;
+          const sg = clonePlainObj(g);
+          sg.src = validSrcs.includes(g.src) ? g.src : 'li';
+          if(hasOwn(sg, 'oppName')){
+            sg.oppName = (typeof g.oppName === 'string') ? g.oppName.slice(0, 48) : '';
+          }
+          if(hasOwn(sg, 'uuid')){
+            sg.uuid = (typeof g.uuid === 'string') ? g.uuid.slice(0, 100) : '';
+          }
+          if(hasOwn(sg, 'endTimeSec')){
+            sg.endTimeSec = (typeof g.endTimeSec === 'number' && Number.isFinite(g.endTimeSec) && g.endTimeSec > 0) ? Math.floor(g.endTimeSec) : 0;
+          }
+          if(hasOwn(sg, 'isWin')){
+            sg.isWin = !!g.isWin;
+          }
+          if(sg.src === 'cc') ccList.push(sg);
+          else if(sg.src === 'raw') rawList.push(sg);
+          else liList.push(sg);
+        }
+      }
+      liList.sort(cmpGame);
+      ccList.sort(cmpGame);
+      rawList.sort(cmpGame);
+      const games = liList.slice(0, 150).concat(ccList.slice(0, 150), rawList.slice(0, 150)).sort(cmpGame);
+      let maxTs = 0, maxLi = 0, maxCc = 0;
+      games.forEach(g => {
+        const ts = (typeof g.ts === 'number' && Number.isFinite(g.ts) && g.ts > 0) ? g.ts : 0;
+        if(ts > maxTs) maxTs = ts;
+        if(g.src === 'cc'){ if(ts > maxCc) maxCc = ts; }
+        else if(g.src === 'li'){ if(ts > maxLi) maxLi = ts; }
+      });
+      const legacyUser = typeof gc.user === 'string' ? gc.user.trim().slice(0, 64) : '';
+      const rawUsers = isPlainObj(gc.users) ? gc.users : {};
+      const hasLi = games.some(g => g.src === 'li');
+      const hasCc = games.some(g => g.src === 'cc');
+      const users = {
+        li: typeof rawUsers.li === 'string' ? rawUsers.li.trim().slice(0, 64) : '',
+        cc: typeof rawUsers.cc === 'string' ? rawUsers.cc.trim().slice(0, 64) : ''
+      };
+      if(!users.li && legacyUser && (hasLi || !hasCc)) users.li = legacyUser;
+      if(!users.cc && legacyUser && hasCc && !hasLi) users.cc = legacyUser;
+      GAME_CACHE = {
+        user: legacyUser || users.li || users.cc || '',
+        users,
+        games,
+        newestTs: maxTs,
+        newestTsBySrc: { li: maxLi, cc: maxCc }
+      };
     }
-  }catch(e){ GAME_CACHE={user:'', games:[], newestTs:0}; }
+  }catch(e){ GAME_CACHE=defaultGameCache(); }
   try{ PROFILE_TIERS=sanitizeTiersMap(JSON.parse(localStorage.getItem(pKey('tiers'))||'{}')); }catch(e){ PROFILE_TIERS={}; }
   try{ const rl=JSON.parse(localStorage.getItem(pKey('revlog'))||'[]'); if(Array.isArray(rl)) REVLOG=sanitizeRevlog(rl).slice(-2000); }catch(e){ REVLOG=[]; }
   try{
@@ -1474,7 +1566,7 @@ function buildNativeSnapshotPayload(){
   const kv = {};
   for(let i = 0; i < localStorage.length; i++){
     const k = localStorage.key(i);
-    if(k && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && (k === PROFILES_KEY || k.startsWith('reps.p.'))){
+    if(k && !k.endsWith('.gameCache') && !k.endsWith('.ccSync') && !k.endsWith('.rehearsal') && !k.endsWith('.rivalRec') && (k === PROFILES_KEY || k.startsWith('reps.p.'))){
       kv[k] = localStorage.getItem(k);
     }
   }
@@ -1507,6 +1599,7 @@ function flushDirtyStorageNow(){
   if(dirtyFlushTimer){ clearTimeout(dirtyFlushTimer); dirtyFlushTimer = 0; }
   dirtyFlushIsRetry = false;
   if(!hasAnyDirtyState()){ dirtyRetryCount = 0; clearStoragePersistError(); return; }
+  const quotaSkipLabels = { gameCache: 'game cache', ccSync: 'Chess.com sync cache', rehearsal: 'rehearsal log', rivalRec: 'rivalry record' };
   const writers = {
     profiles:  () => [PROFILES_KEY, JSON.stringify(PROFILES)],
     st:        () => [pKey('st'), JSON.stringify(ST)],
@@ -1514,6 +1607,7 @@ function flushDirtyStorageNow(){
     patches:   () => [pKey('patches'), JSON.stringify(PATCHES)],
     blitz:     () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
     workoutRec:() => [pKey('workoutRec'), JSON.stringify(WORKOUT_REC)],
+    rivalRec:  () => [pKey('rivalRec'), JSON.stringify(sanitizeRivalRec(RIVAL_REC))],
     ccSync:    () => [pKey('ccSync'), JSON.stringify(CC_SYNC)],
     rehearsal: () => { if(REHEARSAL_LOG.length > 100) REHEARSAL_LOG = REHEARSAL_LOG.slice(-100); return [pKey('rehearsal'), JSON.stringify(REHEARSAL_LOG)]; },
     time:      () => [pKey('time'), JSON.stringify(STUDY_TIME)],
@@ -1550,11 +1644,11 @@ function flushDirtyStorageNow(){
       wroteAny = true;
       if(item.pid === PROFILE_ID && (item.kind === 'st' || item.kind === 'notes' || item.kind === 'blitz')) diskDirty = true;
     }catch(e){
-      if(item.kind === 'gameCache' || item.kind === 'ccSync' || item.kind === 'rehearsal'){
+      if(hasOwn(quotaSkipLabels, item.kind)){
         clearPendingStore(item.pid, item.kind);
-        const gcMsg = 'Warning: ' + item.kind + ' could not be saved (storage full); skipped.';
+        const gcMsg = 'Warning: ' + quotaSkipLabels[item.kind] + ' could not be saved (storage full); skipped.';
         if(typeof console !== 'undefined' && console.warn) console.warn(gcMsg);
-        if(item.kind === 'gameCache' && typeof showToast === 'function') showToast('Warning: game cache could not be saved (storage full); skipped.');
+        if(typeof showToast === 'function') showToast(gcMsg);
       } else {
         failed = true;
       }
@@ -1581,11 +1675,11 @@ function flushDirtyStorageNow(){
       if(kind === 'lastBak') pendingLastBakByProfile.delete(PROFILE_ID);
       if(kind === 'st' || kind === 'notes' || kind === 'blitz') diskDirty = true;
     }catch(e){
-      if(kind === 'gameCache' || kind === 'ccSync' || kind === 'rehearsal'){
+      if(hasOwn(quotaSkipLabels, kind)){
         clearPendingStore(PROFILE_ID, kind);
-        const gcMsg = 'Warning: ' + kind + ' could not be saved (storage full); skipped.';
+        const gcMsg = 'Warning: ' + quotaSkipLabels[kind] + ' could not be saved (storage full); skipped.';
         if(typeof console !== 'undefined' && console.warn) console.warn(gcMsg);
-        if(kind === 'gameCache' && typeof showToast === 'function') showToast('Warning: game cache could not be saved (storage full); skipped.');
+        if(typeof showToast === 'function') showToast(gcMsg);
         return;
       }
       if(pair && kind !== 'profiles'){
@@ -1645,6 +1739,7 @@ const saveNotes = () => markStoreDirty('notes');
 const savePatches = () => markStoreDirty('patches');
 const saveBlitz = () => markStoreDirty('blitz');
 const saveWorkoutRec = () => markStoreDirty('workoutRec');
+const saveRivalRec = () => markStoreDirty('rivalRec');
 const saveCcSync = () => markStoreDirty('ccSync');
 const saveRehearsal = () => markStoreDirty('rehearsal');
 function logRehearsalRun(lineId, slipPly, cleanRewind){
@@ -1661,42 +1756,91 @@ function saveDailyStat(){ markStoreDirty('daily'); }
 function saveGapSkip(){ markStoreDirty('gapSkip'); }
 function saveGameCache(){ markStoreDirty('gameCache'); }
 function clearGameCache(){
-  GAME_CACHE = { user: '', games: [], newestTs: 0 };
+  GAME_CACHE = defaultGameCache();
   GAME_SCAN = null;
   CC_SYNC = defaultCcSync();
   if(typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && typeof GAME_REPLAY_CACHE.clear === 'function') GAME_REPLAY_CACHE.clear();
+  try{
+    const ccKeys = [];
+    for(let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if(k && k.startsWith('reps.cc.')) ccKeys.push(k);
+    }
+    for(let i = 0; i < ccKeys.length; i++){
+      localStorage.removeItem(ccKeys[i]);
+    }
+  }catch(e){}
   saveGameCache();
   saveCcSync();
 }
-function mergeGamesIntoCache(newGames, user){
-  const cleanUser = String(user || '').trim();
+function mergeGamesIntoCache(newGames, user, opts){
+  const incoming = Array.isArray(newGames) ? newGames : [];
+  const src = (opts && (opts.src === 'li' || opts.src === 'cc'))
+    ? opts.src
+    : ((incoming[0] && incoming[0].src === 'cc') ? 'cc' : 'li');
+  const cleanUser = String(user || '').trim().slice(0, 64);
   const prevUser = (GAME_CACHE && typeof GAME_CACHE.user === 'string') ? GAME_CACHE.user.trim() : '';
-  const userChanged = !!(cleanUser && prevUser && cleanUser.toLowerCase() !== prevUser.toLowerCase());
-  const baseGames = (!userChanged && GAME_CACHE && Array.isArray(GAME_CACHE.games)) ? GAME_CACHE.games : [];
+  const prevUsers = (GAME_CACHE && isPlainObj(GAME_CACHE.users))
+    ? {
+        li: typeof GAME_CACHE.users.li === 'string' ? GAME_CACHE.users.li.trim() : '',
+        cc: typeof GAME_CACHE.users.cc === 'string' ? GAME_CACHE.users.cc.trim() : ''
+      }
+    : { li: '', cc: '' };
+  const prevSrcUser = prevUsers[src] || (src === 'li' ? prevUser : '') || '';
+  const userChanged = !!(cleanUser && prevSrcUser && cleanUser.toLowerCase() !== prevSrcUser.toLowerCase());
+  const rawBase = (GAME_CACHE && Array.isArray(GAME_CACHE.games)) ? GAME_CACHE.games : [];
+  const baseGames = userChanged ? rawBase.filter(g => g && (g.src || 'li') !== src) : rawBase;
   const prevIds = new Set();
   const byId = new Map();
   baseGames.forEach(g => {
     if(g && typeof g === 'object' && g.id && Array.isArray(g.sans)){
-      prevIds.add(g.id);
-      byId.set(g.id, g);
+      const normSrc = (g.src === 'li' || g.src === 'cc' || g.src === 'raw') ? g.src : 'li';
+      const cg = (g.src === normSrc) ? g : Object.assign({}, g, { src: normSrc });
+      prevIds.add(cg.id);
+      byId.set(cg.id, cg);
     }
   });
-  const incoming = Array.isArray(newGames) ? newGames : [];
   incoming.forEach(g => {
     if(!g || typeof g !== 'object' || !g.id || !Array.isArray(g.sans)) return;
-    const ex = byId.get(g.id);
-    if(!ex || (!ex.clk && g.clk)) byId.set(g.id, g);
+    const gSrc = (g.src === 'li' || g.src === 'cc') ? g.src : src;
+    const cg = Object.assign({}, g, { src: gSrc });
+    const ex = byId.get(cg.id);
+    if(!ex || (!ex.clk && cg.clk)) byId.set(cg.id, cg);
   });
-  const merged = [...byId.values()].sort((a, b) => ((+b.ts || 0) - (+a.ts || 0)) || String(b.id).localeCompare(String(a.id)));
-  const capped = merged.slice(0, 150);
-  let newestTs = 0, added = 0;
+  const cmpGame = (a, b) => ((+b.ts || 0) - (+a.ts || 0)) || String(b.id).localeCompare(String(a.id));
+  const liList = [], ccList = [], rawList = [];
+  byId.forEach(g => {
+    const gs = g.src || 'li';
+    if(gs === 'cc') ccList.push(g);
+    else if(gs === 'raw') rawList.push(g);
+    else liList.push(g);
+  });
+  liList.sort(cmpGame);
+  ccList.sort(cmpGame);
+  rawList.sort(cmpGame);
+  const liCapped = liList.slice(0, 150);
+  const ccCapped = ccList.slice(0, 150);
+  const rawCapped = rawList.slice(0, 150);
+  const capped = liCapped.concat(ccCapped, rawCapped).sort(cmpGame);
+  let newestTs = 0, maxLi = 0, maxCc = 0, added = 0;
   capped.forEach(g => {
-    if((+g.ts || 0) > newestTs) newestTs = +g.ts;
+    const ts = (+g.ts || 0);
+    if(ts > newestTs) newestTs = ts;
+    if(g.src === 'cc'){ if(ts > maxCc) maxCc = ts; }
+    else if((g.src || 'li') === 'li'){ if(ts > maxLi) maxLi = ts; }
     if(!prevIds.has(g.id)) added++;
   });
-  GAME_CACHE = { user: cleanUser, games: capped, newestTs };
+  const users = { li: prevUsers.li, cc: prevUsers.cc };
+  users[src] = cleanUser;
+  GAME_CACHE = {
+    user: cleanUser || prevUser,
+    users,
+    games: capped,
+    newestTs,
+    newestTsBySrc: { li: maxLi, cc: maxCc }
+  };
   saveGameCache();
-  return { added, total: capped.length };
+  return { added, total: capped.length, srcTotal: src === 'cc' ? ccCapped.length : liCapped.length };
 }
 function saveProfileTiers(){ markStoreDirty('tiers'); }
 function saveRevlog(){ markStoreDirty('revlog'); }
@@ -1747,11 +1891,16 @@ function activeStreak(nowOpt){
 function syncNativeStreakWidget(nowOpt){
   if(SHOW_FIRST_LAUNCH) return;
   try{
-    if(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.onStreakLockedIn === 'function'){
+    if(typeof window !== 'undefined' && window.AndroidBridge){
       const t = nowOpt || Date.now();
       const st = activeStreak(t);
       const ymd = (DAILY_STAT && typeof DAILY_STAT.lastGoalDay === 'string') ? DAILY_STAT.lastGoalDay : '';
-      window.AndroidBridge.onStreakLockedIn(st, ymd);
+      const profName = (currentProfile() && currentProfile().name) || PROFILE_ID || '';
+      if(typeof window.AndroidBridge.onStreakLockedInForProfile === 'function'){
+        window.AndroidBridge.onStreakLockedInForProfile(st, ymd, profName);
+      } else if(typeof window.AndroidBridge.onStreakLockedIn === 'function'){
+        window.AndroidBridge.onStreakLockedIn(st, ymd);
+      }
     }
   }catch(e){}
 }
@@ -1904,7 +2053,7 @@ let S={
   runPreLive:[], runPreAllAuto:false, runNewAutoPks:new Set(), todayDay:'', todayBeforeS:new Map(), todayNewAutoPks:new Set(),
   sessionStats:{done:0, lockedIn:0, goalToasted:false}, anki:Object.assign({}, ANKI_DEFAULTS),
   activeGids:PROFILE_PRESETS.nara.slice(), focusGids:['sc','dr'],
-  gmFilter:{speeds:GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false},
+  gmFilter:{speeds:GM_FILTER_DEFAULTS.speeds.slice(), ratedOnly:false, pauseSkipOnHes:false, spotIncludeHes:false, platform:'all'},
   newRot:{lastSide:'', focusStreak:{w:0, b:0}, recentNewGids:[], lastLineId:''},
   theme:0,
   retryQ:[], retryQueuedAt:{}, runSeq:0, runsSinceRetry:0, learnStreak:0, lastNewByGid:{}, recentGids:[],
@@ -1912,6 +2061,7 @@ let S={
   blitz:{active:false, over:false, lives:3, score:0, streak:0, maxStreak:0, timeLeft:180, dur:180, pool:'learned', timerId:null, missed:[], usedIds:new Set(), lineMistake:false, isDailySeed:false, dailyYmd:'', broScore:null, seedDeck:null, seedIdx:0, cardResults:[]},
   workout:null,
   comboStreak:0, boardFlashTimer:0,
+  sub:null,
   inRewindPhase:false, rewindTimer:0, rewindSlipPly:-1, rewindEndPly:0, rewindClean:true, rewindSavedFinish:null,
   lockIn:null, ghostDuel:null, revengeBounty:null, lastOwnSharedCode:''
 };
@@ -2225,7 +2375,7 @@ async function applySavePayload(raw){
   if(updatePosErr){ POS_ERR = nextPosErr; savePosErr(); }
   if(updateBlitz){ BLITZ_REC = nextBlitz; saveBlitz(); }
   if(updateGapSkip){ GAP_SKIP = nextGapSkip; saveGapSkip(); }
-  if(updateDaily){ DAILY_STAT = nextDaily; }
+  if(updateDaily){ DAILY_STAT = nextDaily; if(typeof syncNativeStreakWidget === 'function') syncNativeStreakWidget(); }
   if(updatePrefs){
     applyParsedPrefs(nextPrefs);
     if(typeof applyTheme === 'function') applyTheme(S.theme);
@@ -2242,6 +2392,16 @@ async function applySavePayload(raw){
     S.focusGids = (Array.isArray(S.focusGids) ? S.focusGids : []).filter(id => validIds.has(id));
   };
   if(replacing){
+    if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
+    else if(typeof exitRivalryAndLockInModes === 'function') exitRivalryAndLockInModes();
+    REHEARSAL_LOG = [];
+    saveRehearsal();
+    const keepCcUser = (GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length > 0)
+      ? ((CC_SYNC && CC_SYNC.user) || (GAME_CACHE.users && GAME_CACHE.users.cc) || '')
+      : '';
+    CC_SYNC = defaultCcSync();
+    if(keepCcUser) CC_SYNC.user = keepCcUser;
+    saveCcSync();
     S.retryQ = [];
     S.retryQueuedAt = {};
     S.runSeq = 0;
@@ -2317,6 +2477,10 @@ async function applySavePayload(raw){
     } else if(typeof refreshLiveScanResolution === 'function' && typeof GAME_SCAN !== 'undefined' && GAME_SCAN){
       refreshLiveScanResolution(GAME_SCAN);
     }
+  }
+  if(replacing){
+    if(typeof recomputeCcBountiesFromCache === 'function') recomputeCcBountiesFromCache();
+    saveCcSync();
   }
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();
   renderActiveMixChips();
