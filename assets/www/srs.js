@@ -1,4 +1,4 @@
-// ======================= OPENING REPS v36 — FSRS-5, SRS, QUEUE & GRADING =======================
+// ======================= OPENING REPS v37 — FSRS-5, SRS, QUEUE & GRADING =======================
 function posErrStatus(entry, now){
   if(!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
   if(!entry.moves || typeof entry.moves !== 'object' || Array.isArray(entry.moves)) return null;

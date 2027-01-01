@@ -1,4 +1,4 @@
-// ======================= OPENING REPS v36 — RENDERING, PANELS, EVENTS & BOOT =======================
+// ======================= OPENING REPS v37 — RENDERING, PANELS, EVENTS & BOOT =======================
 // ======================= SVG PLAN ARROWS =======================
 function sqCenter(sqName, flip){
   const i=sqi(sqName), r=i>>3, f=i&7;
