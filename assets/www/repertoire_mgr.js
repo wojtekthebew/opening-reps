@@ -3,6 +3,15 @@
 const $=id=>document.getElementById(id);
 let errors=[], ALL=[], TABS=[];
 let ACTIVE_POS_INDEX={w:new Map(), b:new Map()}, ALL_POS_INDEX={w:new Map(), b:new Map()}, POS_INDEX=ACTIVE_POS_INDEX;
+let CORE_PK_MV=new Map();
+function isNonCorePosConflict(line, pk, mv){
+  if(!line || typeof tierOf !== 'function' || tierOf(line) === 'core' || !pk) return false;
+  if(typeof CORE_PK_MV === 'undefined' || !CORE_PK_MV || typeof CORE_PK_MV.has !== 'function') return false;
+  const sideKey = (line.side === 'b' ? 'b' : 'w') + '|' + pk;
+  if(!CORE_PK_MV.has(sideKey)) return false;
+  const mk = (typeof moveKeyOf === 'function') ? moveKeyOf(mv) : '';
+  return CORE_PK_MV.get(sideKey) !== mk;
+}
 
 function hasUnsafeKeyDeep(val, seen){
   if(!val || typeof val !== 'object') return false;
@@ -131,6 +140,16 @@ function rebuildRepertoire(){
     }
     indexLineInto(ALL_POS_INDEX, l);
     if(isActiveLine(l)) indexLineInto(ACTIVE_POS_INDEX, l);
+  });
+  CORE_PK_MV = new Map();
+  ALL.forEach(l=>{
+    if(!isActiveLine(l) || tierOf(l) !== 'core' || !Array.isArray(l.keys) || !Array.isArray(l.moves)) return;
+    const want = l.side === 'w' ? 0 : 1;
+    for(let k = want; k < l.moves.length; k += 2){
+      const pk = l.keys[k];
+      const mk = (typeof moveKeyOf === 'function') ? moveKeyOf(l.moves[k]) : '';
+      if(pk && mk) CORE_PK_MV.set(l.side + '|' + pk, mk);
+    }
   });
 
   const prevTab = TABS[S.tab];

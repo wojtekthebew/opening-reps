@@ -1641,8 +1641,30 @@ function startLine(fresh, opts){
           S.startReason = S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : (r.warmupPending ? 'Warm-up check' : 'Retry check');
         }
       } else if(r.state==='learning' || r.state==='relearning' || r.reps===1){
-        // 10m lock-in / relearn pass: always test moves 1 through the end so early moves are truly locked in
-        jumpPly=0; S.startReason='';
+        const nowSkip = Date.now();
+        let firstNonAutoPly = lastUser;
+        for(let p = want; p <= lastUser; p += 2){
+          if(!L.keys || !L.keys[p] || !isAutoPos(L.keys[p], nowSkip, L.moves[p]) || (typeof isLiveSkipBlocked === 'function' && isLiveSkipBlocked(L.keys[p]))){
+            firstNonAutoPly = p;
+            break;
+          }
+        }
+        if(r.state === 'relearning'){
+          let firstWeakPly = firstNonAutoPly;
+          const rpWeak = S.retryPly && S.retryPly[L.id];
+          if(typeof rpWeak === 'number' && rpWeak >= want) firstWeakPly = Math.min(firstWeakPly, rpWeak);
+          if(L.keys && typeof POS_ERR !== 'undefined' && POS_ERR){
+            for(let p = want; p <= lastUser; p += 2){
+              const pk = L.keys[p], st = pk && POS_ERR[pk] ? posErrStatus(POS_ERR[pk], nowSkip) : null;
+              if(st && st.tier !== 'fixed'){ firstWeakPly = Math.min(firstWeakPly, p); break; }
+            }
+          }
+          jumpPly = Math.max(0, Math.min(firstNonAutoPly > want ? firstNonAutoPly - 1 : 0, firstWeakPly - 4));
+        } else {
+          const maxSkip = Math.min(firstNonAutoPly > want ? firstNonAutoPly - 1 : 0, Math.max(0, (L.bp || 6) - 1));
+          jumpPly = (firstNonAutoPly > want && maxSkip > 0) ? maxSkip : 0;
+        }
+        S.startReason = jumpPly > 0 ? '⏩ Skipped known trunk' : '';
       } else {
         const nowSkip = Date.now();
         let hasLiveAuto = false;
@@ -1954,7 +1976,8 @@ function play(m, byUser){
   }
   if(byUser && (S.mode==='drill' || S.mode==='blitz') && canTrackPos && S.line && S.line.keys && !S.intro && !S.extIntro){
     const pk=S.line.keys[S.ply];
-    if(pk && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
+    const nonCoreConflict = (typeof isNonCorePosConflict === 'function' && isNonCorePosConflict(S.line, pk, m));
+    if(pk && !nonCoreConflict && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
       const now=Date.now();
       snapshotRunUndo('posM', pk);
       const e=POS_M[pk]||(POS_M[pk]={ok:0,last:0,bad:0,S:0});
@@ -1967,15 +1990,11 @@ function play(m, byUser){
       const curS=posStability(e);
       const sameStudyDay=!!(e.last && localDayKey(new Date(e.last))===localDayKey(new Date(now)));
       if(prevOk===0 || curS<=0){
-        e.S=1.0; e.ok=1; e.last=now;
+        e.S=1.2; e.ok=1; e.last=now;
       } else if(!sameStudyDay){
-        if(prevOk===1) e.S=Math.max(curS, 3.5);
-        else if(prevOk===2) e.S=Math.max(curS, 10.0);
-        else {
-          const dt=Math.max(0.5, (now - e.last)/DAY);
-          const rNow=fsrsR(dt, curS);
-          e.S=Math.min(90, Math.round(curS*(1 + 1.3*(1 - rNow) + 0.35)*10)/10);
-        }
+        const dt=Math.max(0.5, (now - e.last)/DAY);
+        const rNow=fsrsR(dt, curS);
+        e.S=Math.min(90, Math.max(curS + 0.3, fsrsNextRecallS(5.0, curS, rNow, 3, false)));
         e.ok=prevOk+1; e.last=now;
       } else {
         e.last=now;
@@ -1998,7 +2017,8 @@ function play(m, byUser){
   const quiet = !byUser && S.ply < S.autoTo - 1;
   if(byUser && (S.mode==='drill' || S.mode==='blitz') && canTrackPos && S.line && S.line.keys && !S.intro && !S.extIntro && !S.plyMissed.has(S.ply) && !(S.plyHinted && S.plyHinted.has(S.ply)) && S.hint===0){
     const pk = S.line.keys[S.ply];
-    const pe = pk && POS_ERR[pk];
+    const nonCoreErrConflict = (typeof isNonCorePosConflict === 'function' && isNonCorePosConflict(S.line, pk, m));
+    const pe = pk && !nonCoreErrConflict && POS_ERR[pk];
     if(pe && pe.moves && Object.keys(pe.moves).length){
       const nowOk = Date.now();
       const prevSt = pe.streak || 0;
@@ -2301,7 +2321,7 @@ function finish(){
     const r=ST[S.line.id]||(ST[S.line.id]={reps:0,ivl:0,S:0,D:5.0,ease:2.5,due:0,lastRev:0,lapses:0,s:0,state:'new',step:0,leech:0});
     bumpNewToday(S.line.id);
     if(S.sel === 'random' && isQueueLine(S.line) && S.line.id !== (S.newRot && S.newRot.lastLineId)) noteNewLineRotation(S.line);
-    r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); delete r.dDay; delete r.dDayBump; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
+    r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.m38=1; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); r.dDay=localDayKey(new Date(now)); r.dDayBump=0; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
     enqueueRetry(S.line.id);
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     beep('ok'); haptic(20);
@@ -2374,10 +2394,26 @@ function finish(){
     } else {
       const mp = missedSet.size;
       const cfg = ankiCfg();
+      const playedTimes = (S.moveTimes || []).filter(t => t && !t.afk && t.ply >= S.autoTo && typeof t.sec === 'number' && Number.isFinite(t.sec));
+      const slowestPlayedSec = playedTimes.length ? Math.max(...playedTimes.map(t => t.sec)) : 0;
+      const minPlayedSec = playedTimes.length ? Math.min(...playedTimes.map(t => t.sec)) : 0;
+      const avgPlayedSec = playedTimes.length ? (playedTimes.reduce((sum, t) => sum + t.sec, 0) / playedTimes.length) : 0;
+      const validTiming = playedTimes.length === testedPlies.length && testedPlies.length > 0 && !(elapsedSec <= 1 && slowestPlayedSec <= 0.15);
       const gr = evaluateDrillGrade(S.line, missedSet, S.plyHinted, slowestMove, recOf(S.line), cfg, {
         attemptedCount: Math.max(4, testedPlies.length + autoSkippedCnt),
+        testedUserMoves: testedPlies.length,
+        autoTo: S.autoTo,
+        usedHint: !!S.usedHint,
+        misclickUsed: !!S.misclickUsed,
+        fromRetry: !!S.isFromRetry,
+        elapsedSec,
+        validTiming,
+        minPlayedSec,
+        slowestPlayedSec,
+        avgPlayedSec,
         plyFailCnt: S.plyFailCnt,
-        plyHintLevel: S.plyHintLevel
+        plyHintLevel: S.plyHintLevel,
+        now: nowFinish
       });
       const q = gr.q;
       const fullTouched = new Set([...missedSet, ...(S.plyHinted || [])]);
@@ -2403,9 +2439,9 @@ function finish(){
       const priorCleanBestSec = priorCleanCnt ? Math.min(...priorClean.map(e => e.sec)) : 0;
       const nowAllAuto = userPlies.length > 0 && userPlies.every(p => isAutoPos(S.line.keys && S.line.keys[p], nowFinish, S.line.moves && S.line.moves[p]));
       const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
-      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc});
+      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0});
       S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
-      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : ''));
+      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : '')));
       const revlogIdx = pushRevlog({
         ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
         st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5,
@@ -2424,22 +2460,24 @@ function finish(){
         runPreLive:(S.runPreLive || []).slice(), newlyAllAuto, priorCleanCnt, priorCleanBestSec
       };
       maybeResetSession(Date.now());
-      const countsForSession = !r.warmup && !r.retryCleared && !r.sameDayRepeat;
+      const countsForSession = !r.warmup && !r.retryCleared && !r.sameDayRepeat && !(r.early && r.before && r.before.state !== 'review');
       if(countsForSession) S.sessionStats.done++;
       renderStudyTime();
       const nextWhen = fmtDueOffset(r.due, Date.now(), r.state);
       const nextPhrase = nextWhen === 'tomorrow' ? 'tomorrow' : ('in ' + nextWhen);
-      if(q==='good'){
+      if(q==='good' || q==='easy'){
         beep('ok'); haptic(20);
         dropRetry(S.line.id);
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
         const isMatureClean = !r.warmup && !r.retryCleared && (r.early || (r.state==='review' && (r.reps||0)>=3));
         S.planCollapsed = isMatureClean;
-        shouldAutoNext = isMatureClean && !r.leechHit;
+        shouldAutoNext = isMatureClean && !r.leechHit && !gr.isHesitation;
         if(r.warmup) setMsg((r.state==='review' && !r.extPending) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
         else if(r.retryCleared) setMsg('Retry cleared — '+cfg.learnSteps[0]+'m full pass next to graduate.','ok');
         else if(r.sameDayRepeat) setMsg('Clean (same-day practice — schedule kept at '+fmtInterval(r.ivl)+')','ok');
         else if(r.early) setMsg('Clean (early — next review '+nextPhrase+')','ok');
+        else if(gr.isHesitation) setMsg(gr.reason+' — next review '+nextPhrase,'info');
+        else if(gr.autoEasy) setMsg('Fluent - next review '+nextPhrase,'ok');
         else setMsg('Clean — next review '+nextPhrase,'ok');
         if(r.before.state !== 'review' && r.state === 'review'){
           S.sessionStats.lockedIn++;
@@ -2806,19 +2844,26 @@ function attemptMove(fromSq, toSq, chosenPromo){
         r.pm=r.pm||{}; r.pm[S.ply]=(r.pm[S.ply]||0)+1;
         save();
       }
-      snapshotRunUndo('posErr', pkErr);
-      snapshotRunUndo('posM', pkErr);
-      const pe = POS_ERR[pkErr] || (POS_ERR[pkErr] = {streak:0, lastOk:0, moves:{}});
-      pe.streak = 0;
-      const pmE = POS_M[pkErr] || (POS_M[pkErr] = {ok:0,last:0,bad:0,S:0});
-      pmE.ok = 0; pmE.S = 0.5; pmE.bad = Date.now(); pmE.last = Date.now(); delete pmE.mv; savePosM();
-      const mv = pe.moves[badSan] || (pe.moves[badSan] = {cnt:0, last:0, first:Date.now()});
-      prevLast = mv.last || 0;
-      mv.cnt = (mv.cnt || 0) + 1;
-      mv.last = Date.now();
-      if(!mv.first) mv.first = mv.last;
-      repeatCnt = mv.cnt;
-      savePosErr();
+      if(!(typeof isNonCorePosConflict === 'function' && isNonCorePosConflict(S.line, pkErr, exp))){
+        snapshotRunUndo('posErr', pkErr);
+        snapshotRunUndo('posM', pkErr);
+        const nowErr = Date.now();
+        const pe = POS_ERR[pkErr] || (POS_ERR[pkErr] = {streak:0, lastOk:0, moves:{}});
+        pe.streak = 0;
+        const pmE = POS_M[pkErr] || (POS_M[pkErr] = {ok:0,last:0,bad:0,S:0});
+        const prevPmS = posStability(pmE);
+        const dtErr = pmE.last > 0 ? Math.max(0, (nowErr - pmE.last) / DAY) : 1;
+        pmE.ok = 0;
+        pmE.S = prevPmS > 0 ? Math.max(0.5, Math.min(2.0, fsrsNextForgetS(5.0, prevPmS, fsrsR(dtErr, prevPmS)))) : 0.5;
+        pmE.bad = nowErr; pmE.last = nowErr; delete pmE.mv; savePosM();
+        const mv = pe.moves[badSan] || (pe.moves[badSan] = {cnt:0, last:0, first:nowErr});
+        prevLast = mv.last || 0;
+        mv.cnt = (mv.cnt || 0) + 1;
+        mv.last = nowErr;
+        if(!mv.first) mv.first = mv.last;
+        repeatCnt = mv.cnt;
+        savePosErr();
+      }
     }
     S.flash=toSq; S.selSq=-1; beep('slip'); haptic([30,25,30]); triggerBoardComboFlash('bad');
     if(S.mode==='blitz'){

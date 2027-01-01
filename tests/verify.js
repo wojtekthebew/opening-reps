@@ -865,12 +865,20 @@ test('evaluateDrillGrade boundaries, partialTs clearing, backup round-trip, earl
     const midPly = zones.filter(x => x.z === 'mid').map(x => x.p)[0];
     const critPly = zones.filter(x => x.z === 'trunk' || x.z === 'branch').map(x => x.p)[0];
     const gGood = evaluateDrillGrade(longLine, new Set(), new Set(), { ply: up[0], sec: 2 }, rec, cfg, { attemptedCount: up.length }).q;
-    const gHard = evaluateDrillGrade(longLine, new Set(), new Set(), { ply: up[0], sec: 15 }, rec, cfg, { attemptedCount: up.length }).q;
+    const gHardRes = evaluateDrillGrade(longLine, new Set(), new Set(), { ply: up[0], sec: 15 }, rec, cfg, { attemptedCount: up.length });
+    const gHard = gHardRes.q;
+    const gHardHes = !!gHardRes.isHesitation;
     const gOneMid = midPly !== undefined ? evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'partial';
     const gOneTail = tailPly !== undefined ? evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'partial';
     const gTwoTail = (tailPly !== undefined && tailPly2 !== undefined) ? evaluateDrillGrade(longLine, new Set([tailPly, tailPly2]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
+    const gTwoTailTested = (tailPly !== undefined && tailPly2 !== undefined) ? evaluateDrillGrade(longLine, new Set([tailPly, tailPly2]), new Set(), null, rec, cfg, { attemptedCount: up.length, testedUserMoves: up.length }).q : 'partial';
     const gMidTail = (midPly !== undefined && tailPly !== undefined) ? evaluateDrillGrade(longLine, new Set([midPly, tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
-    const gCrit = critPly !== undefined ? evaluateDrillGrade(longLine, new Set([critPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'again';
+    const gCrit = critPly !== undefined ? evaluateDrillGrade(longLine, new Set([critPly]), new Set(), null, rec, cfg, { attemptedCount: up.length }).q : 'partial';
+    const gCrit2 = critPly !== undefined ? evaluateDrillGrade(longLine, new Set([critPly]), new Set(), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [critPly]: 2 } }).q : 'again';
+    const shortLine = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 5 && getUserTurnPlies(l).length < 10);
+    const shortUp = shortLine ? getUserTurnPlies(shortLine) : [];
+    const shortCrit = shortUp.find(p => { const z = classifyErrorZone(shortLine, p, shortUp).zone; return z === 'trunk' || z === 'branch'; });
+    const gShortCrit = (shortLine && shortCrit !== undefined) ? evaluateDrillGrade(shortLine, new Set([shortCrit]), new Set(), null, rec, cfg, { attemptedCount: shortUp.length }).q : 'again';
 
     // partialTs cleared on Good, Hard, Again
     const t0 = Date.now();
@@ -902,15 +910,19 @@ test('evaluateDrillGrade boundaries, partialTs clearing, backup round-trip, earl
     const parsed = JSON.parse(decodeURIComponent(escape(atob(encoded.slice('REPS_V4:'.length)))));
     const ptAfter = parsed.st[a.id].partialTs;
 
-    return { gGood, gHard, gOneMid, gOneTail, gTwoTail, gMidTail, gCrit, pSet, origIvlA, pClearedGood, pClearedHard, pClearedAgain, dueMatchesIvlHard, ptBefore, ptAfter };
+    return { gGood, gHard, gHardHes, gOneMid, gOneTail, gTwoTail, gTwoTailTested, gMidTail, gCrit, gCrit2, gShortCrit, pSet, origIvlA, pClearedGood, pClearedHard, pClearedAgain, dueMatchesIvlHard, ptBefore, ptAfter };
   })()`);
   assert.strictEqual(res.gGood, 'good');
-  assert.strictEqual(res.gHard, 'hard');
+  assert.strictEqual(res.gHard, 'good', 'hesitationNudge must stay coaching-only (q=good)');
+  assert.strictEqual(res.gHardHes, true, 'hesitationNudge must flag isHesitation=true');
   assert.strictEqual(res.gOneMid, 'partial');
   assert.strictEqual(res.gOneTail, 'partial');
-  assert.strictEqual(res.gTwoTail, 'again');
+  assert.strictEqual(res.gTwoTail, 'again', '2 tail slips without testedUserMoves>=9 must stay again');
+  assert.strictEqual(res.gTwoTailTested, 'partial', '2 tail slips on 10+ move review with testedUserMoves>=9 must grade partial');
   assert.strictEqual(res.gMidTail, 'again');
-  assert.strictEqual(res.gCrit, 'again');
+  assert.strictEqual(res.gCrit, 'partial', 'single 1-try trunk/branch order slip on 10+ review line must grade partial');
+  assert.strictEqual(res.gCrit2, 'again', '2-try trunk/branch miss must stay again');
+  assert.strictEqual(res.gShortCrit, 'again', 'trunk/branch miss on <10-move review line must stay again');
   assert.strictEqual(res.pSet, true);
   assert.strictEqual(res.origIvlA, 10, 'due Partial must not overwrite original ivl with 1');
   assert.strictEqual(res.pClearedGood, true);
@@ -1215,14 +1227,22 @@ test('v32 A1 (+0.20 soft nudge): 1x slip, 2x soft nudge, 3x blanked, hint levels
     const m2_5 = evaluateDrillGrade(longLine, new Set([midPly]), new Set(), null, rec, cfg, { attemptedCount: 5, plyFailCnt: { [midPly]: 2 }, plyHintLevel: { [midPly]: 1 } });
     // 2 misses on tail, 4 attempted -> 0.85/4 = 0.2125 <= 0.22 -> stays partial (softer than 0.35 which forced again!)
     const t2_4 = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: 4, plyFailCnt: { [tailPly]: 2 }, plyHintLevel: { [tailPly]: 1 } });
-    // 3 misses on tail, full 10+ moves -> Blanked, FORCED again!
+    // 3 misses on tail, full 10+ moves -> Blanked, 1d confirm (partial) on >=10-move review line!
     const t3 = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [tailPly]: 3 }, plyHintLevel: { [tailPly]: 2 } });
     // Manual hint=1 (piece nudge) -> partial
     const h1 = evaluateDrillGrade(longLine, new Set(), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: {}, plyHintLevel: { [tailPly]: 1 } });
-    // Manual hint=2 (move revealed) -> FORCED again!
+    // Manual hint=2 (move revealed) -> 1d confirm (partial) on >=10-move review line!
     const h2 = evaluateDrillGrade(longLine, new Set(), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: {}, plyHintLevel: { [tailPly]: 2 } });
-    // 1 miss + piece hint + 2nd miss (escalated hintLvl=2 at failCnt=2) -> FORCED again!
+    // 1 miss + piece hint + 2nd miss (escalated hintLvl=2 at failCnt=2) -> 1d confirm (partial) on >=10-move review line!
     const mhm = evaluateDrillGrade(longLine, new Set([tailPly]), new Set([tailPly]), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [tailPly]: 2 }, plyHintLevel: { [tailPly]: 2 } });
+    // <10-move review line and trunk ply (<6) MUST still force again on 3-miss blank / hintLvl=2
+    const shortLine = ALL.find(l => isQueueLine(l) && getUserTurnPlies(l).length >= 5 && getUserTurnPlies(l).length <= 9);
+    const shortUp = shortLine ? getUserTurnPlies(shortLine) : [];
+    const shortTail = shortUp[shortUp.length - 1];
+    const s3 = shortLine ? evaluateDrillGrade(shortLine, new Set([shortTail]), new Set(), null, rec, cfg, { attemptedCount: shortUp.length, plyFailCnt: { [shortTail]: 3 }, plyHintLevel: { [shortTail]: 2 } }) : { q: 'again' };
+    const sh2 = shortLine ? evaluateDrillGrade(shortLine, new Set(), new Set([shortTail]), null, rec, cfg, { attemptedCount: shortUp.length, plyFailCnt: {}, plyHintLevel: { [shortTail]: 2 } }) : { q: 'again' };
+    const trunkPly = up.find(p => p < 6 && classifyErrorZone(longLine, p, up).zone === 'trunk');
+    const tr3 = trunkPly !== undefined ? evaluateDrillGrade(longLine, new Set([trunkPly]), new Set(), null, rec, cfg, { attemptedCount: up.length, plyFailCnt: { [trunkPly]: 3 }, plyHintLevel: { [trunkPly]: 2 } }) : { q: 'again' };
     // Legacy caller omitting plyFailCnt/plyHintLevel -> preserves v31 partial behavior
     const leg = evaluateDrillGrade(longLine, new Set([tailPly]), new Set(), null, rec, cfg, { attemptedCount: up.length });
 
@@ -1235,6 +1255,7 @@ test('v32 A1 (+0.20 soft nudge): 1x slip, 2x soft nudge, 3x blanked, hint levels
       h1q: h1.q,
       h2q: h2.q, h2r: h2.reason,
       mhmq: mhm.q, mhmr: mhm.reason,
+      s3q: s3.q, sh2q: sh2.q, tr3q: tr3.q,
       legq: leg.q
     };
   })()`);
@@ -1245,14 +1266,17 @@ test('v32 A1 (+0.20 soft nudge): 1x slip, 2x soft nudge, 3x blanked, hint levels
   assert.strictEqual(res.m2_5q, 'again', '2 misses on 5-move mid line (1.20/5=0.24) must flip to again');
   assert.strictEqual(res.t2_4q, 'partial', '2 misses on 4-move tail line (0.85/4=0.2125) must stay partial with +0.20');
   assert.strictEqual(res.t2_4s, 0.85);
-  assert.strictEqual(res.t3q, 'again', '3 misses on tail line must force again');
-  assert(res.t3r.startsWith('Blanked at '), '3-miss reason should say Blanked at: ' + res.t3r);
+  assert.strictEqual(res.t3q, 'partial', 'single 3-miss tail blank on >=10-move review line must get 1d confirm partial');
+  assert(res.t3r.startsWith('Blanked at ') && res.t3r.includes('(1d confirm)'), '3-miss long reason should say Blanked at ... (1d confirm): ' + res.t3r);
   assert.strictEqual(res.t3gf, 3);
   assert.strictEqual(res.h1q, 'partial', 'manual piece nudge (hint=1) must stay partial');
-  assert.strictEqual(res.h2q, 'again', 'manual move reveal (hint=2) must force again');
-  assert(res.h2r.startsWith('Move revealed at '), 'hint=2 reason should say Move revealed at: ' + res.h2r);
-  assert.strictEqual(res.mhmq, 'again', 'miss + hint + miss (failCnt=2, hintLvl=2) must force again');
-  assert(res.mhmr.startsWith('Move revealed at '), 'mhm reason: ' + res.mhmr);
+  assert.strictEqual(res.h2q, 'partial', 'single hint=2 on >=10-move review tail must get 1d confirm partial');
+  assert(res.h2r.startsWith('Move revealed at ') && res.h2r.includes('(1d confirm)'), 'hint=2 long reason should say Move revealed at ... (1d confirm): ' + res.h2r);
+  assert.strictEqual(res.mhmq, 'partial', 'single miss+hint+miss on >=10-move review tail must get 1d confirm partial');
+  assert(res.mhmr.startsWith('Move revealed at ') && res.mhmr.includes('(1d confirm)'), 'mhm long reason: ' + res.mhmr);
+  assert.strictEqual(res.s3q, 'again', '3-miss tail blank on <10-move review line must still force again');
+  assert.strictEqual(res.sh2q, 'again', 'hint=2 on <10-move review line must still force again');
+  assert.strictEqual(res.tr3q, 'again', '3-miss blank on trunk ply (<6) must still force again');
   assert.strictEqual(res.legq, 'partial', 'omitting opts maps must preserve partial fallback');
 });
 
@@ -1268,7 +1292,7 @@ test('v32: altLine switch & switchBranchBtn reset/filter plyFailCnt and plyHintL
 
   const env = createAppEnv();
   const res = env.eval(`(() => {
-    const l = ALL.find(x => isQueueLine(x) && getUserTurnPlies(x).length >= 8);
+    const l = ALL.find(x => isQueueLine(x) && getUserTurnPlies(x).length >= 6 && getUserTurnPlies(x).length <= 9);
     const up = getUserTurnPlies(l);
     const tailPly = up.find(p => classifyErrorZone(l, p, up).zone === 'tail') ?? up[up.length - 1];
     ST[l.id] = { reps: 4, ivl: 12, ease: 2.5, due: Date.now() - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: Date.now() - 13*DAY };
@@ -1278,13 +1302,30 @@ test('v32: altLine switch & switchBranchBtn reset/filter plyFailCnt and plyHintL
     const rlLenBefore = REVLOG.length;
     finish();
     const rl = REVLOG[REVLOG.length - 1];
-    return { q: S.lastFinish.q, gf: rl.gf, newEntry: REVLOG.length === rlLenBefore + 1, state: ST[l.id].state, lapses: ST[l.id].lapses };
+    // Parallel check: >=10-move review line tail 3-miss blank grades partial and still logs gf: 3
+    const longL = ALL.find(x => isQueueLine(x) && getUserTurnPlies(x).length >= 10);
+    const longUp = getUserTurnPlies(longL);
+    const longTail = longUp.find(p => classifyErrorZone(longL, p, longUp).zone === 'tail') ?? longUp[longUp.length - 1];
+    ST[longL.id] = { reps: 4, ivl: 12, ease: 2.5, due: Date.now() - DAY, lapses: 0, s: 3, state: 'review', step: 0, seen: 1, S: 12, D: 5, lastRev: Date.now() - 13*DAY };
+    S.mode = 'drill'; S.line = longL; S.done = false; S.graded = false; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.autoTo = 0;
+    S.plyMissed = new Set([longTail]); S.plyHinted = new Set(); S.plyFailCnt = { [longTail]: 3 }; S.plyHintLevel = { [longTail]: 2 };
+    S.mistakes = 3; S.ply = longL.moves.length; S.moveTimes = [];
+    finish();
+    const rlLong = REVLOG[REVLOG.length - 1];
+    return {
+      q: S.lastFinish.q, shortQ: rl.q, gf: rl.gf, newEntry: rlLenBefore + 2 === REVLOG.length,
+      state: ST[l.id].state, lapses: ST[l.id].lapses,
+      longQ: rlLong.q, longGf: rlLong.gf, longPartialTs: !!ST[longL.id].partialTs
+    };
   })()`);
   assert.strictEqual(res.newEntry, true);
-  assert.strictEqual(res.q, 'again', '3-miss blanked finish() must grade again');
+  assert.strictEqual(res.shortQ, 'again', '3-miss blanked finish() on <=9-move review line must grade again');
   assert.strictEqual(res.gf, 3, 'revlog must store gf: 3');
   assert.strictEqual(res.state, 'relearning');
   assert.strictEqual(res.lapses, 1);
+  assert.strictEqual(res.longQ, 'partial', '3-miss tail blanked finish() on >=10-move review line must grade partial');
+  assert.strictEqual(res.longGf, 3, 'long line revlog must still store gf: 3');
+  assert.strictEqual(res.longPartialTs, true, 'long line partial confirm must stamp partialTs');
 });
 
 test('Unified Scotch (211 lines): 0 conflicts, 11...Kf8 unified, comment fixes, all blueprints valid', () => {
@@ -2161,14 +2202,18 @@ test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-S
     const now = Date.now();
     const divergedKey = '2rq1rk1/pp1bppbp/2np1np1/8/3NP3/1BN1BP2/PPPQ2PP/2KR3R b -';
     const keepKeyWithMv = 'r2q1rk1/pp1bppbp/2np1np1/8/2BNP2P/2N1BP2/PPPQ2P1/R3K2R b KQ';
+    const keepMv = (typeof CORE_PK_MV !== 'undefined' && CORE_PK_MV) ? (CORE_PK_MV.get('b|' + keepKeyWithMv) || CORE_PK_MV.get('w|' + keepKeyWithMv) || '') : '';
+    const bogusKey = ALL.find(l => l.gid === 'dr' && tierOf(l) === 'core' && l.keys && l.keys[3]).keys[3];
     ST = { dr_yug_9bc4: { reps: 3, ivl: 5, ease: 2.5, due: now + DAY, lapses: 0, state: 'review' } };
     POS_M = {
       [divergedKey]: { ok: 4, last: now - DAY, bad: 0, S: 12 },
-      [keepKeyWithMv]: { ok: 4, last: now - DAY, bad: 0, S: 12, mv: 'c8c8' }
+      [keepKeyWithMv]: { ok: 4, last: now - DAY, bad: 0, S: 12, mv: keepMv },
+      [bogusKey]: { ok: 4, last: now - DAY, bad: 0, S: 12, mv: 'c8c8' }
     };
     seedPosM();
     const divergedCleared = !POS_M[divergedKey];
-    const mvPreserved = !!(POS_M[keepKeyWithMv] && POS_M[keepKeyWithMv].mv === 'c8c8');
+    const mvPreserved = !!(keepMv && POS_M[keepKeyWithMv] && POS_M[keepKeyWithMv].mv === keepMv);
+    const bogusPurged = !POS_M[bogusKey] && POS_M._m38CoreReconciled === 1;
     const flagSet = POS_M._m33DrReconciled === 1;
 
     return {
@@ -2186,6 +2231,7 @@ test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-S
       allKeyBranches,
       divergedCleared,
       mvPreserved,
+      bogusPurged,
       flagSet
     };
   })()`);
@@ -2202,7 +2248,8 @@ test('Unified Dragon (87 lines: 43 Unified Open + 18 compatible Open + 26 Anti-S
   assert.strictEqual(res.noneOldPresent, true, 'all 20 replaced/diverged dr IDs must be removed');
   assert.strictEqual(res.allKeyBranches, true, 'all key Unified Dragon branches must be present');
   assert.strictEqual(res.divergedCleared, true, 'seedPosM must clear keyless diverged Dragon POS_M entry');
-  assert.strictEqual(res.mvPreserved, true, 'seedPosM must preserve POS_M entry with .mv');
+  assert.strictEqual(res.mvPreserved, true, 'seedPosM must preserve POS_M entry with matching Core .mv');
+  assert.strictEqual(res.bogusPurged, true, 'seedPosM must purge conflicting .mv under _m38CoreReconciled');
   assert.strictEqual(res.flagSet, true, 'seedPosM must set _m33DrReconciled = 1');
 });
 
@@ -5397,7 +5444,7 @@ test('M5 Fix #5: saveProfiles() queues profiles in DIRTY_STORE on setItem failur
       dirtyFlushTimer === 0;
 
     // Cross-profile safety: loadStorage() drops stale profile-scoped kinds (e.g. 'st') so switching profiles cannot wipe target profile, while preserving 'profiles'
-    const yattaStPayload = JSON.stringify({ l_yatta: { state: 'review', reps: 9, modTs: 2000, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1 } });
+    const yattaStPayload = JSON.stringify({ l_yatta: { state: 'review', reps: 9, modTs: 2000, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1, m38: 1 } });
     localStorage.setItem('reps.p.yatta.st', yattaStPayload);
     PROFILE_ID = 'nara';
     ST = {};
@@ -5746,7 +5793,7 @@ test('M5 Fix #4: loadStorage() runs migrateSt15..23 in file: origin session with
     DIRTY_STORE.clear();
     loadStorage();
 
-    const hasAllFlags = r => !!(r && r.m13 === 1 && r.m15 === 1 && r.m16 === 1 && r.m17 === 1 && r.m18 === 1 && r.m23 === 1);
+    const hasAllFlags = r => !!(r && r.m13 === 1 && r.m15 === 1 && r.m16 === 1 && r.m17 === 1 && r.m18 === 1 && r.m23 === 1 && r.m38 === 1);
     const a = ST.leg_a, b = ST.leg_b, c = ST.leg_c;
     const allFlagsSet = hasAllFlags(a) && hasAllFlags(b) && hasAllFlags(c);
 
@@ -6370,7 +6417,7 @@ test('Iter 1 SRS-01, SRS-06 & UI-10: hasDirtyProfileStores, switchProfile quota 
     PROFILES.active = 'nara';
     SHOW_FIRST_LAUNCH = false;
     saveProfiles();
-    ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1 } };
+    ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1, m38:1 } };
     save();
     flushDirtyStorageNow();
 
@@ -15481,6 +15528,263 @@ test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, override
     }
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v38 Runners/BlindSpots failed: ' + k));
+});
+
+test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrateSt38, Nara snap reconcile, CORE_PK_MV, POS_M.S, budget governor & Park', () => {
+  const naraPath = '/home/antigravity/upload/f1cfa105-6f6d-4a2d-90ee-4a225bcece9f/nara-progress-2027-01-01-v3ouj5.json';
+  const naraJson = fs.existsSync(naraPath) ? fs.readFileSync(naraPath, 'utf8') : '';
+  const env = createAppEnv();
+  const res = env.eval(`(() => {
+    const t0 = new Date('2027-01-02T12:00:00Z').getTime();
+    const core = ALL.filter(isQueueLine);
+    const [l0, l1, l2, l3, l4, l5] = core;
+    const longL = core.find(x => getUserTurnPlies(x).length >= 10);
+    const longUp = getUserTurnPlies(longL);
+    const longTail = longUp[longUp.length - 1];
+
+    // 1. First-class easy, autoEasy 1.35x, symmetric fsrsNextD downward damping, Good-streak D recovery, 6-gate Auto-Easy
+    const dDown = fsrsNextD(9.0, 4);
+    const dDownOk = dDown <= 7.8 && dDown >= 1;
+    ST[l0.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 6.5, lastRev: t0 - 11*DAY };
+    const rManEasy = gradeAnki(l0, 'easy', { now: t0 });
+    ST[l1.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 6.5, lastRev: t0 - 11*DAY };
+    const rAutoEasy = gradeAnki(l1, 'easy', { now: t0, autoEasy: true });
+    const easyOk = rManEasy.grade === 'easy' && rAutoEasy.autoEasy === true && rManEasy.S > rAutoEasy.S && rAutoEasy.S > 10;
+
+    ST[l2.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 1, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 7.0, lastRev: t0 - 11*DAY };
+    const dRecBefore = ST[l2.id].D;
+    const rawGoodD = fsrsNextD(dRecBefore, 3);
+    gradeAnki(l2, 'good', { now: t0 });
+    const goodStreakDRecoverOk = ST[l2.id].D < rawGoodD && ST[l2.id].D >= 4.5;
+
+    const revGoodRec = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, s: 2, due: t0 - DAY, lastRev: t0 - 11*DAY };
+    const cfg = ankiCfg();
+    const aePass = evaluateDrillGrade(longL, new Set(), new Set(), { ply: longUp[0], sec: 2.0 }, revGoodRec, cfg, {
+      attemptedCount: longUp.length, testedUserMoves: 6, autoTo: 0, usedHint: false, misclickUsed: false, fromRetry: false,
+      elapsedSec: 9, validTiming: true, minPlayedSec: 0.8, slowestPlayedSec: 3.1, avgPlayedSec: 1.5, now: t0
+    });
+    const aeFrozen = evaluateDrillGrade(longL, new Set(), new Set(), { ply: longUp[0], sec: 0.1 }, revGoodRec, cfg, {
+      attemptedCount: longUp.length, testedUserMoves: 6, autoTo: 0, usedHint: false, misclickUsed: false, fromRetry: false,
+      elapsedSec: 0.5, validTiming: false, minPlayedSec: 0.1, slowestPlayedSec: 0.1, avgPlayedSec: 0.1, now: t0
+    });
+    const aeHint = evaluateDrillGrade(longL, new Set(), new Set(), { ply: longUp[0], sec: 2.0 }, revGoodRec, cfg, {
+      attemptedCount: longUp.length, testedUserMoves: 6, autoTo: 0, usedHint: true, misclickUsed: false, fromRetry: false,
+      elapsedSec: 9, validTiming: true, minPlayedSec: 0.8, slowestPlayedSec: 3.1, avgPlayedSec: 1.5, now: t0
+    });
+    const aeMisclick = evaluateDrillGrade(longL, new Set(), new Set(), { ply: longUp[0], sec: 2.0 }, revGoodRec, cfg, {
+      attemptedCount: longUp.length, testedUserMoves: 6, autoTo: 0, usedHint: false, misclickUsed: true, fromRetry: false,
+      elapsedSec: 9, validTiming: true, minPlayedSec: 0.8, slowestPlayedSec: 3.1, avgPlayedSec: 1.5, now: t0
+    });
+    const aeRetry = evaluateDrillGrade(longL, new Set(), new Set(), { ply: longUp[0], sec: 2.0 }, revGoodRec, cfg, {
+      attemptedCount: longUp.length, testedUserMoves: 6, autoTo: 0, usedHint: false, misclickUsed: false, fromRetry: true,
+      elapsedSec: 9, validTiming: true, minPlayedSec: 0.8, slowestPlayedSec: 3.1, avgPlayedSec: 1.5, now: t0
+    });
+    const autoEasyGatesOk = aePass.q === 'easy' && aePass.autoEasy === true &&
+      aeFrozen.q === 'good' && !aeFrozen.autoEasy &&
+      aeHint.q === 'good' && !aeHint.autoEasy &&
+      aeMisclick.q === 'good' && !aeMisclick.autoEasy &&
+      aeRetry.q === 'good' && !aeRetry.autoEasy;
+
+    // 2. 4-point D-firewall: intro stamps dDay; abandoned review lapses + stamps dDay w/o D hike; learning D<=6.2; relearning D frozen; early/retry/warm no D bump; early miss no-op
+    const dk0 = localDayKey(new Date(t0));
+    const origNow = Date.now;
+    let introDDayOk = false;
+    try {
+      Date.now = () => t0;
+      delete ST[l3.id];
+      S.mode = 'drill'; S.line = l3; S.intro = true; S.extIntro = false; S.graded = false; S.done = false;
+      S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = []; S.autoTo = 0; S.ply = l3.moves.length;
+      finish();
+      introDDayOk = ST[l3.id] && ST[l3.id].dDay === dk0 && ST[l3.id].dDayBump === 0 && ST[l3.id].m38 === 1;
+    } finally { Date.now = origNow; }
+
+    ST[l4.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5.5, lastRev: t0 - 11*DAY };
+    gradeAnki(l4, 'again', { now: t0, abandoned: true });
+    const abRevOk = ST[l4.id].state === 'relearning' && ST[l4.id].lapses === 1 && ST[l4.id].D === 5.5 && ST[l4.id].dDay === dk0;
+    const dAfterAb = ST[l4.id].D;
+    gradeAnki(l4, 'again', { now: t0 + 15*MIN }); // relearning follow-up
+    const relearnDFrozenOk = ST[l4.id].D === dAfterAb;
+
+    ST[l5.id] = { reps: 1, ivl: 10/1440, ease: 2.0, due: t0 - MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 0, D: 6.1, lastRev: 0, dDay: '2026-12-30' };
+    gradeAnki(l5, 'again', { now: t0 });
+    const learnCapOk = ST[l5.id].D <= 6.2;
+    const dBeforeGuards = ST[l5.id].D;
+    const dueBeforeEarly = t0 + 30*MIN;
+    ST[l5.id].due = dueBeforeEarly;
+    gradeAnki(l5, 'again', { now: t0 + 1*MIN }); // early miss -> no-op
+    const earlyLearnNoopOk = ST[l5.id].D === dBeforeGuards && ST[l5.id].due === dueBeforeEarly;
+    ST[l5.id].due = t0 - MIN;
+    gradeAnki(l5, 'again', { now: t0 + 2*MIN, fromRetry: true });
+    const retryNoDBumpOk = ST[l5.id].D === dBeforeGuards;
+
+    // 3. Mandatory Day-1 consolidation floor even at fsrsRet = 0.85
+    const prevRet = S.anki.fsrsRet;
+    S.anki.fsrsRet = 0.85;
+    const lDay1 = core[6];
+    ST[lDay1.id] = { reps: 1, ivl: 10/1440, ease: 2.5, due: t0 - MIN, lapses: 0, s: 0, state: 'learning', step: 0, seen: 1, S: 1.2, D: 5.0, lastRev: t0 - 15*MIN };
+    const rDay1 = gradeAnki(lDay1, 'good', { now: t0 });
+    const day1FloorOk = rDay1.state === 'review' && rDay1.S <= 1.5 && rDay1.ivl === 1;
+
+    // 4. elapsedDays rollover floor (!isSameStudyDay && wasDue && revAnchor>0) + snapToStudyDay <3h kept
+    const lRoll = core[7];
+    // Late night 23:30 day 1 -> early morning 05:30 day 2 (only 6h raw, but next study day boundary elapsed!)
+    const tLate = new Date(2027, 0, 2, 23, 30, 0).getTime();
+    const tNextAm = new Date(2027, 0, 3, 5, 30, 0).getTime();
+    ST[lRoll.id] = { reps: 3, ivl: 1, ease: 2.5, due: snapToStudyDay(tLate, 1), lapses: 0, s: 1, state: 'review', step: 0, seen: 1, S: 1.5, D: 5.0, lastRev: tLate };
+    const rRoll = gradeAnki(lRoll, 'good', { now: tNextAm });
+    const expectedRawR = fsrsR((tNextAm - tLate) / DAY, 1.5);
+    const expectedFloorR = fsrsR(0.80 * safeDayDiff(tNextAm, tLate), 1.5);
+    const elapsedFloorOk = rRoll.R < expectedRawR && Math.abs(rRoll.R - expectedFloorR) < 0.002;
+    const t030am = new Date(2027, 0, 3, 0, 30, 0).getTime();
+    const t2am = new Date(2027, 0, 3, 2, 0, 0).getTime();
+    const t4am = new Date(2027, 0, 3, 4, 0, 0).getTime();
+    const snap3hKeptOk = snapToStudyDay(t030am, 1) === t4am && snapToStudyDay(t2am, 1) > t4am;
+    S.anki.fsrsRet = prevRet;
+
+    // 5. Fair awaitingPartialConfirm: capped 1.85x, fail uses partialTs, 1-time tail re-confirm then lapse
+    const lPart = core[8];
+    ST[lPart.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5.0, lastRev: t0 - 11*DAY };
+    gradeAnki(lPart, 'partial', { now: t0, zone: 'tail' });
+    const pRe = gradeAnki(lPart, 'partial', { now: t0 + DAY, zone: 'tail', maxFail: 1 });
+    const partialRetryOnceOk = pRe.state === 'review' && pRe.partialConfirm === true && ST[lPart.id].partialConfirmRetry === 1;
+    const pFail = gradeAnki(lPart, 'partial', { now: t0 + 2*DAY, zone: 'tail', maxFail: 1 });
+    const partialSecondLapseOk = pFail.state === 'relearning' && pFail.lapses === 1 && !ST[lPart.id].partialConfirmRetry;
+
+    const lPartCap = core[9];
+    ST[lPartCap.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5.0, lastRev: t0 - 11*DAY };
+    gradeAnki(lPartCap, 'partial', { now: t0, zone: 'tail' });
+    ST[lPartCap.id].pendingS = 10;
+    const pCapOk = gradeAnki(lPartCap, 'good', { now: t0 + 60*DAY });
+    const partialCap185Ok = pCapOk.S <= 18.51 && pCapOk.S >= 18.4;
+
+    // 6. migrateSt38 non-destructive D-heal + REPS_V4/mergeMaps round-trip + effectiveNewCap 7d recency filter
+    const lOldLearn = core[10], lFreshLearn = core[11];
+    ST = {};
+    ST[lOldLearn.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 10*DAY, lastRev: t0 - 10*DAY, learnTs: t0 - 10*DAY, D: 9.0, S: 0, seen: 1, depthPly: 12, stageIntroFromPly: 10, partialConfirmRetry: 1 };
+    ST[lFreshLearn.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - DAY, lastRev: t0 - DAY, learnTs: t0 - DAY, D: 7.5, S: 0, seen: 1 };
+    // Add 5 more >7d old learning cards (total 6 old + 1 fresh = 7 total, only 1 recent!)
+    core.slice(12, 17).forEach(xl => { ST[xl.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 9*DAY, lastRev: t0 - 9*DAY, learnTs: t0 - 9*DAY, D: 5.0, S: 0, seen: 1 }; });
+    migrateSt38(t0);
+    const migNonDestructiveOk = !!ST[lOldLearn.id] && ST[lOldLearn.id].D === 6.0 && ST[lFreshLearn.id].D === 6.0 && ST[lOldLearn.id].m38 === 1;
+    const recencyCapOk = effectiveNewCap(t0) > 0;
+    const enc4 = encodeSave();
+    const dec4 = JSON.parse(decodeURIComponent(escape(atob(enc4.slice('REPS_V4:'.length)))));
+    const st4 = dec4.st[lOldLearn.id];
+    const rtOk = !!(st4 && st4.m38 === 1 && st4.depthPly === 12 && st4.stageIntroFromPly === 10 && st4.partialConfirmRetry === 1);
+    const mMap = mergeMaps({}, { [lOldLearn.id]: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: t0 + DAY, modTs: t0, m38: 1, depthPly: 12, stageIntroFromPly: 10, partialConfirmRetry: 1 } });
+    const mergeCarryOk = mMap[lOldLearn.id].m38 === 1 && mMap[lOldLearn.id].depthPly === 12 && mMap[lOldLearn.id].stageIntroFromPly === 10 && mMap[lOldLearn.id].partialConfirmRetry === 1;
+
+    // 7. CORE_PK_MV side|pk, POS_M.S seed 1.2, isAutoPos 0.88 hysteresis at ok>=5
+    const sampleCore = core[0];
+    const scPk = sampleCore.keys[0];
+    const scMv = moveKeyOf(sampleCore.moves[0]);
+    const corePkOk = CORE_PK_MV.get(sampleCore.side + '|' + scPk) === scMv &&
+      !CORE_PK_MV.has((sampleCore.side === 'w' ? 'b' : 'w') + '|' + scPk) &&
+      isNonCorePosConflict({ id: 'fake_noncore', t: 'extra', side: sampleCore.side }, scPk, { from: 'a2', to: 'a3' }) === true &&
+      isNonCorePosConflict(sampleCore, scPk, sampleCore.moves[0]) === false;
+    const pkTest = 'TEST_PK_HYST';
+    POS_M[pkTest] = { ok: 4, last: t0 - 1.5*DAY, bad: 0, S: 12 };
+    const rHyst = posR(POS_M[pkTest], t0);
+    const hyst4 = rHyst >= 0.88 && rHyst < 0.93 ? !isAutoPos(pkTest, t0) : true;
+    POS_M[pkTest] = { ok: 5, last: t0 - 1.5*DAY, bad: 0, S: 12 };
+    const rHyst5 = posR(POS_M[pkTest], t0);
+    // Use an explicit dt where R is between 0.88 and 0.93 for S=10 (fsrsR(10,10)=0.90)
+    POS_M[pkTest] = { ok: 4, last: t0 - 10*DAY, bad: 0, S: 10 };
+    const rMid = posR(POS_M[pkTest], t0);
+    const auto4 = isAutoPos(pkTest, t0);
+    POS_M[pkTest].ok = 5;
+    const auto5 = isAutoPos(pkTest, t0);
+    delete POS_M[pkTest];
+    const hystOk = hyst4 && rMid >= 0.88 && rMid < 0.93 && auto4 === false && auto5 === true;
+    // play() FSRS-lite POS_M.S seed 1.2 when curS <= 0
+    const playL = core[1];
+    const playPly = getUserTurnPlies(playL)[0];
+    const playPk = playL.keys[playPly];
+    delete POS_M[playPk];
+    S.mode = 'drill'; S.line = playL; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.workout = null; S.inRewindPhase = false; S.ghostDuel = null; S.revengeBounty = null; S.lockIn = null;
+    S.ply = playPly; S.autoTo = 0; S.plyMissed = new Set(); S.plyHinted = new Set(); S.hint = 0; S.pos = startPos();
+    for (let k = 0; k < playPly; k++) S.pos = makeMove(S.pos, playL.moves[k]);
+    play(playL.moves[playPly], true);
+    const posMSeedOk = POS_M[playPk] && POS_M[playPk].S === 1.2 && POS_M[playPk].ok === 1;
+
+    // 8. effectiveReviewCap (12..35 + return-from-break <=20), pickBacklogReviews 80/20, 2d->3d spillover & sibling +2.5 load
+    S.maxRevDay = 0; S.budgetMin = 45;
+    STUDY_TIME.days = { [prevStudyDayKey(t0)]: 100, [prevStudyDayKey(studyDayStart(t0) - 1000)]: 120 };
+    const rampCapOk = effectiveReviewCap(t0, 0, 0) <= 20 && effectiveReviewCap(t0, 0, 0) >= 12;
+    STUDY_TIME.days = { [prevStudyDayKey(t0)]: 1200, [prevStudyDayKey(studyDayStart(t0) - 1000)]: 1200 };
+    const normCap = effectiveReviewCap(t0, 0, 0);
+    const normCapOk = normCap >= 12 && normCap <= 35;
+
+    ST = {};
+    const blLines = core.slice(0, 30);
+    blLines.forEach((xl, idx) => {
+      if (idx < 18) ST[xl.id] = { state: 'review', reps: 4, ivl: 10, S: 10, D: 5, due: t0 - 1*DAY, lastRev: t0 - 11*DAY, seen: 1 };
+      else ST[xl.id] = { state: 'review', reps: 4, ivl: 5, S: 5, D: 5, due: t0 - 40*DAY, lastRev: t0 - 45*DAY, seen: 1 };
+    });
+    const picked20 = pickBacklogReviews(blLines, 20, t0);
+    const drainCnt = picked20.filter(xl => ST[xl.id].due <= t0 - 30*DAY).length;
+    const backlogSplitOk = picked20.length === 20 && drainCnt >= 3 && drainCnt <= 8;
+
+    // 2d -> 3d spillover when day 2 >= ceil(ceiling * 1.15)
+    ST = {};
+    core.slice(0, 14).forEach(xl => { ST[xl.id] = { state: 'review', reps: 3, ivl: 2, S: 2, D: 5, due: snapToStudyDay(t0, 2), seen: 1 }; });
+    const spillRes = loadBalancedFuzzIvl(2, 180, t0, core[15].id, { allowShortSpill: true, curS: 2.0, ceiling: 12 });
+    const spillOk = spillRes === 3;
+
+    // 9. REVLOG 'e' flag + countsForSession exclusion on early learning + fcParkBtn renders when lapses>=4
+    const lEarly = core[16];
+    ST[lEarly.id] = { state: 'learning', reps: 1, ivl: 10/1440, S: 0, D: 5, step: 0, due: t0 + 30*MIN, learnTs: t0 - 20*MIN, seen: 1 };
+    const sessBefore = S.sessionStats.done;
+    try {
+      Date.now = () => t0;
+      S.mode = 'drill'; S.line = lEarly; S.intro = false; S.extIntro = false; S.ungradedReplay = false; S.spotDrill = false; S.graded = false; S.done = false;
+      S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = []; S.autoTo = 0; S.ply = lEarly.moves.length;
+      finish();
+    } finally { Date.now = origNow; }
+    const lastRl = REVLOG[REVLOG.length - 1];
+    const earlyFlagOk = lastRl.flag === 'e' && S.sessionStats.done === sessBefore;
+
+    const lPark = core[17];
+    ST[lPark.id] = { state: 'relearning', reps: 3, ivl: 10/1440, S: 1, D: 7, step: 0, lapses: 4, leech: 1, due: t0 - MIN, seen: 1 };
+    S.mode = 'drill'; S.line = lPark; S.done = true; S.graded = true;
+    S.lastFinish = { mode: 'drill', line: lPark, before: { state: 'review', ivl: 5, S: 5, D: 7, lapses: 3, s: 0, reps: 3 }, res: { ...ST[lPark.id] }, elapsedSec: 12, cleanCnt: 3, totalUser: 5, q: 'again', highlights: [], newAuto: 0 };
+    const fcHtml = buildFinishCardHtml();
+    const parkHtmlOk = typeof fcHtml === 'string' && fcHtml.includes('id="fcParkBtn"') && fcHtml.includes('Park to Sideline');
+
+    // 10. Real Nara backup migrateSt38 + reconcileAutoSnapCap smoke test (if fixture exists)
+    let naraOk = true;
+    const rawNara = ${JSON.stringify(naraJson)};
+    if (rawNara) {
+      const bak = JSON.parse(rawNara);
+      ST = JSON.parse(JSON.stringify(bak.st || {}));
+      const countBefore = Object.keys(ST).length;
+      DAILY_STAT = JSON.parse(JSON.stringify(bak.daily || { day: '2027-01-01', snap: null }));
+      STUDY_TIME = JSON.parse(JSON.stringify(bak.studyTime || { days: {} }));
+      REVLOG = JSON.parse(JSON.stringify(bak.revlog || []));
+      S.maxRevDay = 0;
+      if (bak.prefs && bak.prefs.budgetMin) S.budgetMin = bak.prefs.budgetMin;
+      const snapBefore = (DAILY_STAT.snap && DAILY_STAT.snap.revIds) ? DAILY_STAT.snap.revIds.length : 0;
+      const tNara = new Date('2027-01-01T15:00:00Z').getTime();
+      migrateSt38(tNara);
+      reconcileAutoSnapCap(tNara);
+      const countAfter = Object.keys(ST).length;
+      const snapAfter = (DAILY_STAT.snap && DAILY_STAT.snap.revIds) ? DAILY_STAT.snap.revIds.length : 0;
+      const allM38 = Object.keys(ST).every(k => ST[k] && ST[k].m38 === 1);
+      naraOk = countAfter === countBefore && allM38 && (snapBefore <= 35 || snapAfter <= 35) && snapAfter < snapBefore;
+    }
+
+    return {
+      dDownOk, easyOk, goodStreakDRecoverOk, autoEasyGatesOk,
+      introDDayOk, abRevOk, relearnDFrozenOk, learnCapOk, earlyLearnNoopOk, retryNoDBumpOk,
+      day1FloorOk, elapsedFloorOk, snap3hKeptOk,
+      partialRetryOnceOk, partialSecondLapseOk, partialCap185Ok,
+      migNonDestructiveOk, recencyCapOk, rtOk, mergeCarryOk,
+      corePkOk, hystOk, posMSeedOk,
+      rampCapOk, normCapOk, backlogSplitOk, spillOk,
+      earlyFlagOk, parkHtmlOk, naraOk
+    };
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS Phase 1 failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

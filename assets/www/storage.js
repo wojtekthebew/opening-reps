@@ -941,7 +941,7 @@ let DISK_MODE=false, diskTimer=null;
 
 const VALID_ST_STATES = ['new', 'learning', 'review', 'relearning'];
 const ST_NUM_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 'D', 'ease', 's', 'modTs', 'learnTs', 'partialTs'];
-const ST_NONNEG_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 's', 'modTs', 'learnTs', 'partialTs', 'prevIvl', 'postRelearnS', 'pendingS', 'step', 'extFromPly', 'hardRun', 'partialRun', 'dDayBump', 'ease'];
+const ST_NONNEG_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 's', 'modTs', 'learnTs', 'partialTs', 'prevIvl', 'postRelearnS', 'pendingS', 'step', 'extFromPly', 'hardRun', 'partialRun', 'dDayBump', 'ease', 'm38', 'partialConfirmRetry', 'depthPly', 'stageIntroFromPly'];
 
 function isValidStRec(v){
   if(!isPlainObj(v)) return false;
@@ -1047,7 +1047,7 @@ function mergeMaps(base, inc){
       const isPartial = !hasState;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartial){
-        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','m13','m15','m16','m18','m23'];
+        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','m13','m15','m16','m18','m23','m38','partialConfirmRetry','depthPly','stageIntroFromPly'];
         for(let i = 0; i < carryFields.length; i++){
           const f = carryFields[i];
           if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];
@@ -1468,6 +1468,7 @@ function loadStorage(){
   if(typeof migrateSt17 === 'function') migrateSt17();
   if(typeof migrateSt18 === 'function') migrateSt18();
   if(typeof migrateSt23 === 'function') migrateSt23();
+  if(typeof migrateSt38 === 'function') migrateSt38();
 }
 
 function cancelDiskSaveTimer(){
@@ -1540,7 +1541,7 @@ async function initDiskSync(){
       if(isPlainObj(disk) && isPlainObj(disk.profile) && typeof disk.profile.id === 'string' && disk.profile.id && disk.profile.id !== PROFILE_ID) return;
       if(isPlainObj(disk) && isPlainObj(disk.st) && Object.keys(disk.st).length){
         ST=mergeMaps(ST, migrateMap(disk.st));
-        migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
+        migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23(); migrateSt38();
         DAILY_STAT.snap=null; saveDailyStat();
         if(isPlainObj(disk.notes)) NOTES=Object.assign(sanitizeStringMap(NOTES), sanitizeStringMap(disk.notes));
         if(isPlainObj(disk.blitz)){
@@ -2366,7 +2367,7 @@ async function applySavePayload(raw){
   // Commit staged state
   const reqPid = PROFILE_ID;
   ST = nextST;
-  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
+  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23(); migrateSt38();
   if(updatePosM){ POS_M = nextPosM; savePosM(); }
   if(updateRevlog){ REVLOG = nextRevlog; saveRevlog(); }
   if(updateTiers){ PROFILE_TIERS = nextTiers; saveProfileTiers(); }

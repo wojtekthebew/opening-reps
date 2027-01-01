@@ -2190,10 +2190,12 @@ function switchProfile(pid){
   migrateSt17();
   migrateSt18();
   migrateSt23();
+  if(typeof migrateSt38==='function') migrateSt38();
   applyTheme(S.theme);
   rebuildRepertoire();
   migratePosKeysForLegalEp();
   seedPosM();
+  if(typeof reconcileAutoSnapCap==='function') reconcileAutoSnapCap();
   if(typeof recomputeGameScan === 'function') recomputeGameScan();
   if($('gmUser')){
     try{
@@ -2329,12 +2331,14 @@ function buildFinishCardHtml(){
   const r = lf.res, b = lf.before;
   const slipMv = lf.firstSlipPly >= 0 ? fmtPlySan(S.line, lf.firstSlipPly) : '';
   const effQ = lf.overridden ? (lf.overridden === 'easy' ? 'good' : 'again') : lf.q;
-  const accCls = effQ==='good' ? 'ok' : ((effQ==='hard'||effQ==='partial') ? 'warn' : 'bad');
-  const accTxt = lf.q==='good'
-    ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+pct+'%')
-    : (lf.isHesitation
-      ? (lf.cleanCnt+'/'+lf.totalUser+' clean · slow recall')
-      : (lf.cleanCnt+'/'+lf.totalUser+' · '+(lf.q==='partial'?'Partial':(lf.q==='hard'?'Hard':'Again'))+(slipMv?' at '+slipMv:'')));
+  const accCls = (effQ==='good' || effQ==='easy') ? 'ok' : ((effQ==='hard'||effQ==='partial') ? 'warn' : 'bad');
+  const accTxt = lf.q==='easy'
+    ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+(r && r.autoEasy ? 'Fluent' : 'Easy'))
+    : (lf.q==='good'
+      ? (lf.cleanCnt+'/'+lf.totalUser+' clean · '+pct+'%')
+      : (lf.isHesitation
+        ? (lf.cleanCnt+'/'+lf.totalUser+' clean · slow recall')
+        : (lf.cleanCnt+'/'+lf.totalUser+' · '+(lf.q==='partial'?'Partial':(lf.q==='hard'?'Hard':'Again'))+(slipMv?' at '+slipMv:''))));
   const chipCls = st => st==='review'?'rev':(st==='relearning'?'rel':'lrn');
   let srsHtml = '<span class="fc-chip '+chipCls(b.state)+'">'+escHtml(fmtStateLabel(b.state, b.ivl))+'</span>' +
     '<span class="fc-arrow">→</span>' +
@@ -2371,6 +2375,9 @@ function buildFinishCardHtml(){
   }
   if(isStubborn && S.line && S.line.keys){
     his.push('<button id="fcFixWeakBtn" type="button" class="fc-act fc-act-bad">⚡ Fix weak move</button>');
+  }
+  if(((r.lapses || 0) >= 4 || r.leech === 1) && S.line && typeof tierOf === 'function' && tierOf(S.line) === 'core'){
+    his.push('<button id="fcParkBtn" type="button" class="fc-act">Park to Sideline</button>');
   }
   if(typeof encodeOr1GhostCode === 'function'){
     his.push('<button id="fcDuelBtn" type="button" class="fc-act">👻 Challenge Bro</button>');
@@ -2488,6 +2495,15 @@ function wireFinishCardHandlers(idea){
   if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => { if(S.lastFinish && S.lastFinish.lastWrong) checkWrongMoveInSandbox(S.lastFinish.lastWrong); };
   if($('fcEasyBtn')) $('fcEasyBtn').onclick = () => overrideLastGrade('easy');
   if($('fcShakyBtn')) $('fcShakyBtn').onclick = () => overrideLastGrade('shaky');
+  if($('fcParkBtn')) $('fcParkBtn').onclick = () => {
+    const l = S.line; if(!l) return;
+    PROFILE_TIERS[l.id] = 'extra';
+    saveProfileTiers();
+    refreshDailySnap();
+    buildTabs(); buildSel();
+    showToast('Parked to Sideline: ' + l.n);
+    startLine(true);
+  };
   if($('fcFixWeakBtn')) $('fcFixWeakBtn').onclick = () => {
     const l = S.line; if(!l || !l.keys) return;
     const now = Date.now(), want = l.side==='w'?0:1;
@@ -3764,9 +3780,11 @@ migrateSt16();
 migrateSt17();
 migrateSt18();
 migrateSt23();
+if(typeof migrateSt38==='function') migrateSt38();
 rebuildRepertoire();
 migratePosKeysForLegalEp();
 if(!SHOW_FIRST_LAUNCH) seedPosM();
+if(typeof reconcileAutoSnapCap==='function') reconcileAutoSnapCap();
 function refreshPgnGrp(){ const el=$('pgnGrp'); if(!el) return; const cur=el.value; el.innerHTML = allGroups().map(g=>'<option value="'+escHtml(g.id)+'">'+(g.side==='w'?'♙ ':'♟ ')+escHtml(g.name)+'</option>').join(''); if(cur) el.value=cur; } refreshPgnGrp();
 
 refreshPgnExpScope();
@@ -4681,7 +4699,7 @@ function buildStatsWorkoutPbHtml(){
           '<select id="setFsrsRet">'+[[0.85,'85% · Light'],[0.90,'90% · Balanced'],[0.93,'93% · Sharp']].map(([v,lbl])=>'<option value="'+v+'" '+(Math.abs(ankiCfg().fsrsRet-v)<0.01?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
         '<div class="set-row"><div><div class="set-lbl">Lock-In Step</div><div class="set-sub">Short-term lock-in check (full pass from move 1)</div></div>' +
           '<select id="setAnkiSteps">'+[['10','10m'],['15','15m'],['1,10','1m, 10m']].map(([v,lbl])=>'<option value="'+v+'" '+((ankiCfg().learnSteps.join(',')===v)?'selected':'')+'>'+lbl+'</option>').join('')+'</select></div>' +
-        '<div class="set-row"><div><div class="set-lbl">Hesitation Nudge (≥12s)</div><div class="set-sub">Softly downgrade mature clean lines after a long freeze</div></div>' +
+        '<div class="set-row"><div><div class="set-lbl">Hesitation Nudge (≥12s)</div><div class="set-sub">Coaching note after a long freeze (no S/D penalty; blocks Auto-Easy)</div></div>' +
           '<button id="setHesNudge" type="button" aria-pressed="'+(ankiCfg().hesitationNudge?'true':'false')+'">'+(ankiCfg().hesitationNudge?'ON':'Display Only')+'</button></div>' +
         '<div class="set-row"><div><div class="set-lbl">Load-balance review dates</div><div class="set-sub">Spread due dates across quieter nearby days</div></div>' +
           '<button id="setLoadBalance" type="button" aria-pressed="'+(ankiCfg().loadBalance?'true':'false')+'">'+(ankiCfg().loadBalance?'ON':'OFF')+'</button></div>' +

@@ -52,21 +52,35 @@ function migrateLineWmToPosErr(){
 
 
 function fuzzIvl(days, maxIvl){ if(!Number.isFinite(days)) return 0; if(days<3) return days; const j=0.9+Math.random()*0.2; const f=Math.max(3, Math.round(days*j*10)/10); return (maxIvl > 0) ? Math.min(maxIvl, f) : f; }
-function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
+function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId, opts){
   if(!Number.isFinite(days) || days <= 0) return 0;
-  if(days < 3) return (maxIvl > 0) ? Math.min(maxIvl, days) : days;
+  const o = (opts && typeof opts === 'object') ? opts : null;
+  const allowShortSpill = !!(o && o.allowShortSpill && days >= 2 && days < 3 && (o.curS || 0) > 1.8 && (!maxIvl || maxIvl >= 3));
+  if(days < 3 && !allowShortSpill) return (maxIvl > 0) ? Math.min(maxIvl, days) : days;
   if(maxIvl > 0 && maxIvl < 3) return maxIvl;
-  let hi = Math.ceil(days * 1.1);
-  if(maxIvl > 0) hi = Math.min(maxIvl, hi);
-  const lo = Math.min(hi, Math.max(3, Math.floor(days * 0.9)));
-  if(lo >= hi) return (maxIvl > 0) ? Math.min(maxIvl, lo) : lo;
-  if(!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo + 1 > lo) || (hi - lo) > 3660){
-    return (maxIvl > 0) ? Math.min(maxIvl, Math.max(1, days)) : Math.max(0, days);
-  }
   const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  let hi, lo;
+  if(allowShortSpill){
+    lo = 2;
+    hi = 3;
+  } else {
+    hi = Math.ceil(days * 1.1);
+    if(maxIvl > 0) hi = Math.min(maxIvl, hi);
+    lo = Math.min(hi, Math.max(3, Math.floor(days * 0.9)));
+    if(lo >= hi) return (maxIvl > 0) ? Math.min(maxIvl, lo) : lo;
+    if(!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo + 1 > lo) || (hi - lo) > 3660){
+      return (maxIvl > 0) ? Math.min(maxIvl, Math.max(1, days)) : Math.max(0, days);
+    }
+  }
   const load = Object.create(null);
+  const hasSisFn = (typeof isSisterLine === 'function');
+  let exclLine = null;
+  if(excludeLineId && hasSisFn && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+    exclLine = ALL.find(l => l && l.id === excludeLineId) || null;
+  }
   if(typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)){
     const useActive = (typeof ALL !== 'undefined' && Array.isArray(ALL) && ALL.length > 0 && typeof isQueueLine === 'function');
+    const byId = (useActive && exclLine) ? new Map(ALL.map(l => [l && l.id, l])) : null;
     const ids = useActive ? ALL.filter(isQueueLine).map(l => l && l.id).filter(Boolean) : Object.keys(ST);
     const seenIds = useActive ? new Set() : null;
     for(let i = 0; i < ids.length; i++){
@@ -85,8 +99,23 @@ function loadBalancedFuzzIvl(days, maxIvl, now, excludeLineId){
       if(!Number.isFinite(due) || due <= 0 || due > 8.64e15) continue;
       const dk = localDayKey(new Date(due));
       if(!dk) continue;
-      load[dk] = (load[dk] || 0) + 1;
+      const otherL = byId ? byId.get(id) : null;
+      const wt = (exclLine && otherL && isSisterLine(exclLine, otherL)) ? 2.5 : 1;
+      load[dk] = (load[dk] || 0) + wt;
     }
+  }
+  if(allowShortSpill){
+    const dk2 = localDayKey(new Date(snapToStudyDay(t, 2)));
+    const dk3 = localDayKey(new Date(snapToStudyDay(t, 3)));
+    const rawCeil = (o && typeof o.ceiling === 'number' && Number.isFinite(o.ceiling) && o.ceiling > 0)
+      ? o.ceiling
+      : (typeof effectiveReviewCap === 'function' ? effectiveReviewCap(t) : 25);
+    const load2 = load[dk2] || 0;
+    const load3 = load[dk3] || 0;
+    if(load2 >= Math.ceil(rawCeil * 1.15) && load3 < load2){
+      return 3;
+    }
+    return (maxIvl > 0) ? Math.min(maxIvl, days) : days;
   }
   let bestDay = lo;
   let bestLoad = Infinity;
@@ -185,16 +214,17 @@ function fsrsInitD(g){ return Math.round(fsrsClamp(FSRS_W[4] - Math.exp(FSRS_W[5
 function fsrsNextD(D, g){
   const d0 = fsrsInitD(4);
   const delta = -FSRS_W[6] * (g - 3);
-  const dPrime = D + delta * (10 - D) / 9;
+  const span = delta < 0 ? (D - 1) / 9 : (10 - D) / 9;
+  const dPrime = D + delta * span;
   return Math.round(fsrsClamp(FSRS_W[7] * d0 + (1 - FSRS_W[7]) * dPrime, 1, 10) * 100) / 100;
 }
 function fsrsSameDayS(S, g){
   return Math.max(0.5, Math.round(Math.max(0.5, S) * Math.exp(FSRS_W[17] * (g - 3 + FSRS_W[18])) * 100) / 100);
 }
-function fsrsNextRecallS(D, S, R, g, isSameStudyDay){
+function fsrsNextRecallS(D, S, R, g, isSameStudyDay, ebOverride){
   if(isSameStudyDay === true) return fsrsSameDayS(S, g);
   const hp = (g === 2) ? FSRS_W[15] : 1;
-  const eb = (g === 4) ? FSRS_W[16] : 1;
+  const eb = (g === 4) ? ((typeof ebOverride === 'number' && ebOverride > 0) ? ebOverride : FSRS_W[16]) : 1;
   const next = S * (1 + Math.exp(FSRS_W[8]) * (11 - D) * Math.pow(Math.max(0.1, S), -FSRS_W[9]) * (Math.exp(FSRS_W[10] * (1 - R)) - 1) * hp * eb);
   return Math.max(S + 0.1, Math.round(next * 100) / 100);
 }
@@ -262,6 +292,54 @@ function migrateSt23(){
     r.m23 = 1; ch = true;
   });
   if(ch) save();
+}
+// v38: Non-destructive D-Hell heal (never deletes ST entries) and live Auto snap reconciliation
+function reconcileAutoSnapCap(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  if(typeof DAILY_STAT === 'undefined' || !DAILY_STAT || !DAILY_STAT.snap || DAILY_STAT.snap.v !== 6) return false;
+  const dk = localDayKey(new Date(now));
+  if(DAILY_STAT.day !== dk || DAILY_STAT.bypassDay === dk) return false;
+  if(typeof S !== 'undefined' && S && S.maxRevDay > 0) return false;
+  if(typeof ALL === 'undefined' || !Array.isArray(ALL) || !ALL.length) return false;
+  if(typeof effectiveReviewCap !== 'function' || typeof ensureDailySnap !== 'function') return false;
+  const allDue = queueDueReviews(now);
+  const dueLearnCnt = allDue.filter(l => isNewLearning(recOf(l))).length;
+  const dueRelearnCnt = allDue.filter(l => recOf(l).state === 'relearning').length;
+  const cap = effectiveReviewCap(now, dueLearnCnt, dueRelearnCnt);
+  if((DAILY_STAT.snap.revIds || []).length > cap){
+    DAILY_STAT.snap = null;
+    ensureDailySnap(now);
+    return true;
+  }
+  return false;
+}
+function migrateSt38(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  let ch = false;
+  Object.keys(ST).forEach(id=>{
+    const r = ST[id];
+    if(!r || typeof r !== 'object' || r.m38) return;
+    if(r.state === 'learning'){
+      if((r.D || 5) > 6.0){
+        r.D = 6.0;
+        r.ease = mirrorEaseFromD(r.D);
+      }
+    } else if(r.state === 'review' || r.state === 'relearning'){
+      const laps = r.lapses || 0;
+      const stk = r.s || 0;
+      const ceilD = laps === 0 ? 6.2 : fsrsClamp(6.05 + 0.45 * Math.min(5, laps) - 0.15 * Math.min(3, stk), 4.8, 8.2);
+      if((r.D || 5) > ceilD){
+        r.D = Math.round(ceilD * 100) / 100;
+        r.ease = mirrorEaseFromD(r.D);
+      }
+    }
+    r.m38 = 1;
+    ch = true;
+  });
+  if(ch){
+    save();
+    reconcileAutoSnapCap(now);
+  }
 }
 // v19: Extension-aware SRS sync (pure tail extend -> guided mini-intro keeping S/D; mid-edit -> soft relearn without lapse)
 function parseMoveTokens(mStr){
@@ -365,9 +443,10 @@ function gradeAnki(l, quality, opts){
   const cfg = ankiCfg();
   const wasNew = isNew(l);
   const zone = opts.zone || '';
-  const q = (quality===true||quality==='clean'||quality==='good') ? 'good'
-    : (quality==='partial' ? 'partial'
-      : ((quality===false||quality==='fail'||quality==='again') ? 'again' : 'hard'));
+  const q = (quality==='easy') ? 'easy'
+    : ((quality===true||quality==='clean'||quality==='good') ? 'good'
+      : (quality==='partial' ? 'partial'
+        : ((quality===false||quality==='fail'||quality==='again') ? 'again' : 'hard')));
   const r = ST[l.id] || (ST[l.id] = {reps:0, ivl:0, S:0, D:5.0, ease:2.5, due:0, lastRev:0, lapses:0, s:0, state:'new', step:0, leech:0});
   if(!r.state){
     r.state = (r.ivl>=1) ? 'review' : ((r.reps>=1||r.seen) ? 'learning' : 'new');
@@ -379,25 +458,31 @@ function gradeAnki(l, quality, opts){
     postRelearnS: r.postRelearnS||0, step: r.step||0, due: r.due||0, s: r.s||0, leech: r.leech||0, seen: r.seen?1:0,
     hardRun: r.hardRun||0, partialRun: r.partialRun||0, dDay: r.dDay||'', dDayBump: r.dDayBump||0,
     warmupPending: r.warmupPending?1:0, learnTs: r.learnTs||0, partialTs: r.partialTs||0, prePartialD: r.prePartialD||0, pendingS: r.pendingS||0,
-    extPending: r.extPending?1:0, extFromPly: r.extFromPly||0, modTs: r.modTs||0
+    extPending: r.extPending?1:0, extFromPly: r.extFromPly||0, modTs: r.modTs||0,
+    partialConfirmRetry: r.partialConfirmRetry?1:0, depthPly: r.depthPly||0, stageIntroFromPly: r.stageIntroFromPly||0
   };
   if(wasNew) bumpNewToday(l.id, now);
-  r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+  r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
   const dk = localDayKey(new Date(now));
   const acc = typeof opts.acc === 'number' ? opts.acc : (zone === 'tail' ? 1 : 0);
   const isHighAcc = acc >= 0.85;
-  const bumpLearningD = (g, mild) => {
+  const bumpLearningD = (g, mild, ctx) => {
+    const c = ctx || {};
+    if(c.isWarm || c.fromRetry || c.isEarly || c.abandoned || r.state === 'relearning') return;
     const curD = r.D || fsrsInitD(g);
+    const MAX_LEARN_D = 6.2;
+    const capD = curD > MAX_LEARN_D ? curD : MAX_LEARN_D;
     if(r.dDay !== dk){
-      r.D = mild ? Math.round(fsrsClamp(curD + 0.15, 1, 10) * 100) / 100 : fsrsNextD(curD, g);
+      const rawStep = g === 1 ? 0.35 : (mild ? 0.10 : 0.15);
+      r.D = Math.round(fsrsClamp(Math.min(capD, curD + rawStep), 1, 10) * 100) / 100;
       r.dDay = dk; r.dDayBump = 0;
     } else {
-      const MAX_SD_BUMP = 0.30;
+      const MAX_SD_BUMP = 0.15;
       const used = r.dDayBump || 0;
-      const rawDlt = g === 1 ? 0.10 : (mild ? 0.03 : 0.05);
+      const rawDlt = g === 1 ? 0.08 : (mild ? 0.02 : 0.04);
       const dlt = Math.max(0, Math.min(rawDlt, MAX_SD_BUMP - used));
       if(dlt > 0){
-        r.D = Math.round(fsrsClamp(curD + dlt, 1, 10) * 100) / 100;
+        r.D = Math.round(fsrsClamp(Math.min(capD, curD + dlt), 1, 10) * 100) / 100;
         r.dDayBump = Math.round((used + dlt) * 100) / 100;
       }
     }
@@ -411,11 +496,28 @@ function gradeAnki(l, quality, opts){
     const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
-    if(q === 'good'){
+    const dCtx = { isWarm, fromRetry: !!opts.fromRetry, isEarly, abandoned: !!opts.abandoned };
+    if(q === 'easy' && r.state === 'new'){
+      r.state = 'review'; r.step = 0; r.reps = 2;
+      r.S = opts.autoEasy ? 1.8 : Math.max(4, cfg.easyIvl);
+      r.D = fsrsInitD(4);
+      delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
+      r.ivl = Math.max(opts.autoEasy ? 2 : cfg.easyIvl, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+      r.due = snapToStudyDay(now, r.ivl);
+      r.lastRev = now; r.s = 1;
+    } else if(q === 'easy' && r.state === 'learning' && !isWarm && !opts.fromRetry && !isEarly){
+      r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
+      r.S = opts.autoEasy ? 1.8 : Math.max(4, cfg.easyIvl);
+      r.D = fsrsInitD(4);
+      delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
+      r.ivl = Math.max(opts.autoEasy ? 2 : cfg.easyIvl, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+      r.due = snapToStudyDay(now, r.ivl);
+      r.lastRev = now; r.s = (r.s||0) + 1;
+    } else if(q === 'good' || q === 'easy'){
       r.partialRun = 0; delete r.hardRun;
       if(r.state === 'new'){
         r.state = 'learning'; r.step = 0; r.reps = 1;
-        r.D = fsrsInitD(3); r.partialRun = 0; delete r.hardRun; delete r.dDay; delete r.dDayBump;
+        r.D = fsrsInitD(3); r.partialRun = 0; delete r.hardRun; r.dDay = dk; r.dDayBump = 0;
         r.ivl = steps[0] / 1440; r.due = now + steps[0] * MIN;
         r.s = (r.s||0) + 1;
       } else {
@@ -435,13 +537,15 @@ function gradeAnki(l, quality, opts){
             r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
             r.S = Math.max(1.0, Math.min(FSRS_W[2], cfg.gradIvl * 1.2));
             r.D = r.D > 0 ? fsrsNextD(r.D, 3) : fsrsInitD(3);
-            delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.warmupPending; delete r.extPending; delete r.extFromPly;
-            r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.warmupPending; delete r.extPending; delete r.extFromPly;
+            r.ivl = r.S <= 1.5 ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
             r.due = snapToStudyDay(now, r.ivl);
             r.lastRev = now; r.s = (r.s||0) + 1;
           }
         }
       }
+    } else if(isEarly && !opts.fromRetry && !isWarm && !opts.abandoned){
+      early = true;
     } else if(q === 'partial' || q === 'hard'){
       const isRealPartial = q === 'partial' && !isWarm && !opts.fromRetry && !isEarly;
       const mild = (zone === 'tail') || isHighAcc;
@@ -451,15 +555,15 @@ function gradeAnki(l, quality, opts){
       if(canTailGrad || canProvGrad){
         r.state = 'review'; r.step = 0; r.reps = Math.max(2, (r.reps||1) + 1);
         r.S = 1.0; r.ivl = 1; r.due = snapToStudyDay(now, 1); r.lastRev = now; r.s = 0;
-        bumpLearningD(2, mild);
-        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
+        bumpLearningD(2, mild, dCtx);
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
         if(canTailGrad) tailGrad = true;
         else provGrad = true;
       } else {
         r.s = 0; r.state = 'learning'; r.step = curStep;
         r.reps = Math.max(1, r.reps || 0);
         if(isRealPartial){ r.partialRun = nextPartialRun; delete r.hardRun; }
-        bumpLearningD(2, mild);
+        bumpLearningD(2, mild, dCtx);
         r.ivl = steps[curStep] / 1440;
         r.due = now + steps[curStep] * MIN;
       }
@@ -467,7 +571,7 @@ function gradeAnki(l, quality, opts){
       r.s = 0; r.state = 'learning'; r.step = 0;
       r.reps = Math.max(1, r.reps || 0);
       r.partialRun = 0; delete r.hardRun;
-      bumpLearningD(1, false);
+      bumpLearningD(1, false, dCtx);
       r.ivl = steps[0] / 1440; r.due = now + steps[0] * MIN;
     }
   } else if(r.state === 'relearning'){
@@ -477,7 +581,17 @@ function gradeAnki(l, quality, opts){
     const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
-    if(q === 'good'){
+    if(q === 'easy' && !isWarm && !opts.fromRetry && !isEarly){
+      const baseS = Math.max(1, r.postRelearnS || r.S || Math.max(1, (r.prevIvl || 1) * cfg.lapseMult));
+      const baseD = fsrsClamp(r.D || 5.0, 1, 10);
+      r.state = 'review'; r.step = 0;
+      r.S = Math.min(cfg.maxIvl * 2, Math.max(baseS, fsrsSameDayS(baseS, 4)));
+      r.D = fsrsNextD(baseD, 4);
+      r.ivl = Math.max(cfg.easyIvl, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl));
+      r.due = snapToStudyDay(now, r.ivl);
+      r.lastRev = now; r.s = (r.s||0) + 1;
+      delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
+    } else if(q === 'good' || q === 'easy'){
       r.partialRun = 0; delete r.hardRun;
       if(isWarm){
         r.due = now + rSteps[curStep] * MIN; warmup = true;
@@ -494,16 +608,21 @@ function gradeAnki(l, quality, opts){
         } else {
           r.state = 'review'; r.step = 0;
           r.S = Math.min(cfg.maxIvl * 2, Math.max(1.0, r.postRelearnS || Math.max(1, Math.round((r.prevIvl || 1) * cfg.lapseMult * 100) / 100)));
-          r.ivl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-          if(r.ivl >= 3) r.ivl = cfg.loadBalance ? loadBalancedFuzzIvl(r.ivl, cfg.maxIvl, now, l.id) : fuzzIvl(r.ivl, cfg.maxIvl);
+          r.ivl = r.S <= 1.5 ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+          if(r.ivl >= 3 || (cfg.loadBalance && r.ivl >= 2 && r.S > 1.8)){
+            r.ivl = cfg.loadBalance
+              ? loadBalancedFuzzIvl(r.ivl, cfg.maxIvl, now, l.id, { allowShortSpill: r.S > 1.8, curS: r.S })
+              : fuzzIvl(r.ivl, cfg.maxIvl);
+          }
           r.due = snapToStudyDay(now, r.ivl);
           r.lastRev = now; r.s = (r.s||0) + 1;
-          delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
+          delete r.postRelearnS; delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
         }
       }
+    } else if(isEarly && !opts.fromRetry && !isWarm && !opts.abandoned){
+      early = true;
     } else if(q === 'partial' || q === 'hard'){
       const isRealPartial = q === 'partial' && !isWarm && !opts.fromRetry && !isEarly;
-      const mild = (zone === 'tail') || isHighAcc;
       const nextPartialRun = isRealPartial ? ((r.partialRun || r.hardRun || 0) + 1) : (r.partialRun || r.hardRun || 0);
       const onLastStep = (r.step || 0) + 1 >= rSteps.length;
       const canTailGrad = !opts.abandoned && (zone === 'tail') && isRealPartial && onLastStep;
@@ -511,21 +630,18 @@ function gradeAnki(l, quality, opts){
       if(canTailGrad || canProvGrad){
         r.state = 'review'; r.step = 0;
         r.S = Math.min(cfg.maxIvl * 2, Math.max(1.0, Math.round((r.postRelearnS || Math.max(1, (r.prevIvl || 1) * cfg.lapseMult)) * 0.85 * 100) / 100));
-        r.ivl = Math.max(1, Math.min(3, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
-        bumpLearningD(2, mild);
+        r.ivl = r.S <= 1.5 ? 1 : Math.max(1, Math.min(3, fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl)));
         r.due = snapToStudyDay(now, r.ivl); r.lastRev = now; r.s = 0;
-        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.postRelearnS; delete r.partialTs; delete r.prePartialD; delete r.extPending; delete r.extFromPly;
+        delete r.partialRun; delete r.hardRun; delete r.dDay; delete r.dDayBump; delete r.postRelearnS; delete r.partialTs; delete r.prePartialD; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
         if(canTailGrad) tailGrad = true;
         else provGrad = true;
       } else {
         r.s = 0; r.step = curStep;
         if(isRealPartial){ r.partialRun = nextPartialRun; delete r.hardRun; }
-        bumpLearningD(2, mild);
         r.ivl = rSteps[curStep] / 1440; r.due = now + rSteps[curStep] * MIN;
       }
     } else {
       r.s = 0; r.step = 0; r.partialRun = 0; delete r.hardRun;
-      bumpLearningD(1, false);
       r.ivl = rSteps[0] / 1440; r.due = now + rSteps[0] * MIN;
     }
   } else {
@@ -536,11 +652,15 @@ function gradeAnki(l, quality, opts){
     const revAnchor = r.lastRev || 0;
     const sameDayAnchor = Math.max(revAnchor, r.partialTs || 0);
     const refIvl = (r.ivl && r.ivl >= 1) ? r.ivl : prevS;
-    const elapsedDays = revAnchor
+    const rawElapsedDays = revAnchor
       ? Math.max(0, (now - revAnchor) / DAY)
       : (prevDue ? Math.max(0, (now - (prevDue - refIvl * DAY)) / DAY) : refIvl);
     const isSameStudyDay = !!(sameDayAnchor && sameDayAnchor <= 8.64e15 && (sameDayAnchor > now || localDayKey(new Date(sameDayAnchor)) === dk));
     const wasDue = !prevDue || prevDue <= now;
+    const studyDaysElapsed = (revAnchor > 0 && !isSameStudyDay && wasDue) ? safeDayDiff(now, revAnchor) : NaN;
+    const elapsedDays = (Number.isFinite(studyDaysElapsed) && studyDaysElapsed >= 1)
+      ? Math.max(rawElapsedDays, 0.80 * studyDaysElapsed)
+      : rawElapsedDays;
     R = fsrsR(elapsedDays, prevS);
     const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
     const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < extTol)));
@@ -549,7 +669,10 @@ function gradeAnki(l, quality, opts){
     delete r.warmupPending;
     const awaitingPartialConfirm = !!(r.partialTs && !isSameStudyDay && now >= r.partialTs && wasDue);
 
-    if(q === 'good'){
+    if(q === 'good' || q === 'easy'){
+      const isEasy = (q === 'easy');
+      const gNum = isEasy ? 4 : 3;
+      const ebOv = (isEasy && opts.autoEasy) ? 1.35 : 0;
       if(r.extPending && isExtWarm){
         r.due = now + cfg.learnSteps[0] * MIN; warmup = true;
       } else if(r.extPending && opts.fromRetry){
@@ -567,24 +690,28 @@ function gradeAnki(l, quality, opts){
           const pConfirmDue = snapToStudyDay(r.partialTs, 1);
           if(!isSameStudyDay && now >= r.partialTs && now >= pConfirmDue){
             const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
-            const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+            const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), gNum, false, ebOv);
             const baseTarget = (r.pendingS && r.pendingS > 0)
               ? r.pendingS
-              : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
-            const targetS = Math.max(baseTarget, delayedS);
+              : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, gNum, false, ebOv)));
+            const targetS = Math.max(baseTarget, Math.min(prevS * 1.85, delayedS));
             r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
-            let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-            if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
+            let nextIvl = (!isEasy && r.S <= 1.5) ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            if(nextIvl >= 3 || (!isEasy && cfg.loadBalance && nextIvl >= 2 && r.S > 1.8)){
+              nextIvl = cfg.loadBalance
+                ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id, { allowShortSpill: !isEasy && r.S > 1.8, curS: r.S })
+                : fuzzIvl(nextIvl, cfg.maxIvl);
+            }
             r.ivl = nextIvl;
             r.due = snapToStudyDay(now, nextIvl);
-            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
             r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
           } else {
             r.due = Math.max(pConfirmDue, snapToStudyDay(now, 1));
           }
         } else {
           r.due = snapToStudyDay(now, r.ivl);
-          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
+          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry; r.s = (r.s||0) + 1;
         }
       } else if(isReviewWarm){
         warmup = true;
@@ -593,23 +720,37 @@ function gradeAnki(l, quality, opts){
         sameDayRepeat = true; early = true;
       } else if(awaitingPartialConfirm){
         const elapsedSincePartial = Math.max(0, (now - r.partialTs) / DAY);
-        const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), 2, false);
+        const delayedS = fsrsNextRecallS(prevD, prevS, fsrsR(elapsedSincePartial, prevS), gNum, false, ebOv);
         const baseTarget = (r.pendingS && r.pendingS > 0)
           ? r.pendingS
-          : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
-        const targetS = Math.max(baseTarget, delayedS);
+          : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, gNum, false, ebOv)));
+        const targetS = Math.max(baseTarget, Math.min(prevS * 1.85, delayedS));
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, targetS));
-        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
+        if(isEasy) r.D = fsrsNextD(prevD, 4);
+        let nextIvl = (!isEasy && r.S <= 1.5) ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3 || (!isEasy && cfg.loadBalance && nextIvl >= 2 && r.S > 1.8)){
+          nextIvl = cfg.loadBalance
+            ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id, { allowShortSpill: !isEasy && r.S > 1.8, curS: r.S })
+            : fuzzIvl(nextIvl, cfg.maxIvl);
+        }
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
-        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
       } else {
-        r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 3, false));
-        r.D = fsrsNextD(prevD, 3);
-        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
-        if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
+        r.S = Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, gNum, false, ebOv));
+        r.D = fsrsNextD(prevD, gNum);
+        const nextStreak = (r.s || 0) + 1;
+        if(!isEasy && wasDue && !isSameStudyDay && r.D > 5.0 && nextStreak >= 2){
+          const dRecover = Math.min(0.35, 0.10 + 0.08 * Math.min(4, nextStreak - 1));
+          r.D = Math.max(4.5, Math.round((r.D - dRecover) * 100) / 100);
+        }
+        let nextIvl = (!isEasy && r.S <= 1.5) ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        if(nextIvl >= 3 || (!isEasy && cfg.loadBalance && nextIvl >= 2 && r.S > 1.8)){
+          nextIvl = cfg.loadBalance
+            ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id, { allowShortSpill: !isEasy && r.S > 1.8, curS: r.S })
+            : fuzzIvl(nextIvl, cfg.maxIvl);
+        }
         const calcDue = snapToStudyDay(now, nextIvl);
         const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
         if(!wasDue && okPrevDue && prevDue > calcDue){
@@ -620,8 +761,8 @@ function gradeAnki(l, quality, opts){
           r.due = calcDue;
           r.ivl = nextIvl;
         }
-        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
-        r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
+        r.reps = Math.max((r.reps||2) + 1, 3); r.s = nextStreak;
         if(!wasDue) early = true;
         if(r.s >= 3 && (r.lapses||0) > 0){
           r.lapses--;
@@ -651,18 +792,18 @@ function gradeAnki(l, quality, opts){
             const basePending = Math.max((r.pendingS && r.pendingS > 0) ? r.pendingS : prevS, delayedS);
             r.D = fsrsNextD(baseD, 2);
             r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
-            let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+            let nextIvl = r.S <= 1.5 ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
             if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
             r.ivl = nextIvl;
             r.due = snapToStudyDay(now, nextIvl);
-            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+            r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
             r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
           } else {
             r.due = Math.max(pConfirmDue, snapToStudyDay(now, 1));
           }
         } else {
           r.due = snapToStudyDay(now, r.ivl);
-          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; r.s = (r.s||0) + 1;
+          r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry; r.s = (r.s||0) + 1;
         }
       } else if(isReviewWarm){
         warmup = true;
@@ -676,16 +817,16 @@ function gradeAnki(l, quality, opts){
         const basePending = Math.max((r.pendingS && r.pendingS > 0) ? r.pendingS : prevS, delayedS);
         r.D = fsrsNextD(baseD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, Math.round(basePending * 0.92 * 100) / 100));
-        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        let nextIvl = r.S <= 1.5 ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         r.ivl = nextIvl;
         r.due = snapToStudyDay(now, nextIvl);
-        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
       } else {
         r.D = fsrsNextD(prevD, 2);
         r.S = Math.max(1, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
-        let nextIvl = fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
+        let nextIvl = r.S <= 1.5 ? 1 : fsrsIvl(r.S, cfg.fsrsRet, cfg.maxIvl);
         if(nextIvl >= 3) nextIvl = cfg.loadBalance ? loadBalancedFuzzIvl(nextIvl, cfg.maxIvl, now, l.id) : fuzzIvl(nextIvl, cfg.maxIvl);
         const calcDue = snapToStudyDay(now, nextIvl);
         const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
@@ -697,7 +838,7 @@ function gradeAnki(l, quality, opts){
           r.due = calcDue;
           r.ivl = nextIvl;
         }
-        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS;
+        r.lastRev = now; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
         r.reps = Math.max((r.reps||2) + 1, 3); r.s = (r.s||0) + 1;
         if(!wasDue) early = true;
       }
@@ -708,20 +849,30 @@ function gradeAnki(l, quality, opts){
         warmup = true;
         if(wasDue) r.due = Math.max(prevDue || 0, now + 5 * MIN);
       } else if(awaitingPartialConfirm){
-        const forgetBaseD = (typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
-        delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
-        r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
-        r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, R));
-        r.D = fsrsNextD(forgetBaseD, 1);
-        r.S = r.postRelearnS;
-        r.state = 'relearning'; r.step = 0;
-        r.lapses = (r.lapses||0) + 1;
-        r.ivl = cfg.relearnSteps[0] / 1440;
-        r.due = now + cfg.relearnSteps[0] * MIN; r.lastRev = now;
-        if(r.lapses >= cfg.leechAt){ r.leech = 1; leechHit = true; }
+        if(zone === 'tail' && (opts.maxFail || 1) <= 1 && !r.partialConfirmRetry && !opts.abandoned){
+          r.partialConfirmRetry = 1;
+          r.partialTs = now;
+          r.due = snapToStudyDay(now, 1);
+          r.s = 0;
+          partialConfirm = true;
+        } else {
+          const forgetBaseD = (typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
+          const forgetR = fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS);
+          delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry; delete r.partialRun; delete r.hardRun;
+          r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
+          r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, forgetR));
+          r.D = opts.abandoned ? forgetBaseD : fsrsNextD(forgetBaseD, 1);
+          r.dDay = dk; r.dDayBump = 0;
+          r.S = r.postRelearnS;
+          r.state = 'relearning'; r.step = 0;
+          r.lapses = (r.lapses||0) + 1;
+          r.ivl = cfg.relearnSteps[0] / 1440;
+          r.due = now + cfg.relearnSteps[0] * MIN; r.lastRev = now;
+          if(r.lapses >= cfg.leechAt){ r.leech = 1; leechHit = true; }
+        }
       } else if(wasDue){
         r.prePartialD = prevD;
-        r.D = fsrsNextD(prevD, 2);
+        if(!opts.abandoned) r.D = fsrsNextD(prevD, 2);
         r.pendingS = opts.abandoned
           ? prevS
           : Math.max(prevS, Math.min(cfg.maxIvl * 2, fsrsNextRecallS(prevD, prevS, R, 2, false)));
@@ -733,11 +884,18 @@ function gradeAnki(l, quality, opts){
       }
     } else {
       const forgetBaseD = (r.partialTs && typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD >= 1 && r.prePartialD <= 10) ? r.prePartialD : prevD;
-      const forgetR = (r.partialTs && isSameStudyDay) ? fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS) : R;
-      delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialRun; delete r.hardRun;
+      const forgetR = r.partialTs ? fsrsR(Math.max(0, (now - r.partialTs) / DAY), prevS) : R;
+      delete r.extPending; delete r.extFromPly; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry; delete r.partialRun; delete r.hardRun;
       r.s = 0; r.prevIvl = Math.max(1, r.ivl || 1);
-      r.postRelearnS = Math.max(1, fsrsNextForgetS(forgetBaseD, prevS, forgetR));
-      r.D = fsrsNextD(forgetBaseD, 1);
+      const rawForgetS = fsrsNextForgetS(forgetBaseD, prevS, forgetR);
+      if(prevS >= 3.0 && (opts.totalUser || 0) >= 10 && typeof opts.acc === 'number' && opts.acc >= 0.78){
+        const blend = Math.min(0.60, Math.max(0, (opts.acc - 0.75) * 2.2));
+        r.postRelearnS = Math.max(1.0, Math.round((rawForgetS * (1 - blend) + (prevS * 0.50) * blend) * 100) / 100);
+      } else {
+        r.postRelearnS = Math.max(1, rawForgetS);
+      }
+      r.D = opts.abandoned ? forgetBaseD : fsrsNextD(forgetBaseD, 1);
+      r.dDay = dk; r.dDayBump = 0;
       r.S = r.postRelearnS;
       r.state = 'relearning'; r.step = 0;
       r.lapses = (r.lapses||0) + 1;
@@ -749,7 +907,7 @@ function gradeAnki(l, quality, opts){
   r.modTs = now;
   r.ease = mirrorEaseFromD(r.D);
   save();
-  return { ...r, before, grade: q, R, warmup, retryCleared, early, sameDayRepeat, partialConfirm, leechHit, tailGrad, provGrad, hardGrad: provGrad, isHesitation: !!opts.isHesitation };
+  return { ...r, before, grade: q, R, warmup, retryCleared, early, sameDayRepeat, partialConfirm, leechHit, tailGrad, provGrad, hardGrad: provGrad, isHesitation: !!opts.isHesitation, autoEasy: !!opts.autoEasy };
 }
 function gradeSRS(l, quality, opts){ return gradeAnki(l, quality, opts); }
 
@@ -825,6 +983,9 @@ function overrideLastGrade(mode, opts){
   if(b.extPending) r.extPending = 1; else delete r.extPending;
   if(b.extFromPly) r.extFromPly = b.extFromPly; else delete r.extFromPly;
   if(b.modTs) r.modTs = b.modTs; else delete r.modTs;
+  if(b.partialConfirmRetry) r.partialConfirmRetry = 1; else delete r.partialConfirmRetry;
+  if(b.depthPly) r.depthPly = b.depthPly; else delete r.depthPly;
+  if(b.stageIntroFromPly) r.stageIntroFromPly = b.stageIntroFromPly; else delete r.stageIntroFromPly;
   if(b.seen) r.seen = 1; else delete r.seen;
   if(mode === 'easy'){
     const ep = easyPreviewIvl(b, now, cfg);
@@ -847,8 +1008,8 @@ function overrideLastGrade(mode, opts){
       r.lapses--;
       if(r.lapses < cfg.leechAt) r.leech = 0;
     }
-    delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.extPending; delete r.extFromPly;
-    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+    delete r.postRelearnS; delete r.hardRun; delete r.partialRun; delete r.dDay; delete r.dDayBump; delete r.warmupPending; delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry; delete r.extPending; delete r.extFromPly;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
     if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
     delete S.retryPly[lf.line.id];
@@ -856,7 +1017,7 @@ function overrideLastGrade(mode, opts){
     S.spotOnly.delete(lf.line.id);
     S.planCollapsed = true;
     lf.overridden = 'easy';
-    lf.res = { ...r, before: b, grade: 'easy', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
+    lf.res = { ...r, before: b, grade: 'easy', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false, autoEasy:false };
     if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
       Object.assign(REVLOG[lf.revlogIdx], { q:'easy', ovr:'easy', S:r.S, D:r.D, ivl:r.ivl });
       delete REVLOG[lf.revlogIdx].flag;
@@ -894,11 +1055,12 @@ function overrideLastGrade(mode, opts){
     }
     r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending;
     if(!(b.state === 'review' && b.extPending)){
-      delete r.partialTs; delete r.prePartialD; delete r.pendingS;
-      delete r.extFromPly; delete r.dDay; delete r.dDayBump;
+      delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
+      delete r.extFromPly;
+      r.dDay = localDayKey(new Date(now)); r.dDayBump = 0;
     }
     r.modTs = now;
-    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
     r.ease = mirrorEaseFromD(r.D);
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
     if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
@@ -907,7 +1069,7 @@ function overrideLastGrade(mode, opts){
     S.spotOnly.delete(lf.line.id);
     S.planCollapsed = false;
     lf.overridden = 'shaky';
-    lf.res = { ...r, before: b, grade: 'shaky', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false };
+    lf.res = { ...r, before: b, grade: 'shaky', warmup:false, retryCleared:false, early:false, sameDayRepeat:false, partialConfirm:false, isHesitation:false, autoEasy:false };
     if(typeof lf.revlogIdx === 'number' && REVLOG[lf.revlogIdx]){
       Object.assign(REVLOG[lf.revlogIdx], { q:'shaky', ovr:'shaky', S:r.S||0, D:r.D||5, ivl:r.ivl });
       delete REVLOG[lf.revlogIdx].flag;
@@ -1001,7 +1163,8 @@ function isAutoPos(pk, now, expMove){
     const st = posErrStatus(pe, t);
     if(st && st.tier !== 'fixed' && st.weight >= 1.5) return false;
   }
-  return posR(e, t) >= 0.93;
+  const thresh = (e.ok >= 5) ? 0.88 : 0.93;
+  return posR(e, t) >= thresh;
 }
 function seedPosM(){
   let ch = false;
@@ -1024,7 +1187,7 @@ function seedPosM(){
     }
   });
   Object.keys(POS_M).forEach(pk=>{
-    if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled' || !isSafeMapKey(pk)) return;
+    if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled' || pk === '_m38CoreReconciled' || !isSafeMapKey(pk)) return;
     const e = POS_M[pk];
     if(!isPlainObj(e)) return;
     if(!(e.S > 0) && (e.ok||0) > 0){ e.S = posStability(e); ch = true; }
@@ -1054,6 +1217,21 @@ function seedPosM(){
   }
   if(!POS_M._m33DrReconciled){
     POS_M._m33DrReconciled = 1;
+    ch = true;
+  }
+  if(!POS_M._m38CoreReconciled && typeof CORE_PK_MV !== 'undefined' && CORE_PK_MV && CORE_PK_MV.size > 0){
+    Object.keys(POS_M).forEach(pk=>{
+      if(pk.startsWith('_') || !isSafeMapKey(pk)) return;
+      const e = POS_M[pk];
+      if(!e || typeof e !== 'object' || !e.mv) return;
+      const wMv = CORE_PK_MV.get('w|' + pk);
+      const bMv = CORE_PK_MV.get('b|' + pk);
+      if((wMv || bMv) && e.mv !== wMv && e.mv !== bMv){
+        delete POS_M[pk];
+        ch = true;
+      }
+    });
+    POS_M._m38CoreReconciled = 1;
     ch = true;
   }
   if(ch) savePosM();
@@ -1147,6 +1325,7 @@ function queueDueReviews(now){ return ALL.filter(l=>isQueueLine(l)&&!isNew(l)&&i
 function effectiveNewCap(nowOpt){
   const now=(typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now(), base=getDailyNewCap();
   const dueArr=queueDueReviews(now), dueIds=new Set(dueArr.map(l=>l.id));
+  const dayStart = studyDayStart(now);
   let workedRev=0;
   if(DAILY_STAT && DAILY_STAT.day===localDayKey(new Date(now)) && DAILY_STAT.snap && DAILY_STAT.snap.v===6){
     const sn=DAILY_STAT.snap, newSet=new Set(sn.newIds||[]), byId=new Map(ALL.map(l=>[l.id,l])), seen=new Set();
@@ -1156,9 +1335,24 @@ function effectiveNewCap(nowOpt){
       const l=byId.get(id);
       if(l && isQueueLine(l) && !isNew(l)) workedRev++;
     });
+    ALL.forEach(l=>{
+      if(!l || seen.has(l.id) || newSet.has(l.id) || dueIds.has(l.id) || !isQueueLine(l) || isNew(l)) return;
+      const r=recOf(l);
+      if(r.lastRev >= dayStart && r.lastRev <= now){
+        seen.add(l.id);
+        workedRev++;
+      }
+    });
   }
   const dueRev=dueArr.length + workedRev;
-  const globalLearning = ALL.filter(l => isQueueLine(l) && !isNew(l) && isNewLearning(recOf(l))).length;
+  const learnCutoff = now - 7 * DAY;
+  const globalLearning = ALL.filter(l => {
+    if(!isQueueLine(l) || isNew(l)) return false;
+    const r = recOf(l);
+    if(!isNewLearning(r)) return false;
+    const recTs = Math.max(r.lastRev || 0, r.due || 0, r.learnTs || 0);
+    return recTs >= learnCutoff;
+  }).length;
   const auto = (dueRev > 30 || globalLearning >= 6) ? 0 : (dueRev > 15 ? Math.ceil(base/2) : base);
   return auto + getTodayNewBonus(now);
 }
@@ -1286,18 +1480,100 @@ function snapLineCostSec(l, eff){
 function isWarmDeferredReview(r, now){
   return !!(r && !isLearning(r) && !r.extPending && r.learnTs && r.due >= r.learnTs && (r.due - r.learnTs) <= 6 * MIN && r.due > now);
 }
+function effectiveReviewCap(nowOpt, dueLearnCntOpt, dueRelearnCntOpt){
+  if(typeof S !== 'undefined' && S && S.maxRevDay > 0) return S.maxRevDay;
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const eff = effLineSec();
+  let learnCnt = (typeof dueLearnCntOpt === 'number' && Number.isFinite(dueLearnCntOpt)) ? dueLearnCntOpt : 0;
+  let relCnt = (typeof dueRelearnCntOpt === 'number' && Number.isFinite(dueRelearnCntOpt)) ? dueRelearnCntOpt : 0;
+  if(dueLearnCntOpt === undefined && dueRelearnCntOpt === undefined && typeof ALL !== 'undefined' && Array.isArray(ALL)){
+    const allDue = queueDueReviews(now);
+    learnCnt = allDue.filter(l => isNewLearning(recOf(l))).length;
+    relCnt = allDue.filter(l => recOf(l).state === 'relearning').length;
+  }
+  const learnReserveSec = (Math.min(6, Math.max(0, learnCnt)) + Math.max(0, relCnt)) * Math.round(eff * 2.5);
+  let rev7Cnt = 0, again7Cnt = 0;
+  const rlCut = now - 7 * DAY;
+  if(typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+    for(let i = 0; i < REVLOG.length; i++){
+      const e = REVLOG[i];
+      if(!e || typeof e !== 'object' || e.flag || e.abandoned || e.st !== 'review') continue;
+      if(typeof e.ts === 'number' && Number.isFinite(e.ts) && e.ts >= rlCut && e.ts <= now){
+        rev7Cnt++;
+        if(e.q === 'again') again7Cnt++;
+      }
+    }
+  }
+  const recent7dLapseRate = rev7Cnt >= 5 ? (again7Cnt / rev7Cnt) : 0.25;
+  const revCostSec = eff * (1 + 1.1 * recent7dLapseRate);
+  let cap = fsrsClamp(Math.floor(Math.max(0, budgetSec() - learnReserveSec) / revCostSec), 12, 35);
+  const daysMap = (typeof STUDY_TIME !== 'undefined' && STUDY_TIME && STUDY_TIME.days && typeof STUDY_TIME.days === 'object') ? STUDY_TIME.days : null;
+  if(daysMap && Object.keys(daysMap).length >= 2 && typeof prevStudyDayKey === 'function'){
+    const yk1 = prevStudyDayKey(now);
+    const yk2 = prevStudyDayKey(studyDayStart(now) - 1000);
+    const s1 = (yk1 && Number.isFinite(Number(daysMap[yk1]))) ? Math.max(0, Number(daysMap[yk1])) : 0;
+    const s2 = (yk2 && Number.isFinite(Number(daysMap[yk2]))) ? Math.max(0, Number(daysMap[yk2])) : 0;
+    const avgPrev2 = (s1 + s2) / 2;
+    if(avgPrev2 < Math.min(300, budgetSec() * 0.30)){
+      cap = Math.min(cap, 20);
+    }
+  }
+  return cap;
+}
+function pickBacklogReviews(dueRevList, cap, now){
+  if(!Array.isArray(dueRevList) || dueRevList.length <= cap) return Array.isArray(dueRevList) ? dueRevList.slice() : [];
+  if(cap <= 0) return [];
+  const t = (typeof now === 'number' && Number.isFinite(now)) ? now : Date.now();
+  const rescue = [], drain = [];
+  for(let i = 0; i < dueRevList.length; i++){
+    const l = dueRevList[i];
+    const r = recOf(l);
+    const curS = Math.max(0.5, r.S || r.ivl || 1);
+    const anchorTs = r.lastRev || 0;
+    const refIvl = (r.ivl && r.ivl >= 1) ? r.ivl : curS;
+    const elapsed = anchorTs
+      ? Math.max(0, (t - anchorTs) / DAY)
+      : (r.due ? Math.max(0, (t - (r.due - refIvl * DAY)) / DAY) : refIvl);
+    const R = fsrsR(elapsed, curS);
+    if(R < 0.65) drain.push({ l, r, curS, R });
+    else rescue.push({ l, r, curS, R });
+  }
+  rescue.sort((a, b) => {
+    const pa = reviewPriority(a.l, t) + (a.curS >= 2.5 ? 1.5 : 0);
+    const pb = reviewPriority(b.l, t) + (b.curS >= 2.5 ? 1.5 : 0);
+    return pb - pa;
+  });
+  drain.sort((a, b) => {
+    const fanA = (a.l.keys && a.l.keys.length > 4) ? Math.min(8, hubFanout(a.l, Math.min(4, a.l.keys.length - 1))) : 0;
+    const fanB = (b.l.keys && b.l.keys.length > 4) ? Math.min(8, hubFanout(b.l, Math.min(4, b.l.keys.length - 1))) : 0;
+    const otbA = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.lapseByLineId && GAME_SCAN.lapseByLineId.has(a.l.id)) ? 10 : 0;
+    const otbB = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && GAME_SCAN.lapseByLineId && GAME_SCAN.lapseByLineId.has(b.l.id)) ? 10 : 0;
+    const sa = otbA + fanA * 0.5 + Math.min(10, a.curS) * 0.2 - ((a.r.D || 5) - 5) * 0.3;
+    const sb = otbB + fanB * 0.5 + Math.min(10, b.curS) * 0.2 - ((b.r.D || 5) - 5) * 0.3;
+    return sb - sa;
+  });
+  const drainTarget = Math.min(drain.length, Math.max(3, Math.floor(cap * 0.20)));
+  const rescueTarget = Math.min(rescue.length, Math.max(0, cap - drainTarget));
+  const picked = [];
+  const pickedIds = new Set();
+  for(let i = 0; i < rescueTarget; i++){ picked.push(rescue[i].l); pickedIds.add(rescue[i].l.id); }
+  for(let i = 0; i < drainTarget; i++){ if(!pickedIds.has(drain[i].l.id)){ picked.push(drain[i].l); pickedIds.add(drain[i].l.id); } }
+  for(let i = rescueTarget; i < rescue.length && picked.length < cap; i++){ if(!pickedIds.has(rescue[i].l.id)){ picked.push(rescue[i].l); pickedIds.add(rescue[i].l.id); } }
+  for(let i = drainTarget; i < drain.length && picked.length < cap; i++){ if(!pickedIds.has(drain[i].l.id)){ picked.push(drain[i].l); pickedIds.add(drain[i].l.id); } }
+  return picked;
+}
 function ensureDailySnap(nowOpt){
   const now=(typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
   const dk=localDayKey(new Date(now));
   if(DAILY_STAT.day===dk && DAILY_STAT.snap && DAILY_STAT.snap.v===6) return DAILY_STAT.snap;
   if(!ALL.length) return null;
   const newAllow=Math.min(effectiveNewCap(now), getNewToday(now) + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
-  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
   const allDue=queueDueReviews(now);
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
-  const pickedRev=dueRev.slice(0, hardMax);
+  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : effectiveReviewCap(now, dueLearn.length, dueRelearn.length);
+  const pickedRev=pickBacklogReviews(dueRev, hardMax, now);
   const ws=learningWorkingSet(allDue, now, 6);
   const pickedLearn=dueLearn.filter(l=>ws.wsIds.has(l.id));
   const picked=dueRelearn.concat(pickedRev, pickedLearn);
@@ -1338,14 +1614,15 @@ function refreshDailySnap(nowOpt){
   const doneRevCount=doneIds.filter(id=>oldRevSet.has(id)).length;
   const pendingRevIds=pendingIds.filter(id=>oldRevSet.has(id) || !!recOf(byId.get(id)).extPending);
   const newAllow=Math.min(effectiveNewCap(now), getNewToday(now) + ALL.filter(l=>isQueueLine(l)&&isNew(l)).length);
-  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : 999;
   const allDue=queueDueReviews(now).filter(l=>!oldNewSet.has(l.id));
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
+  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : effectiveReviewCap(now, dueLearn.length, dueRelearn.length);
   const dueRelearnRevIds=dueRelearn.filter(l=>oldRevSet.has(l.id)).map(l=>l.id);
-  const remRevCap=hardMax===999 ? 999 : Math.max(0, hardMax - doneRevCount - pendingRevIds.length - dueRelearnRevIds.length);
-  const pickedRev=dueRev.filter(l=>!pendingRevIds.includes(l.id)).slice(0, remRevCap);
+  const remRevCap=Math.max(0, hardMax - doneRevCount - pendingRevIds.length - dueRelearnRevIds.length);
+  const availDueRev=dueRev.filter(l=>!pendingRevIds.includes(l.id));
+  const pickedRev=pickBacklogReviews(availDueRev, remRevCap, now);
   const pendingLearnCount=pendingIds.filter(id=>isNewLearning(recOf(byId.get(id)))).length;
   const learnCap=Math.max(0, 6 - pendingLearnCount);
   const ws=learnCap > 0 ? learningWorkingSet(allDue, now, learnCap) : { wsIds: new Set(), totalDueLearn: dueLearn.length, wsDueLearn: [] };
@@ -1353,7 +1630,7 @@ function refreshDailySnap(nowOpt){
   const ids=[...new Set([...doneIds, ...pendingIds, ...dueRelearn.map(l=>l.id), ...pickedRev.map(l=>l.id), ...pickedLearn.map(l=>l.id)])];
   const revIds=[...new Set([...doneIds.filter(id=>oldRevSet.has(id)), ...pendingRevIds, ...dueRelearnRevIds, ...pickedRev.map(l=>l.id)])];
   const newIds=oldNewIds;
-  const rolledRev=Math.max(0, dueRev.filter(l=>!pendingRevIds.includes(l.id)).length - pickedRev.length);
+  const rolledRev=Math.max(0, availDueRev.length - pickedRev.length);
   const rolledLearn=Math.max(0, dueLearn.length - pickedLearn.length);
   DAILY_STAT.snap={v:6, ids, revIds, newIds, newAllow, rolled:rolledRev+rolledLearn, rolledRev, rolledLearn};
   saveDailyStat();
@@ -1443,6 +1720,7 @@ function classifyErrorZone(line, ply, userPlies){
 }
 function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, cfg, opts){
   const c = cfg || ankiCfg();
+  const o = opts || {};
   const rb = recBefore || recOf(line);
   const userPlies = getUserTurnPlies(line);
   const totalUser = userPlies.length || 1;
@@ -1460,12 +1738,29 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
     const hesLimit = slowestMove ? (slowestMove.ply <= 6 ? 10 : (slowestMove.ply <= 13 ? 13 : 16)) : 12;
     if(canNudge && slowestMove && !slowestMove.afk && slowestMove.sec >= hesLimit){
       return {
-        q:'hard', isHesitation:true, zone:'hesitation',
+        q:'good', isHesitation:true, autoEasy:false, zone:'hesitation',
         reason:'Slow recall at '+fmtPlySan(line, slowestMove.ply)+' ('+slowestMove.sec.toFixed(1)+'s)',
         score:0, ratio:0, primaryPly:slowestMove.ply, lineTag
       };
     }
-    return { q:'good', isHesitation:false, zone:'clean', reason:'', score:0, ratio:0, primaryPly:-1, lineTag };
+    const nowEval = (typeof o.now === 'number' && Number.isFinite(o.now)) ? o.now : Date.now();
+    const testedMoves = (typeof o.testedUserMoves === 'number' && Number.isFinite(o.testedUserMoves)) ? o.testedUserMoves : 0;
+    const isDueRev = rb.state === 'review' && !rb.partialTs && !rb.extPending && (!rb.due || rb.due <= nowEval);
+    const cleanEligible = !o.usedHint && !o.misclickUsed && !o.fromRetry && (rb.s || 0) >= 2;
+    const lenEligible = testedMoves >= 5 || (totalUser < 5 && (o.autoTo || 0) === 0 && testedMoves > 0);
+    const timingEligible = o.validTiming === true &&
+      typeof o.minPlayedSec === 'number' && o.minPlayedSec >= 0.35 &&
+      typeof o.elapsedSec === 'number' && o.elapsedSec >= testedMoves * 0.45 &&
+      typeof o.slowestPlayedSec === 'number' && o.slowestPlayedSec <= 4.5 &&
+      typeof o.avgPlayedSec === 'number' && o.avgPlayedSec <= 2.2;
+    if(isDueRev && cleanEligible && lenEligible && timingEligible){
+      return {
+        q:'easy', isHesitation:false, autoEasy:true, zone:'clean',
+        reason:'Fluent recall - Auto-Easy',
+        score:0, ratio:0, primaryPly:-1, lineTag
+      };
+    }
+    return { q:'good', isHesitation:false, autoEasy:false, zone:'clean', reason:'', score:0, ratio:0, primaryPly:-1, lineTag };
   }
 
   let score = 0, forceAgain = false, maxFail = 0;
@@ -1483,8 +1778,8 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
         w += 0.35; repeat = true;
       }
     }
-    const failCnt = (opts && opts.plyFailCnt && opts.plyFailCnt[ply]) || (mSet.has(ply) ? 1 : 0);
-    const hintLvl = (opts && opts.plyHintLevel && opts.plyHintLevel[ply]) || (isHintOnly ? 1 : 0);
+    const failCnt = (o.plyFailCnt && o.plyFailCnt[ply]) || (mSet.has(ply) ? 1 : 0);
+    const hintLvl = (o.plyHintLevel && o.plyHintLevel[ply]) || (isHintOnly ? 1 : 0);
     if(failCnt > maxFail) maxFail = failCnt;
     let blanked = false;
     if(failCnt >= 3){
@@ -1504,8 +1799,13 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
   });
   items.sort((a,b)=>(b.forceAgain-a.forceAgain) || (b.blanked-a.blanked) || (b.w-a.w) || (a.ply-b.ply));
   const primary = items[0];
-  const ratio = (opts && opts.attemptedCount > 0) ? (score / opts.attemptedCount) : (score / Math.max(4, totalUser));
-  const q = (!forceAgain && touched.size === 1 && score <= 1.85 && ratio <= 0.22) ? 'partial' : 'again';
+  const ratio = (o.attemptedCount > 0) ? (score / o.attemptedCount) : (score / Math.max(4, totalUser));
+  const isLongRev = rb.state === 'review' && totalUser >= 10 && lineTag !== 'trap';
+  const testedUserMoves = (typeof o.testedUserMoves === 'number' && Number.isFinite(o.testedUserMoves)) ? o.testedUserMoves : 0;
+  const isSingleLongBlank = isLongRev && touched.size === 1 && primary.blanked && primary.ply >= 6 && primary.zone !== 'trunk' && primary.zone !== 'trap_punchline';
+  const isSingleLongOrderSlip = isLongRev && touched.size === 1 && (primary.zone === 'trunk' || primary.zone === 'branch') && primary.failCnt === 1 && primary.hintLvl === 0;
+  const isLongTwoSlipPartial = isLongRev && touched.size === 2 && !forceAgain && testedUserMoves >= 9 && maxFail === 1 && items.every(it => it.hintLvl <= 1) && ((testedUserMoves - 2) / testedUserMoves) >= 0.84;
+  const q = (isSingleLongBlank || isSingleLongOrderSlip || isLongTwoSlipPartial || (!forceAgain && touched.size === 1 && score <= 1.85 && ratio <= 0.22)) ? 'partial' : 'again';
   const mv = fmtPlySan(line, primary.ply);
   const extra = items.length > 1 ? (' (+'+(items.length-1)+' more)') : '';
   const triesNote = primary.failCnt >= 2 ? (' ('+primary.failCnt+' tries)') : '';
@@ -1513,10 +1813,10 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
   if(primary.zone === 'trap_punchline'){
     reason = 'Trap punchline missed at ' + mv + triesNote;
   } else if(primary.blanked && primary.failCnt >= 3){
-    reason = 'Blanked at ' + mv + ' (' + primary.failCnt + ' tries)' + extra;
+    reason = 'Blanked at ' + mv + ' (' + primary.failCnt + ' tries)' + (isSingleLongBlank ? ' (1d confirm)' : '') + extra;
   } else if(primary.blanked && primary.hintLvl >= 2){
     const mNote = primary.failCnt >= 1 ? (' (' + primary.failCnt + (primary.failCnt === 1 ? ' miss' : ' tries') + ')') : '';
-    reason = 'Move revealed at ' + mv + mNote + extra;
+    reason = 'Move revealed at ' + mv + mNote + (isSingleLongBlank ? ' (1d confirm)' : '') + extra;
   } else if(lineTag === 'gambit'){
     reason = primary.label + (q==='partial'?' slip':' miss') + ' at ' + mv + ' (gambit)' + triesNote + extra;
   } else if(primary.repeat){
@@ -1526,7 +1826,7 @@ function evaluateDrillGrade(line, missedSet, hintedSet, slowestMove, recBefore, 
     reason = primary.label + ' ' + noun + ' at ' + mv + triesNote + extra;
   }
   return {
-    q, isHesitation:false, zone:primary.zone, reason,
+    q, isHesitation:false, autoEasy:false, zone:primary.zone, reason,
     score:Math.round(score*100)/100, ratio:Math.round(ratio*1000)/1000,
     primaryPly:primary.ply, lineTag, maxFail
   };
