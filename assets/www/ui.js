@@ -2369,6 +2369,7 @@ function buildFinishCardHtml(){
     '<span class="fc-chip '+chipCls(r.state)+'">'+escHtml(fmtStateLabel(r.state, r.ivl))+'</span>';
   if(r.warmup) srsHtml += '<span class="fc-ease">warm-up</span>';
   else if(r.retryCleared) srsHtml += '<span class="fc-ease">retry cleared</span>';
+  else if(r.peekConfirm) srsHtml += '<span class="fc-ease">1d peek confirm · S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
   else if(r.sameDayRepeat) srsHtml += '<span class="fc-ease">same-day practice</span>';
   else if(r.partialConfirm) srsHtml += '<span class="fc-ease">1d confirm · S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
   else if(lf.q==='partial' && r.early) srsHtml += '<span class="fc-ease">early practice · FSRS kept</span>';
@@ -2419,13 +2420,17 @@ function buildFinishCardHtml(){
   }
   const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
 
-  const easyIvl = easyPreviewIvl(b, Date.now(), ankiCfg()).ivl;
+  const nowFc = Date.now();
+  const easyIvl = easyPreviewIvl(b, nowFc, ankiCfg()).ivl;
+  const hideEasy = lf.overridden !== 'easy' && typeof isEasyOverrideBlocked === 'function' && isEasyOverrideBlocked(lf, nowFc);
   const hideShaky = lf.overridden !== 'shaky' && (lf.q === 'again' || (r && r.grade === 'again'));
-  const ovrHtml = '<div class="fc-ovr"><span>Adjust:</span>' +
-    '<button id="fcEasyBtn" class="'+(lf.overridden==='easy'?'picked':'')+'">Too easy (→ '+fmtInterval(easyIvl)+')</button>' +
+  const ovrHtml = (hideEasy && hideShaky && !lf.overridden) ? '' : (
+    '<div class="fc-ovr"><span>Adjust:</span>' +
+    (hideEasy ? '' : '<button id="fcEasyBtn" class="'+(lf.overridden==='easy'?'picked':'')+'">Too easy (→ '+fmtInterval(easyIvl)+')</button>') +
     (hideShaky ? '' : '<button id="fcShakyBtn" class="'+(lf.overridden==='shaky'?'picked':'')+'">Felt shaky (→ '+((b.state==='relearning'||(b.state==='review'&&!b.extPending))?ankiCfg().relearnSteps[0]:ankiCfg().learnSteps[0])+'m)</button>') +
     (lf.overridden ? '<span style="color:var(--ok)">Updated</span>' : '') +
-  '</div>';
+    '</div>'
+  );
   return '<div class="fc-box">' +
     '<div class="fc-top"><span class="fc-acc '+accCls+'">'+escHtml(accTxt)+'</span><span class="fc-time">'+lf.elapsedSec+'s</span></div>' +
     '<div class="fc-srs">'+srsHtml+'</div>' +

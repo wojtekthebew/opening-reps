@@ -941,8 +941,8 @@ function allGroups(){
 let DISK_MODE=false, diskTimer=null;
 
 const VALID_ST_STATES = ['new', 'learning', 'review', 'relearning'];
-const ST_NUM_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 'D', 'ease', 's', 'modTs', 'learnTs', 'partialTs'];
-const ST_NONNEG_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 's', 'modTs', 'learnTs', 'partialTs', 'prevIvl', 'postRelearnS', 'pendingS', 'step', 'extFromPly', 'hardRun', 'partialRun', 'dDayBump', 'ease', 'm38', 'partialConfirmRetry', 'depthPly', 'stageIntroFromPly'];
+const ST_NUM_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 'D', 'ease', 's', 'modTs', 'learnTs', 'peekTs', 'stageIntroTs', 'partialTs'];
+const ST_NONNEG_FIELDS = ['reps', 'lapses', 'ivl', 'due', 'lastRev', 'S', 's', 'modTs', 'learnTs', 'peekTs', 'stageIntroTs', 'partialTs', 'prevIvl', 'postRelearnS', 'pendingS', 'step', 'extFromPly', 'hardRun', 'partialRun', 'dDayBump', 'ease', 'm38', 'partialConfirmRetry', 'depthPly', 'stageIntroFromPly'];
 
 function isValidStRec(v){
   if(!isPlainObj(v)) return false;
@@ -951,7 +951,7 @@ function isValidStRec(v){
     const f = ST_NONNEG_FIELDS[i];
     if(hasOwn(v, f) && v[f] !== undefined){
       if(typeof v[f] !== 'number' || !Number.isFinite(v[f]) || v[f] < 0) return false;
-      if((f==='due'||f==='lastRev'||f==='modTs'||f==='learnTs'||f==='partialTs') && v[f] > 8.64e15) return false;
+      if((f==='due'||f==='lastRev'||f==='modTs'||f==='learnTs'||f==='peekTs'||f==='stageIntroTs'||f==='partialTs') && v[f] > 8.64e15) return false;
     }
   }
   if(hasOwn(v, 'D') && v.D !== undefined){
@@ -975,7 +975,7 @@ function recTs(r){
   const due = posNum(r.due), ivl = posNum(r.ivl);
   const inf = (due > 0 && (r.state==='learning'||r.state==='relearning') && ivl > 0 && ivl < 1)
     ? Math.max(0, due - ivl * DAY) : 0;
-  return Math.max(posNum(r.lastRev), posNum(r.learnTs), posNum(r.partialTs), inf);
+  return Math.max(posNum(r.lastRev), posNum(r.learnTs), posNum(r.peekTs), posNum(r.stageIntroTs), posNum(r.partialTs), inf);
 }
 function isNewerRec(v, cur){
   if(!isValidStRec(v)) return false;
@@ -1048,7 +1048,7 @@ function mergeMaps(base, inc){
       const isPartial = !hasState;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartial){
-        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','m13','m15','m16','m18','m23','m38','partialConfirmRetry','depthPly','stageIntroFromPly'];
+        const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','peekTs','stageIntroTs','m13','m15','m16','m18','m23','m38','partialConfirmRetry','depthPly','stageIntroFromPly'];
         for(let i = 0; i < carryFields.length; i++){
           const f = carryFields[i];
           if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];

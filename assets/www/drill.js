@@ -1947,7 +1947,7 @@ function step(){
       S.hint=2; setMsg('Play: '+S.line.sans[S.ply],'');
       if(S.ply>=2 && S.line && !isNew(S.line) && !S.workout && !(S.lesson && S.lesson.readOnly)){
         const r=ST[S.line.id];
-        if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
+        if(r){ const nowL=Date.now(); r.learnTs=nowL; r.warmupPending=1; if(r.state==='review') r.peekTs=nowL; save(); }
       }
     } else if(S.spotDrill && S.spotCur){
       const mvNum = Math.floor(S.ply/2)+1+(S.ply%2?'...':'.');
@@ -2113,7 +2113,7 @@ function jumpToPly(targetPly){
   }
   if(S.mode==='learn' && S.ply>=2 && S.line && !isNew(S.line) && !S.workout && !(S.lesson && S.lesson.readOnly)){
     const r=ST[S.line.id];
-    if(r){ r.learnTs=Date.now(); r.warmupPending=1; save(); }
+    if(r){ const nowL=Date.now(); r.learnTs=nowL; r.warmupPending=1; if(r.state==='review') r.peekTs=nowL; save(); }
   }
   S.done=S.ply>=S.line.moves.length;
   S.hint=(S.mode==='learn'&&!S.done)?2:0;
@@ -2516,7 +2516,7 @@ function finish(){
       const stageIntroMissOnly = !!(recBeforeStage.stageIntroFromPly > 0 && fullTouched.size > 0 && [...fullTouched].every(p => p >= recBeforeStage.stageIntroFromPly));
       const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly});
       S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
-      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : '')));
+      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.peekConfirm ? 'pk' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : ''))));
       const revlogIdx = pushRevlog({
         ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
         st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5,
@@ -2545,11 +2545,12 @@ function finish(){
         beep('ok'); haptic(gr.isHesitation ? 14 : 20);
         dropRetry(S.line.id);
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
-        const isMatureClean = !r.warmup && !r.retryCleared && (r.early || (r.state==='review' && (r.reps||0)>=3));
+        const isMatureClean = !r.warmup && !r.retryCleared && !r.peekConfirm && (r.early || (r.state==='review' && (r.reps||0)>=3));
         S.planCollapsed = isMatureClean;
         shouldAutoNext = isMatureClean && !r.leechHit && !gr.isHesitation;
         if(r.warmup) setMsg((r.state==='review' && !r.extPending && !(r.stageIntroFromPly > 0)) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
         else if(r.retryCleared) setMsg('Retry cleared — '+cfg.learnSteps[0]+'m full pass next to graduate.','ok');
+        else if(r.peekConfirm) setMsg('Peek confirmed - schedule kept ('+fmtInterval(r.ivl)+'), re-check tomorrow.','ok');
         else if(gr.isHesitation) setMsg(r.sameDayRepeat ? (gr.reason+' (same-day practice — schedule kept)') : (gr.reason+' — next review '+nextPhrase),'info');
         else if(r.sameDayRepeat) setMsg('Clean (same-day practice — schedule kept at '+fmtInterval(r.ivl)+')','ok');
         else if(r.early) setMsg('Clean (early — next review '+nextPhrase+')','ok');
