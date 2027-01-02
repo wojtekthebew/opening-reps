@@ -5,7 +5,7 @@ let errors=[], ALL=[], TABS=[];
 let ACTIVE_POS_INDEX={w:new Map(), b:new Map()}, ALL_POS_INDEX={w:new Map(), b:new Map()}, POS_INDEX=ACTIVE_POS_INDEX;
 let CORE_PK_MV=new Map();
 function isNonCorePosConflict(line, pk, mv){
-  if(!line || typeof tierOf !== 'function' || tierOf(line) === 'core' || !pk) return false;
+  if(!line || (typeof isQueueLine === 'function' ? isQueueLine(line) : (typeof tierOf === 'function' && tierOf(line) === 'core')) || !pk) return false;
   if(typeof CORE_PK_MV === 'undefined' || !CORE_PK_MV || typeof CORE_PK_MV.has !== 'function') return false;
   const sideKey = (line.side === 'b' ? 'b' : 'w') + '|' + pk;
   if(!CORE_PK_MV.has(sideKey)) return false;
@@ -266,6 +266,7 @@ function setLineTier(l, t){
   const id=l.id;
   saveProfileTiers();
   rebuildRepertoire();
+  if(typeof seedPosM === 'function') seedPosM();
   refreshDailySnap();
   const fresh=ALL.find(x=>x.id===id); if(fresh && S.line && S.line.id===id) S.line=fresh;
   buildTabs(); buildSel();
@@ -2386,7 +2387,9 @@ function renderRepCustomizer(){
           }
         });
       }
-      saveProfileTiers(); savePrefs(); rebuildRepertoire(); renderRepCustomizer();
+      saveProfileTiers(); savePrefs(); rebuildRepertoire();
+      if(typeof seedPosM === 'function') seedPosM();
+      renderRepCustomizer();
     };
   });
   body.querySelectorAll('[data-rexp]').forEach(b=>{
@@ -2433,7 +2436,9 @@ function renderRepCustomizer(){
           }
         }
       });
-      saveProfileTiers(); rebuildRepertoire(); renderRepCustomizer();
+      saveProfileTiers(); rebuildRepertoire();
+      if(typeof seedPosM === 'function') seedPosM();
+      renderRepCustomizer();
     };
   });
   body.querySelectorAll('[data-rlid]').forEach(b=>{

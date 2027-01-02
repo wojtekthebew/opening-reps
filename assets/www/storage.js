@@ -282,11 +282,12 @@ function sanitizePosMEntry(a){
   const ok = hasOwn(a, 'ok') && a.ok !== undefined ? finiteNonNeg(a.ok) : 0;
   const last = hasOwn(a, 'last') && a.last !== undefined ? finiteNonNeg(a.last) : 0;
   const bad = hasOwn(a, 'bad') && a.bad !== undefined ? finiteNonNeg(a.bad) : 0;
-  if(ok === null || last === null || bad === null) return null;
+  if(ok === null || last === null || bad === null || last > 8.64e15 || bad > 8.64e15) return null;
   let Sval = null;
   if(hasOwn(a, 'S') && a.S !== undefined){
     Sval = finiteNonNeg(a.S);
     if(Sval === null) return null;
+    if(Sval > 36500) Sval = 36500;
   }
   const hasMv = hasOwn(a, 'mv') && a.mv !== undefined && a.mv !== null;
   let mv = '';
@@ -1971,6 +1972,39 @@ function getNewToday(nowOpt){
   if(pDay && pDay.date === dk) return pDay.count || 0;
   try{ const o=JSON.parse(localStorage.getItem(pKey('newDay'))||'{}'); return (isPlainObj(o) && o.date===dk)?(finiteNonNeg(o.count)||0):0; }catch(e){ return 0; }
 }
+function getRawNewDayObj(nowOpt){
+  const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const dk = localDayKey(new Date(now));
+  const pDay = pendingNewDayByProfile.get(PROFILE_ID);
+  if(pDay && isPlainObj(pDay) && pDay.date === dk){
+    return { date: dk, count: Math.max(0, Math.floor(finiteNonNeg(pDay.count) || 0)) };
+  }
+  try{
+    const o = JSON.parse(localStorage.getItem(pKey('newDay')) || '{}');
+    if(isPlainObj(o) && o.date === dk){
+      return { date: dk, count: Math.max(0, Math.floor(finiteNonNeg(o.count) || 0)) };
+    }
+  }catch(e){}
+  return { date: dk, count: 0 };
+}
+function setNewDayCount(dk, count){
+  if(typeof dk !== 'string' || !isValidDayKey(dk)) return;
+  const c = Math.max(0, Math.floor(finiteNonNeg(count) || 0));
+  const nextDay = { date: dk, count: c };
+  const k = pKey('newDay'), val = JSON.stringify(nextDay), pid = PROFILE_ID;
+  try{
+    localStorage.setItem(k, val);
+    pendingNewDayByProfile.delete(pid);
+    clearPendingStore(pid, 'newDay');
+    DIRTY_STORE.delete('newDay');
+    clearDirtyTimerIfIdle();
+    scheduleNativeMirror();
+  }catch(e){
+    pendingNewDayByProfile.set(pid, nextDay);
+    snapshotPendingStore(pid, 'newDay', k, val);
+    markStoreDirty('newDay');
+  }
+}
 function bumpNewToday(lineId, nowOpt){
   const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
   const lineObj = (typeof ALL !== 'undefined' && Array.isArray(ALL) && lineId) ? ALL.find(x => x.id === lineId) : null;
@@ -2121,7 +2155,7 @@ function encodeSave(){
   const gapSkipArr = (GAP_SKIP && typeof GAP_SKIP.forEach === 'function')
     ? [...GAP_SKIP].filter(x => typeof x === 'string' && x)
     : [];
-  const payload={v:4, profile:currentProfile(), ts:Date.now(), st:ST, notes:NOTES, patches:PATCHES, blitz:BLITZ_REC, time:STUDY_TIME, posErr:POS_ERR, posM:POS_M, tiers:PROFILE_TIERS, revlog:REVLOG, gapSkip:gapSkipArr, daily:sanitizeDailyStat(DAILY_STAT), prefs:JSON.parse(serializePrefs())};
+  const payload={v:4, profile:currentProfile(), ts:Date.now(), st:ST, notes:NOTES, patches:PATCHES, blitz:BLITZ_REC, time:STUDY_TIME, posErr:POS_ERR, posM:POS_M, tiers:PROFILE_TIERS, revlog:REVLOG, gapSkip:gapSkipArr, daily:sanitizeDailyStat(DAILY_STAT), newCap:getDailyNewCap(), newDay:getRawNewDayObj(), prefs:JSON.parse(serializePrefs())};
   return 'REPS_V4:'+btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
 }
 async function applySavePayload(raw){
@@ -2307,7 +2341,7 @@ async function applySavePayload(raw){
       } else if(incD.bonusDay === curD.bonusDay){
         mergedD.bonusNew = Math.max(curD.bonusNew || 0, incD.bonusNew || 0);
       }
-      if((!curD.day || incD.day > curD.day) && incD.avgSec >= 30) mergedD.avgSec = incD.avgSec;
+      if((existingCnt === 0 || !curD.day || incD.day > curD.day || (incD.day === curD.day && curD.avgSec === 50 && incD.avgSec !== 50)) && incD.avgSec >= 30) mergedD.avgSec = incD.avgSec;
       nextDaily = mergedD;
     }
     updateDaily = true;
@@ -2370,7 +2404,7 @@ async function applySavePayload(raw){
   // Commit staged state
   const reqPid = PROFILE_ID;
   ST = nextST;
-  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23(); migrateSt38();
+  migrateSt15(); migrateSt16(); migrateSt17(); migrateSt18(); migrateSt23();
   if(updatePosM){ POS_M = nextPosM; savePosM(); }
   if(updateRevlog){ REVLOG = nextRevlog; saveRevlog(); }
   if(updateTiers){ PROFILE_TIERS = nextTiers; saveProfileTiers(); }
@@ -2380,6 +2414,17 @@ async function applySavePayload(raw){
   if(updateBlitz){ BLITZ_REC = nextBlitz; saveBlitz(); }
   if(updateGapSkip){ GAP_SKIP = nextGapSkip; saveGapSkip(); }
   if(updateDaily){ DAILY_STAT = nextDaily; if(typeof syncNativeStreakWidget === 'function') syncNativeStreakWidget(); }
+  if(!isCrossProfile){
+    if(typeof obj.newCap === 'number' && Number.isFinite(obj.newCap) && obj.newCap > 0 && (replacing || existingCnt === 0 || getDailyNewCap() === 5)){
+      setDailyNewCap(Math.min(50, Math.floor(obj.newCap)));
+    }
+    if(isPlainObj(obj.newDay) && isValidDayKey(obj.newDay.date) && obj.newDay.date === localDayKey()){
+      const incN = finiteNonNeg(obj.newDay.count);
+      if(incN !== null){
+        setNewDayCount(obj.newDay.date, replacing ? incN : Math.max(getNewToday(), incN));
+      }
+    }
+  }
   if(updatePrefs){
     applyParsedPrefs(nextPrefs);
     if(typeof applyTheme === 'function') applyTheme(S.theme);
@@ -2454,18 +2499,21 @@ async function applySavePayload(raw){
     S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
     migratePosKeysForLegalEp();
     seedPosM();
+    if(typeof migrateSt38 === 'function') migrateSt38();
     save();
     flushDirtyStorageNow();
     await persistRepertoireToDisk();
     if(PROFILE_ID !== reqPid) return false;
   } else {
-    if(updatePrefs || replacing){
-      const validIds = new Set(allGroups().map(g=>g.id));
-      const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
-      S.activeGids = cleanActive.length ? cleanActive : fallbackActiveForProfile(validIds);
-      pruneFocus(validIds);
-      savePrefs();
-      if(JSON.stringify(S.activeGids) !== prevActiveGidsStr){
+    if(updatePrefs || replacing || updateTiers){
+      if(updatePrefs || replacing){
+        const validIds = new Set(allGroups().map(g=>g.id));
+        const cleanActive = nextActiveGids.filter(id=>validIds.has(id));
+        S.activeGids = cleanActive.length ? cleanActive : fallbackActiveForProfile(validIds);
+        pruneFocus(validIds);
+        savePrefs();
+      }
+      if(updateTiers || JSON.stringify(S.activeGids) !== prevActiveGidsStr){
         rebuildRepertoire();
         didRebuild = true;
       }
@@ -2474,6 +2522,7 @@ async function applySavePayload(raw){
     S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
     migratePosKeysForLegalEp();
     seedPosM();
+    if(typeof migrateSt38 === 'function') migrateSt38();
   }
   if(!didRebuild){
     if(typeof recomputeGameScan === 'function' && (gapSkipChanged || (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length > 0))){

@@ -209,7 +209,7 @@ function recordRivalOutcome(kind, outcome){
     const ymd = o.ymd || localDayKey();
     if(score > (RIVAL_REC.seedBest || 0)) RIVAL_REC.seedBest = score;
     if(RIVAL_REC.seedLastYmd !== ymd){
-      const prevYmd = (typeof prevStudyDayKey === 'function') ? prevStudyDayKey(new Date(now)) : '';
+      const prevYmd = (typeof prevStudyDayKey === 'function') ? prevStudyDayKey(now) : '';
       RIVAL_REC.seedStreak = (prevYmd && RIVAL_REC.seedLastYmd === prevYmd) ? ((RIVAL_REC.seedStreak || 0) + 1) : 1;
       RIVAL_REC.seedLastYmd = ymd;
     }
@@ -909,6 +909,7 @@ function buildSpotQueue(scopeOpt){
     for(let k=wt; k<l.sans.length; k+=2){
       const pk = l.keys[k];
       if(!pk || seen.has(pk)) continue;
+      if(typeof isNonCorePosConflict === 'function' && isNonCorePosConflict(l, pk, l.moves && l.moves[k])) continue;
       const st = posErrStatus(POS_ERR[pk], now);
       if(st && st.tier !== 'fixed'){
         seen.add(pk);
@@ -1310,7 +1311,8 @@ function pickLine(nowOpt){
       if(openSlots > 0){
         const rolledDueLearn = allDueLearn.filter(l => !snapSet.has(l.id));
         const nonSisRolled = rolledDueLearn.filter(l => !snapActiveLearnLines.some(a => isSisterLine(l, a)));
-        const fill = nonSisRolled.length ? learningWorkingSet(nonSisRolled, now, openSlots).wsDueLearn : [];
+        const fillPool = nonSisRolled.length ? nonSisRolled : rolledDueLearn;
+        const fill = learningWorkingSet(fillPool, now, openSlots).wsDueLearn;
         const have = new Set(reviewDue.map(l => l.id));
         for(let i = 0; i < fill.length; i++){
           if(!have.has(fill[i].id)){
@@ -2048,7 +2050,7 @@ function play(m, byUser){
       const curS=posStability(e);
       const sameStudyDay=!!(e.last && localDayKey(new Date(e.last))===localDayKey(new Date(now)));
       if(prevOk===0 || curS<=0){
-        e.S=1.2; e.ok=1; e.last=now;
+        e.S = (curS > 0 ? Math.max(0.5, curS) : 1.2); e.ok=1; e.last=now;
       } else if(!sameStudyDay){
         const dt=Math.max(0.5, (now - e.last)/DAY);
         const rNow=fsrsR(dt, curS);

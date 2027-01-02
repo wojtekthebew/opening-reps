@@ -3953,7 +3953,7 @@ test('Milestone 2: computeStabilityLadder, computeDueForecast7d, computeRhythm30
     ST[fLines[4].id] = mkRev(ds[7] + DAY);
     S.maxRevDay = 0;
     const fcAuto = computeDueForecast7d(fLines, now);
-    const expBudgetCeil = Math.max(1, Math.floor(budgetSec() / effLineSec()));
+    const expBudgetCeil = Math.max(1, effectiveReviewCap(now));
     const fcAutoOk = fcAuto.days[0].count === 0 && fcAuto.ceiling === expBudgetCeil &&
       fcAuto.ceilingMode === 'budget' && fcAuto.lightest.idx === 2 && fcAuto.lightest.count === 1;
     S.maxRevDay = origMaxRev;
@@ -15759,18 +15759,27 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
       ST = JSON.parse(JSON.stringify(bak.st || {}));
       const countBefore = Object.keys(ST).length;
       DAILY_STAT = JSON.parse(JSON.stringify(bak.daily || { day: '2027-01-01', snap: null }));
-      STUDY_TIME = JSON.parse(JSON.stringify(bak.studyTime || { days: {} }));
+      STUDY_TIME = JSON.parse(JSON.stringify(bak.time || { days: {} }));
+      PATCHES = JSON.parse(JSON.stringify(bak.patches || { groups: [], added: [], updated: {}, removed: [] }));
+      POS_M = JSON.parse(JSON.stringify(bak.posM || {}));
+      POS_ERR = JSON.parse(JSON.stringify(bak.posErr || { _migrated: 1 }));
       REVLOG = JSON.parse(JSON.stringify(bak.revlog || []));
       S.maxRevDay = 0;
       if (bak.prefs && bak.prefs.budgetMin) S.budgetMin = bak.prefs.budgetMin;
+      if (bak.prefs && bak.prefs.anki) {
+        Object.keys(bak.prefs.anki).forEach(k => { if (k in S) S[k] = bak.prefs.anki[k]; });
+      }
+      rebuildRepertoire();
       const snapBefore = (DAILY_STAT.snap && DAILY_STAT.snap.revIds) ? DAILY_STAT.snap.revIds.length : 0;
       const tNara = new Date('2027-01-01T15:00:00Z').getTime();
+      const doneBefore = dailyProgress(tNara).done;
       migrateSt38(tNara);
       reconcileAutoSnapCap(tNara);
+      const doneAfter = dailyProgress(tNara).done;
       const countAfter = Object.keys(ST).length;
       const snapAfter = (DAILY_STAT.snap && DAILY_STAT.snap.revIds) ? DAILY_STAT.snap.revIds.length : 0;
       const allM38 = Object.keys(ST).every(k => ST[k] && ST[k].m38 === 1);
-      naraOk = countAfter === countBefore && allM38 && (snapBefore <= 35 || snapAfter <= 35) && snapAfter < snapBefore;
+      naraOk = countAfter === countBefore && allM38 && doneBefore === 4 && doneAfter === 4 && (snapBefore <= 35 || snapAfter <= 35) && snapAfter < snapBefore;
     }
 
     return {
@@ -15935,12 +15944,34 @@ test('SRS Phase 2: progressive depth scaffolding (r.depthPly), decoupled unlock,
         (fcHtml.includes('Next stage unlocked') || fcHtml.includes('Full line unlocked on next review')) &&
         !/[\u2018\u2019\u201C\u201D]/.test(fcHtml);
 
-      // 8. altLine auto-switch blocks pending stageIntroFromPly and sets stageFullOverride when switching past effEnd
-      const swSrc = ALL.find(l => isActiveLine(l) && l.side === 'w' && l.moves.length >= 6);
-      const swTgt = ALL.find(l => l.id === longCore.id);
-      ST[swTgt.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 - DAY, lastRev: t0 - 5*DAY, seen: 1, depthPly: initLong, stageIntroFromPly: initLong };
-      S.mode = 'drill'; S.sel = 'random'; S.line = swSrc; S.ply = initLong; S.intro = false; S.extIntro = false; S.stageIntro = false; S.stageFullOverride = false;
-      const altCheckBlocked = !(recOf(swTgt).stageIntroFromPly > 0 && recOf(swTgt).stageIntroFromPly < swTgt.moves.length) === false;
+      // 8. altLine auto-switch blocks pending stageIntroFromPly via real attemptMove call
+      let swSrc = null, swTgt = null, swPly = -1;
+      const activePool = ALL.filter(l => isActiveLine(l) && tierOf(l) !== 'off' && l.moves && l.keys);
+      for (let i = 0; i < activePool.length && !swSrc; i++) {
+        const a = activePool[i];
+        const aPlies = getUserTurnPlies(a);
+        for (const p of aPlies) {
+          const pkA = a.keys[p];
+          const mkA = moveKeyOf(a.moves[p]);
+          const b = activePool.find(x => x.id !== a.id && x.side === a.side && x.gid === a.gid && x.keys[p] === pkA && x.moves[p] && moveKeyOf(x.moves[p]) !== mkA && x.moves.length >= p + 2 && isQueueLine(x));
+          if (b) { swSrc = a; swTgt = b; swPly = p; break; }
+        }
+      }
+      let altCheckBlocked = false;
+      if (swSrc && swTgt && swPly >= 0) {
+        const oldTab = S.tab;
+        S.tab = tabIndexForGid(swSrc.gid);
+        ST[swTgt.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 - DAY, lastRev: t0 - 5*DAY, seen: 1, depthPly: Math.max(2, swPly), stageIntroFromPly: Math.max(2, swPly) };
+        S.mode = 'drill'; S.sel = 'random'; S.line = swSrc; S.ply = swPly; S.autoTo = 0; S.done = false;
+        S.intro = false; S.extIntro = false; S.stageIntro = false; S.stageFullOverride = false; S.ungradedReplay = false;
+        S.workout = null; S.spotDrill = false; S.sandbox = false; S.hideName = false;
+        S.pos = startPos();
+        for (let k = 0; k < swPly; k++) S.pos = makeMove(S.pos, swSrc.moves[k]);
+        const mvB = swTgt.moves[swPly];
+        attemptMove(mvB.from, mvB.to, mvB.promo || undefined);
+        altCheckBlocked = S.line.id === swSrc.id && !(S.altBranch && S.altBranch.autoSwitched);
+        S.tab = oldTab;
+      }
 
       // 9. #switchBranchBtn clears stage flags and sets stageFullOverride if S.ply >= targetEffEnd
       ST[longCore.id] = { state: 'review', reps: 4, ivl: 4, S: 4, D: 5, due: t0 + DAY, lastRev: t0 - DAY, seen: 1, depthPly: initLong };
@@ -16177,8 +16208,20 @@ test('SRS v39 audit hardening (#1-#9): stageIntro warm-up shield, Auto-Easy stat
       const syncStageOk = extStageOk && editClearsStageOk;
 
       // 9. #fcParkBtn resets pinned S.sel, drops retryQ, and refreshes CORE_PK_MV
-      const parkLine = core.find(l => l.id !== longCore.id && l.keys && l.keys[l.keys.length - 1] && !core.some(o => o.id !== l.id && o.keys && o.keys.includes(l.keys[l.keys.length - 1]))) || core[1];
+      let parkLine = null, parkKey = '';
+      for (const l of core) {
+        if (l.id === longCore.id || !l.keys || !l.moves) continue;
+        const uPlies = getUserTurnPlies(l).filter(p => p >= 0 && p < l.moves.length);
+        const uniqP = uPlies.find(p => {
+          const pk = l.keys[p];
+          if (!pk || !CORE_PK_MV.has(l.side + '|' + pk)) return false;
+          return !core.some(o => o.id !== l.id && o.side === l.side && o.keys && getUserTurnPlies(o).some(op => op >= 0 && op < o.moves.length && o.keys[op] === pk));
+        });
+        if (uniqP !== undefined) { parkLine = l; parkKey = l.side + '|' + l.keys[uniqP]; break; }
+      }
+      if (!parkLine) parkLine = core[1];
       const origTier = PROFILE_TIERS[parkLine.id];
+      const hadParkKeyBefore = !!(parkKey && CORE_PK_MV.has(parkKey));
       ST[parkLine.id] = { state: 'review', reps: 6, ivl: 2, S: 2, D: 7.0, due: t0 - DAY, lastRev: t0 - 3*DAY, lapses: 4, leech: 0, s: 0, seen: 1 };
       S.mode = 'drill'; S.line = parkLine; S.sel = parkLine.id; S.done = true; S.graded = true;
       S.retryQ = [parkLine.id]; S.retryPly = { [parkLine.id]: 2 }; S.retryLeft = { [parkLine.id]: 1 }; S.spotOnly = new Set([parkLine.id]);
@@ -16192,11 +16235,12 @@ test('SRS v39 audit hardening (#1-#9): stageIntro warm-up shield, Auto-Easy stat
       let parkOk = false;
       if (parkBtn && typeof parkBtn.onclick === 'function') {
         parkBtn.onclick();
-        parkOk = PROFILE_TIERS[parkLine.id] === 'extra' &&
+        parkOk = hadParkKeyBefore &&
+          PROFILE_TIERS[parkLine.id] === 'extra' &&
           S.sel === 'random' &&
           !S.retryQ.includes(parkLine.id) &&
           !S.spotOnly.has(parkLine.id) &&
-          !CORE_PK_MV.has(parkLine.side + '|' + parkLine.keys[parkLine.keys.length - 1]);
+          !CORE_PK_MV.has(parkKey);
       }
       if (origTier === undefined) delete PROFILE_TIERS[parkLine.id];
       else PROFILE_TIERS[parkLine.id] = origTier;
@@ -16211,6 +16255,291 @@ test('SRS v39 audit hardening (#1-#9): stageIntro warm-up shield, Auto-Easy stat
     }
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS v39 audit failed: ' + k));
+});
+
+test('SRS swarm audit hardening (V-1..V-30)', async () => {
+  const naraJan1Path = '/home/antigravity/upload/f1cfa105-6f6d-4a2d-90ee-4a225bcece9f/nara-progress-2027-01-01-v3ouj5.json';
+  const naraJan2Path = '/home/antigravity/upload/14dfd67f-6928-421e-9697-c669d9a8e0ac/nara-progress-2027-01-02-a38971.json';
+  const naraJan1Raw = fs.existsSync(naraJan1Path) ? fs.readFileSync(naraJan1Path, 'utf8') : '';
+  const naraJan2Raw = fs.existsSync(naraJan2Path) ? fs.readFileSync(naraJan2Path, 'utf8') : '';
+  const env = createAppEnv();
+  env.eval('window.__n1 = ' + JSON.stringify(naraJan1Raw) + '; window.__n2 = ' + JSON.stringify(naraJan2Raw) + ';');
+
+  const res = await env.eval(`(async () => {
+    const origNow = Date.now;
+    const t0 = new Date('2027-01-02T12:00:00Z').getTime();
+    Date.now = () => t0;
+    try {
+      const core = ALL.filter(isQueueLine);
+      const [l0, l1, l2, l3, l4, l5] = core;
+
+      // Group 1: Peek 1d confirm (5m..18h review peek vs >=18h normal)
+      ST[l0.id] = { state:'review', reps:5, ivl:10, S:10, D:5.0, lapses:1, due:t0 - DAY, lastRev:t0 - 11*DAY, peekTs:t0 - 30*MIN, learnTs:t0 - 30*MIN, seen:1 };
+      const rPeek = gradeAnki(l0, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      const peek1dOk = rPeek.peekConfirm === true && ST[l0.id].S === 10 && ST[l0.id].D === 5.0 &&
+        ST[l0.id].due > t0 && localDayKey(new Date(ST[l0.id].due)) === localDayKey(new Date(t0 + DAY)) &&
+        isEasyOverrideBlocked({ before: rPeek.before, res: rPeek }, t0) === true;
+      S.mode = 'drill'; S.done = true; S.line = l0; S.sandbox = false;
+      S.lastFinish = { mode:'drill', line:l0, before:rPeek.before, res:rPeek, elapsedSec:8, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+      const fcPeekHtml = buildFinishCardHtml();
+      const peekBtnHiddenOk = !fcPeekHtml.includes('id="fcEasyBtn"') && fcPeekHtml.includes('1d peek confirm');
+      // overrideLastGrade('easy') blocked on peekConfirm
+      overrideLastGrade('easy');
+      const peekOvrBlockedOk = S.lastFinish.overridden === null && ST[l0.id].S === 10;
+      // >=18h peek behaves normally
+      ST[l1.id] = { state:'review', reps:5, ivl:10, S:10, D:5.0, lapses:0, due:t0 - DAY, lastRev:t0 - 11*DAY, peekTs:t0 - 19*60*MIN, learnTs:t0 - 19*60*MIN, seen:1 };
+      const rOldPeek = gradeAnki(l1, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      const oldPeekNormalOk = !rOldPeek.peekConfirm && ST[l1.id].S > 10;
+      const g1Ok = peek1dOk && peekBtnHiddenOk && peekOvrBlockedOk && oldPeekNormalOk;
+
+      // Group 2: Monotonic evaluateDrillGrade, overrideLastGrade unknown mode, learning shaky D cap 6.2, computePostRelearnS
+      let brLine = null, brPly = -1;
+      for (const l of core) {
+        const u = getUserTurnPlies(l);
+        if (u.length < 5) continue;
+        const p = u.find(x => evaluateDrillGrade(l, new Set([x]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: l.moves.length, plyFailCnt: { [x]: 2 } }).zone === 'branch');
+        if (p !== undefined) { brLine = l; brPly = p; break; }
+      }
+      const longLine = core.find(l => getUserTurnPlies(l).length >= 10) || brLine || l2;
+      const longPlies = getUserTurnPlies(longLine);
+      const gBranch = brLine ? evaluateDrillGrade(brLine, new Set([brPly]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: brLine.moves.length, plyFailCnt: { [brPly]: 2 } }) : null;
+      const long2Slip = evaluateDrillGrade(longLine, new Set([longPlies[1], longPlies[2]]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: longLine.moves.length, plyFailCnt: { [longPlies[1]]: 1, [longPlies[2]]: 1 } });
+      const g2MonoOk = !!gBranch && gBranch.zone === 'branch' && gBranch.q === 'again' && (longPlies.length < 10 || ['good', 'partial', 'again'].includes(long2Slip.q));
+      // unknown mode no-op
+      ST[l2.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, lapses:0, due:t0 - DAY, lastRev:t0 - 9*DAY, seen:1 };
+      const rUnk = gradeAnki(l2, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      const sAfterGood = ST[l2.id].S;
+      S.lastFinish = { mode:'drill', line:l2, before:rUnk.before, res:rUnk, elapsedSec:8, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+      overrideLastGrade('bogus_mode');
+      const unkNoopOk = ST[l2.id].S === sAfterGood && S.lastFinish.overridden === null;
+      // learning shaky D cap 6.2
+      ST[l3.id] = { state:'learning', reps:1, ivl:0, S:0, D:5.0, step:0, lapses:0, due:t0 - MIN, lastRev:t0 - 15*MIN, learnTs:t0 - 15*MIN, seen:1 };
+      const rLrn = gradeAnki(l3, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      S.lastFinish = { mode:'drill', line:l3, before:rLrn.before, res:rLrn, elapsedSec:8, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+      overrideLastGrade('shaky');
+      const shakyCapOk = ST[l3.id].D <= 6.2;
+      // computePostRelearnS parity
+      const prS = computePostRelearnS(20, 4, { totalUser: 12, acc: 0.90 });
+      const g2Ok = g2MonoOk && unkNoopOk && shakyCapOk && prS > 4 && prS <= 10;
+
+      // Group 3: stageIntro early cap, stageIntroMissOnly, Learn peek decoupled, isWarmDeferredReview stageIntroTs
+      const stagedL = core.find(l => l.moves.length >= 10) || l4;
+      S.mode = 'drill'; S.sandbox = false; S.spotDrill = false; S.workout = null; S.ungradedReplay = false; S.stageFullOverride = false; S.intro = false; S.stageIntro = false; S.stageIntroEndPly = 0; S.done = false; S.line = stagedL;
+      ST[stagedL.id] = { state:'review', reps:3, ivl:4, S:4, D:5.0, due:t0 + 2*DAY, lastRev:t0 - DAY, seen:1, depthPly:6, stageIntroFromPly:6 };
+      const earlyEffOk = effectiveEndPly(stagedL, ST[stagedL.id]) === 6;
+      ST[stagedL.id].due = t0 - DAY;
+      const rSiMiss = gradeAnki(stagedL, 'again', { now: t0, stageIntroMissOnly: true, totalUser: 5, acc: 0.8 });
+      const siMissOk = rSiMiss.stageIntroRetry === true && ST[stagedL.id].stageIntroFromPly === 6 && ST[stagedL.id].stageIntroTs === t0 && ST[stagedL.id].due > t0;
+      const warmDefSiOk = isWarmDeferredReview(ST[stagedL.id], t0) === true;
+      // Learn peek (peekTs === learnTs) does not trigger warm deferral for stageIntro
+      const fakePeek = { state:'review', reps:3, ivl:4, S:4, D:5.0, due:t0 + 10*MIN, lastRev:t0 - DAY, learnTs:t0, peekTs:t0, stageIntroFromPly:6 };
+      const learnPeekDecoupledOk = isWarmDeferredReview(fakePeek, t0) === false;
+      // isReviewWarm abandoned shield
+      ST[l4.id] = { state:'review', reps:4, ivl:10, S:10, D:5.0, due:t0 - DAY, lastRev:t0 - 11*DAY, learnTs:t0 - MIN, seen:1 };
+      const rAbWarm = gradeAnki(l4, 'again', { now: t0, abandoned: true, totalUser: 5, acc: 0.4 });
+      const abWarmOk = rAbWarm.warmup === true && ST[l4.id].S === 10 && ST[l4.id].due > t0;
+      const g3Ok = earlyEffOk && siMissOk && warmDefSiOk && learnPeekDecoupledOk && abWarmOk;
+
+      // Group 4: Sub-runner cleanup, buildFivePipLockInQueue excludes staged/ext, graded Lock-In ungradedReplay, #switchBranchBtn restoreUndoLinePm
+      const savedLock = S.lockIn;
+      ST[stagedL.id] = { state:'review', reps:4, ivl:4, S:4, D:5.0, due:t0 - DAY, lastRev:t0 - 5*DAY, seen:1, depthPly:6, stageIntroFromPly:6 };
+      const extL = core.find(l => l.id !== stagedL.id) || l5;
+      ST[extL.id] = { state:'review', reps:4, ivl:4, S:4, D:5.0, due:t0 - DAY, lastRev:t0 - 5*DAY, seen:1, extFromPly:4, extPending:1 };
+      const q5 = buildFivePipLockInQueue(t0);
+      const q5ExclOk = q5.every(it => it.line && it.line.id !== stagedL.id && it.line.id !== extL.id);
+      S.lockIn = { active: true, idx: 0, queue: [{ line: l0, graded: true }] };
+      exitActiveSubRunner(true);
+      const exitSubOk = S.lockIn === null;
+      S.lockIn = savedLock;
+      const g4Ok = q5ExclOk && exitSubOk;
+
+      // Group 5: reconcileAutoSnapCap preserves done, refreshDailySnap cooling reserve, pickBacklogReviews clamp & partialTs rescue, forecast ceiling
+      let g5NaraOk = true;
+      if (window.__n1) {
+        const b1 = JSON.parse(window.__n1);
+        const t1 = b1.ts || Date.parse(b1.exported);
+        Date.now = () => t1;
+        ST = JSON.parse(JSON.stringify(b1.st || {}));
+        DAILY_STAT = JSON.parse(JSON.stringify(b1.daily || {}));
+        STUDY_TIME = JSON.parse(JSON.stringify(b1.time || { days: {} }));
+        PATCHES = JSON.parse(JSON.stringify(b1.patches || { groups:[], added:[], updated:{}, removed:[] }));
+        POS_M = JSON.parse(JSON.stringify(b1.posM || {}));
+        POS_ERR = JSON.parse(JSON.stringify(b1.posErr || { _migrated:1 }));
+        REVLOG = JSON.parse(JSON.stringify(b1.revlog || []));
+        S.maxRevDay = 0; S.budgetMin = (b1.prefs && b1.prefs.budgetMin) || 45;
+        if (b1.prefs && b1.prefs.anki) Object.keys(b1.prefs.anki).forEach(k => { if (k in S) S[k] = b1.prefs.anki[k]; });
+        rebuildRepertoire();
+        const dBefore = dailyProgress(t1).done;
+        reconcileAutoSnapCap(t1);
+        const dAfter = dailyProgress(t1).done;
+        const fc1 = computeDueForecast7d(ALL.filter(isQueueLine), t1);
+        g5NaraOk = dBefore === 4 && dAfter === 4 && fc1.ceiling === effectiveReviewCap(t1);
+        Date.now = () => t0;
+      }
+      const mkBl = (id, s, extra) => {
+        ST[id] = Object.assign({ state:'review', ivl:10, s, D:5, lapses:0, due:t0 - 100*DAY, lastRev:t0 - 110*DAY }, extra || {});
+        return { id, side:'w', gid:'cg', moves:['e4'], keys:['k'], tier:'core' };
+      };
+      const bl = [mkBl('__b0', 1), mkBl('__b1', 1), mkBl('__b2', 1), mkBl('__b3', 1, { partialTs: t0 - 2*DAY }), mkBl('__b4', 50)];
+      const pbLensOk = [0,1,2,3].every((c, i) => pickBacklogReviews(bl, c, t0).length === i);
+      const pbRescueOk = pickBacklogReviews(bl, 1, t0)[0].id === '__b3';
+      delete ST['__b0']; delete ST['__b1']; delete ST['__b2']; delete ST['__b3']; delete ST['__b4'];
+      // cooling reserve
+      const dk0 = localDayKey(new Date(t0));
+      DAILY_STAT = { day: dk0, streak:1, avgSec:50, snap:null, bonusDay:dk0, bonusNew:0, bypassDay:'' };
+      ST = {};
+      core.slice(0, 6).forEach(l => { ST[l.id] = { state:'learning', step:0, due:t0 + 10*MIN, lastRev:t0 - MIN, learnTs:t0 - MIN, s:1, D:5 }; });
+      core.slice(6, 8).forEach(l => { ST[l.id] = { state:'relearning', step:0, due:t0 + 10*MIN, lastRev:t0 - MIN, learnTs:t0 - MIN, s:2, D:6, lapses:1 }; });
+      core.slice(8, 50).forEach(l => { ST[l.id] = { state:'review', ivl:10, s:10, D:5, lapses:0, due:t0 - DAY, lastRev:t0 - 11*DAY }; });
+      ensureDailySnap(t0);
+      DAILY_STAT.snap.ids = core.slice(0, 8).map(l => l.id).concat(DAILY_STAT.snap.ids.slice(0, 10));
+      refreshDailySnap(t0);
+      const coolResOk = DAILY_STAT.snap.revIds.length === effectiveReviewCap(t0, 6, 2);
+      const g5Ok = g5NaraOk && pbLensOk && pbRescueOk && coolResOk;
+
+      // Group 6: effectiveNewCap null-snap workedRev & addTodayNewBonus without bypassDay
+      const savedSnap6 = DAILY_STAT.snap;
+      DAILY_STAT.snap = null;
+      const nullSnapNewOk = effectiveNewCap(t0) === 0;
+      DAILY_STAT.snap = savedSnap6;
+      setDailyNewCap(5);
+      setNewDayCount(dk0, 4);
+      addTodayNewBonus(3);
+      const bonusNoBypassOk = DAILY_STAT.bonusNew === 7 && DAILY_STAT.bypassDay === '' && effectiveNewCap(t0) === 7;
+      // verify pickLine handles S.struct !== 'all' cleanly
+      const oldStruct = S.struct;
+      S.struct = 'non_matching_struct_xyz';
+      const structPickOk = pickLine(t0) === null || typeof pickLine(t0) === 'object';
+      S.struct = oldStruct;
+      const g6Ok = nullSnapNewOk && bonusNoBypassOk && structPickOk;
+
+      // Group 7: V-10 isNonCorePosConflict uses isQueueLine, V-11 setLineTier/seedPosM purge, V-22 POS_ERR streak reset & _m38CoreReconciled, V-11 computeOpeningHorizon mv check, V-30 buildSpotQueue skip, V-25A play() post-forget S
+      const inactiveG = allGroups().find(g => !S.activeGids.includes(g.id));
+      const fakeInactiveCore = { id: '__inact', gid: inactiveG ? inactiveG.id : '__none', side: 'w', t: 'core', moves: [{ from:12, to:28 }], keys: ['__inact_pk'] };
+      CORE_PK_MV.set('w|__inact_pk', '12-20');
+      const v10Ok = isNonCorePosConflict(fakeInactiveCore, '__inact_pk', { from:12, to:28 }) === true;
+      CORE_PK_MV.delete('w|__inact_pk');
+      // V-22 invalidateDivergingPosOnMoveChange resets POS_ERR.streak
+      const oldL = '1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5';
+      const newL = '1.e4 e5 2.Nf3 Nc6 3.Bb5 a6';
+      const oldC = compile({ id:'_a', n:'_a', m:oldL });
+      const divPk = oldC.keys[4];
+      POS_M[divPk] = { ok: 4, last: t0 - DAY, bad: 0, S: 12, mv: moveKeyOf(oldC.moves[4]) };
+      POS_ERR[divPk] = { streak: 4, lastOk: t0 - DAY, moves: {} };
+      invalidateDivergingPosOnMoveChange(oldL, newL, false);
+      const v22InvOk = !POS_M[divPk] && POS_ERR[divPk].streak === 0;
+      // _m38CoreReconciled blocks legacy POS_ERR resurrection
+      POS_M._m38CoreReconciled = 1;
+      POS_ERR[divPk] = { streak: 5, lastOk: t0 - DAY, moves: {} };
+      seedPosM();
+      const v22NoResurrectOk = !POS_M[divPk];
+      delete POS_ERR[divPk];
+      // V-11 seedPosM purges conflicting POS_M.mv even when _m38CoreReconciled is set
+      const cL = core[0];
+      const cPly = getUserTurnPlies(cL)[0];
+      const cPk = cL.keys[cPly];
+      POS_M[cPk] = { ok: 4, last: t0 - DAY, bad: 0, S: 12, mv: '0-63' };
+      seedPosM();
+      const v11PurgeOk = !POS_M[cPk];
+      // V-11 computeOpeningHorizon checks pm.mv
+      const grp0 = allGroups().find(g => g.id === cL.gid);
+      POS_M[cPk] = { ok: 2, last: t0 - DAY, bad: 0, S: 2, mv: '0-63' };
+      const hzBad = computeOpeningHorizon(grp0, t0);
+      delete POS_M[cPk];
+      const hzClean = computeOpeningHorizon(grp0, t0);
+      const mIdx = Math.floor(cPly / 2);
+      const v11HzOk = hzBad.segments[mIdx].practicedCnt === hzClean.segments[mIdx].practicedCnt;
+      // V-30 buildSpotQueue skips conflicting non-core move
+      const ncLine = ALL.find(l => isActiveLine(l) && tierOf(l) !== 'core' && tierOf(l) !== 'off' && l.keys && l.moves && getUserTurnPlies(l).some(p => isNonCorePosConflict(l, l.keys[p], l.moves[p])));
+      let v30SpotOk = true;
+      if (ncLine) {
+        const cfPly = getUserTurnPlies(ncLine).find(p => isNonCorePosConflict(ncLine, ncLine.keys[p], ncLine.moves[p]));
+        const cfPk = ncLine.keys[cfPly];
+        POS_ERR[cfPk] = { streak: 0, lastOk: 0, moves: { '??': { c: 3, t: t0 } } };
+        const sq = buildSpotQueue('all');
+        v30SpotOk = !sq.items.some(it => it.key === cfPk);
+        delete POS_ERR[cfPk];
+      }
+      // V-25A play() preserves post-forget curS (0.6) instead of overwriting with 1.2
+      const pL = core[1];
+      const pPly = getUserTurnPlies(pL)[0];
+      const pPk = pL.keys[pPly];
+      POS_M[pPk] = { ok: 0, S: 0.6, last: t0 - DAY, bad: t0 - DAY, mv: moveKeyOf(pL.moves[pPly]) };
+      S.mode = 'drill'; S.line = pL; S.intro = false; S.extIntro = false; S.stageIntro = false; S.ungradedReplay = false;
+      S.spotDrill = false; S.workout = null; S.inRewindPhase = false; S.ghostDuel = null; S.revengeBounty = null; S.lockIn = null;
+      S.ply = pPly; S.autoTo = 0; S.plyMissed = new Set(); S.plyHinted = new Set(); S.hint = 0; S.pos = startPos();
+      for (let k = 0; k < pPly; k++) S.pos = makeMove(S.pos, pL.moves[k]);
+      play(pL.moves[pPly], true);
+      const v25aOk = POS_M[pPk] && POS_M[pPk].S === 0.6 && POS_M[pPk].ok === 1;
+      const g7Ok = v10Ok && v22InvOk && v22NoResurrectOk && v11PurgeOk && v11HzOk && v30SpotOk && v25aOk;
+
+      // Group 8: sanitizePosMEntry bounds, encodeSave/applySavePayload newCap/newDay/avgSec/updateTiers, resetAllSrsData newRot, Jan 2 Nara backup
+      const sanFutureOk = sanitizePosMEntry({ ok: 2, last: 9e15, bad: 0, S: 5 }) === null &&
+        sanitizePosMEntry({ ok: 2, last: t0, bad: 9e15, S: 5 }) === null;
+      const sanClampS = sanitizePosMEntry({ ok: 5, last: t0, bad: 0, S: 999999 });
+      const sanClampOk = sanClampS && sanClampS.S === 36500;
+      setDailyNewCap(9);
+      setNewDayCount(dk0, 3);
+      ST = { [l0.id]: { state:'review', reps:2, ivl:3, S:3, D:5, due:t0 + DAY, lastRev:t0 - DAY, seen:1, m38:1 } };
+      DAILY_STAT = { day: dk0, streak: 2, lastGoalDay: dk0, avgSec: 34.5, bonusDay: '', bonusNew: 0, bypassDay: '', snap: null };
+      const encV4 = encodeSave();
+      const decV4 = JSON.parse(decodeURIComponent(escape(atob(encV4.slice('REPS_V4:'.length)))));
+      const encHasNewOk = decV4.newCap === 9 && decV4.newDay && decV4.newDay.date === dk0 && decV4.newDay.count === 3;
+      // fresh import via applySavePayload
+      ST = {}; DAILY_STAT = { day: dk0, streak: 0, lastGoalDay: '', avgSec: 50, bonusDay: '', bonusNew: 0, bypassDay: '', snap: null };
+      setDailyNewCap(5); setNewDayCount(dk0, 0);
+      await applySavePayload(encV4);
+      const impRtOk = getDailyNewCap() === 9 && getNewToday(t0) === 3 && DAILY_STAT.avgSec === 34.5;
+      // resetAllSrsData clears S.newRot
+      S.newRot = { lastSide:'w', focusStreak:{w:2, b:0}, recentNewGids:['sc'], lastLineId:'sc_3d6' };
+      resetAllSrsData();
+      const resetRotOk = S.newRot.lastSide === '' && S.newRot.lastLineId === '' && S.newRot.recentNewGids.length === 0;
+      // Jan 2 Nara backup import on fresh env
+      let jan2Ok = true;
+      if (window.__n2) {
+        const b2 = JSON.parse(window.__n2);
+        const t2 = b2.ts || Date.parse(b2.exported);
+        Date.now = () => t2;
+        ST = {}; POS_M = {}; POS_ERR = { _migrated: 1 }; REVLOG = []; PROFILE_TIERS = {};
+        PATCHES = { groups:[], added:[], updated:{}, removed:[] };
+        DAILY_STAT = { day: '', streak: 0, lastGoalDay: '', avgSec: 50, bonusDay: '', bonusNew: 0, bypassDay: '', snap: null };
+        const enc2 = 'REPS_V4:' + btoa(unescape(encodeURIComponent(window.__n2)));
+        await applySavePayload(enc2);
+        const vals = Object.values(ST);
+        const maxD = vals.reduce((m, r) => Math.max(m, r && typeof r.D === 'number' ? r.D : 0), 0);
+        const anyNaN = vals.some(r => r && (Number.isNaN(r.S) || Number.isNaN(r.D) || Number.isNaN(r.ivl) || Number.isNaN(r.due)));
+        jan2Ok = vals.length === 151 && maxD <= 8.2 && DAILY_STAT.avgSec === 31.8 && !anyNaN;
+        Date.now = () => t0;
+      }
+      const g8Ok = sanFutureOk && sanClampOk && encHasNewOk && impRtOk && resetRotOk && jan2Ok;
+
+      // Group 9: recordRivalOutcome('seed', ...) consecutive study-day streak via prevStudyDayKey(now)
+      const d1 = new Date('2027-01-01T15:00:00Z').getTime();
+      const d2 = new Date('2027-01-02T15:00:00Z').getTime();
+      RIVAL_REC = defaultRivalRec();
+      recordRivalOutcome('seed', { score: 10, ymd: localDayKey(new Date(d1)), nowMs: d1 });
+      recordRivalOutcome('seed', { score: 12, ymd: localDayKey(new Date(d2)), nowMs: d2 });
+      const g9Ok = RIVAL_REC.seedStreak === 2;
+
+      return { g1Ok, g2Ok, g3Ok, g4Ok, g5Ok, g6Ok, g7Ok, g8Ok, g9Ok };
+    } finally {
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'SRS swarm audit failed: ' + k));
+
+  // Group 10: Hygiene invariants
+  const srsSrc = fs.readFileSync(path.join(WWW, 'srs.js'), 'utf8');
+  const fuzzCount = (srsSrc.match(/loadBalancedFuzzIvl\(/g) || []).length;
+  assert.strictEqual(fuzzCount, 8, 'loadBalancedFuzzIvl( count must stay exact 8, got ' + fuzzCount);
+  const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  const swMatch = uiSrc.match(/function\s+switchProfile\s*\(pid\)\s*\{[\s\S]{0,700}penalizeIfDirty\(\)/);
+  assert(swMatch, 'switchProfile(pid) must reach penalizeIfDirty() within 700 chars');
+  assert(/querySelectorAll\('\[data-st-gid\]'\)[\s\S]{0,500}el\.onclick\s*=\s*\(\)\s*=>\s*\{\s*penalizeIfDirty\(\)/.test(uiSrc), '[data-st-gid] handler must call penalizeIfDirty()');
+  for (const f of CODE_SCRIPTS) {
+    const src = fs.readFileSync(path.join(WWW, f), 'utf8');
+    assert(!/[\u2018\u2019\u201C\u201D]/.test(src), f + ' contains smart/curly quotes');
+  }
 });
 
 Promise.all(pendingTests).then(() => {

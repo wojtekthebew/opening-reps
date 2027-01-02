@@ -220,6 +220,7 @@ function resetAllSrsData(){
   if(typeof defaultRivalRec==='function') RIVAL_REC = defaultRivalRec();
   S.lastOwnSharedCode='';
   S.retryQ=[]; S.retryQueuedAt={}; S.runSeq=0; S.runsSinceRetry=0; S.learnStreak=0; S.lastNewByGid={}; S.retryPly={}; S.retryLeft={}; S.spotOnly.clear();
+  S.newRot={lastSide:'', focusStreak:{w:0, b:0}, recentNewGids:[], lastLineId:''};
   S.spotDrill=false; S.spotQueue=[]; S.spotCur=null; S.lastFinish=null; S.runUndo=null;
   S.treeView='tree'; S.treeContrast=null; S.lesson=null;
   S.uiPauseOverride=false;
@@ -236,7 +237,7 @@ function resetAllSrsData(){
   if(typeof clearPendingStore==='function') clearPendingStore(PROFILE_ID, 'newDay');
   if(typeof pendingNewDayByProfile!=='undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
   try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
-  save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat();
+  save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); savePrefs();
   if(typeof saveWorkoutRec==='function') saveWorkoutRec();
   if(typeof saveCcSync==='function') saveCcSync();
   if(typeof saveRehearsal==='function') saveRehearsal();
@@ -605,7 +606,6 @@ function render(){
         S.token = (S.token || 0) + 1;
         if(typeof disarmRestartConfirm==='function') disarmRestartConfirm(true);
         const prevUndo = S.runUndo;
-        const wasUngradedReplay = !!S.ungradedReplay;
         if(prevUndo && prevUndo.lineId && prevUndo.lineId !== b.line.id && prevUndo.pm && prevUndo.pm.size && typeof restoreUndoLinePm === 'function'){
           restoreUndoLinePm(prevUndo.lineId, prevUndo.pm, prevUndo.stExisted);
         }
@@ -633,13 +633,13 @@ function render(){
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
-        } else if(!wasUngradedReplay && tgtRec.state === 'review' && tgtRec.stageIntroFromPly > 0 && tgtRec.stageIntroFromPly < b.line.moves.length && S.ply >= tgtRec.stageIntroFromPly && !(tgtSiAnchor > (tgtRec.lastRev || 0))){
+        } else if(tgtRec.state === 'review' && tgtRec.stageIntroFromPly > 0 && tgtRec.stageIntroFromPly < b.line.moves.length && S.ply >= tgtRec.stageIntroFromPly && !(tgtSiAnchor > (tgtRec.lastRev || 0))){
           S.intro=false; S.extIntro=false; S.stageIntro=true; S.ungradedReplay=false;
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
         } else {
-          S.intro=false; S.extIntro=false; S.ungradedReplay=wasUngradedReplay;
+          S.intro=false; S.extIntro=false; S.ungradedReplay=false;
           const targetEffEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, tgtRec) : S.line.moves.length;
           if(S.ply >= targetEffEnd) S.stageFullOverride = true;
           S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
@@ -1207,6 +1207,7 @@ function renderActiveMixChips(){
     S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
     if(typeof clearTreePreviewState === 'function') clearTreePreviewState();
     savePrefs(); rebuildRepertoire();
+    if(typeof seedPosM === 'function') seedPosM();
     if(GAME_SCAN && typeof recomputeGameScan === 'function') recomputeGameScan();
     refreshDailySnap(); renderActiveMixChips(); buildTabs(); buildStructSel(); buildSel();
     if($('treePanel') && $('treePanel').style.display !== 'none' && typeof renderTreePanel === 'function'){
@@ -1269,6 +1270,7 @@ function renderActiveMixChips(){
     S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
     if(typeof clearTreePreviewState === 'function') clearTreePreviewState();
     savePatches(); savePrefs(); rebuildRepertoire();
+    if(typeof seedPosM === 'function') seedPosM();
     if(GAME_SCAN && typeof recomputeGameScan === 'function') recomputeGameScan();
     if(typeof refreshPgnGrp==='function') refreshPgnGrp();
     if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();
@@ -1978,6 +1980,7 @@ function renderGameScan(syncNote){
       S.activeGids.push(item.gid);
       savePrefs();
       rebuildRepertoire();
+      if(typeof seedPosM === 'function') seedPosM();
       const { conflicts, conflictGids } = findActiveConflicts();
       if(conflictGids.has(item.gid)){
         const c = conflicts.find(x => x.a.gid === item.gid || x.b.gid === item.gid);
@@ -3677,6 +3680,8 @@ $('exportJsonBtn').addEventListener('click',async()=>{
     revlog:REVLOG,
     gapSkip:gapSkipArr,
     daily:(typeof sanitizeDailyStat==='function') ? sanitizeDailyStat(DAILY_STAT) : DAILY_STAT,
+    newCap:getDailyNewCap(),
+    newDay:getRawNewDayObj(),
     prefs:JSON.parse(serializePrefs())
   },null,2);
   const ok = await downloadFile(PROFILE_ID+'-progress-'+new Date().toISOString().slice(0,10)+'.json', content, 'application/json');
@@ -3721,6 +3726,7 @@ $('clearPatchBtn').addEventListener('click',async()=>{
   if(!S.activeGids.length && DATA.length) S.activeGids = [DATA[0].id];
   savePrefs();
   rebuildRepertoire();
+  if(typeof seedPosM === 'function') seedPosM();
   refreshDailySnap();
   if(typeof refreshPgnGrp==='function') refreshPgnGrp();
   if(typeof refreshPgnExpScope==='function') refreshPgnExpScope();

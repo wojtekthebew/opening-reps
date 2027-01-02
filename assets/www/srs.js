@@ -384,6 +384,10 @@ function invalidateDivergingPosOnMoveChange(oldM, newM, forceReset){
     if((samePk && diffMv) || (forceReset && diffMv)){
       const pk = oldC.keys[k];
       if(POS_M[pk]){ delete POS_M[pk]; chM = true; }
+      if(POS_ERR[pk] && (POS_ERR[pk].streak || 0) > 0){
+        POS_ERR[pk].streak = 0;
+        chE = true;
+      }
       const newSan = newC.sans[k];
       if(POS_ERR[pk] && POS_ERR[pk].moves && newSan && POS_ERR[pk].moves[newSan]){
         delete POS_ERR[pk].moves[newSan];
@@ -1136,11 +1140,8 @@ function isEasyOverrideBlocked(lf, now){
   const t = now || Date.now();
   const r = lf.res || null;
   if(b.extPending || b.stageIntroFromPly > 0) return true;
-  if(r && (r.warmup || r.retryCleared || r.sameDayRepeat || r.stageIntroRetry || r.peekConfirm)) return true;
+  if(r && (r.warmup || r.retryCleared || r.stageIntroRetry || r.peekConfirm)) return true;
   if(b.state === 'review'){
-    const bAnchor = Math.max(b.lastRev || 0, b.partialTs || 0);
-    const bSameDay = !!(bAnchor && bAnchor <= 8.64e15 && (bAnchor > t || localDayKey(new Date(bAnchor)) === localDayKey(new Date(t))));
-    if(bSameDay) return true;
     const bIsWarm = !!(b.learnTs && t >= b.learnTs && (t - b.learnTs) < 5 * MIN);
     if(bIsWarm) return true;
     const pAnchor = getReviewPeekAnchor(b);
@@ -1407,15 +1408,17 @@ function seedPosM(){
     ...(hasSc ? LEGACY_SC_DIVERGED_KEYS : []),
     ...(hasDr ? LEGACY_DR_DIVERGED_KEYS : [])
   ]);
-  Object.keys(POS_ERR).forEach(pk=>{
-    if(pk === '_migrated' || !isSafeMapKey(pk) || divergedSkip.has(pk)) return;
-    const e = POS_ERR[pk];
-    if(isPlainObj(e) && (e.streak||0) >= 3 && !hasOwn(POS_M, pk)){
-      const s0 = e.streak >= 5 ? 25 : e.streak >= 4 ? 12 : 6;
-      POS_M[pk] = { ok:e.streak, last:e.lastOk || preTodayTs, bad:0, S:s0 };
-      ch = true;
-    }
-  });
+  if(!POS_M._m38CoreReconciled){
+    Object.keys(POS_ERR).forEach(pk=>{
+      if(pk === '_migrated' || !isSafeMapKey(pk) || divergedSkip.has(pk)) return;
+      const e = POS_ERR[pk];
+      if(isPlainObj(e) && (e.streak||0) >= 3 && !hasOwn(POS_M, pk)){
+        const s0 = e.streak >= 5 ? 25 : e.streak >= 4 ? 12 : 6;
+        POS_M[pk] = { ok:e.streak, last:e.lastOk || preTodayTs, bad:0, S:s0 };
+        ch = true;
+      }
+    });
+  }
   Object.keys(POS_M).forEach(pk=>{
     if(pk === '_m33ScReconciled' || pk === '_m33DrReconciled' || pk === '_m38CoreReconciled' || !isSafeMapKey(pk)) return;
     const e = POS_M[pk];
@@ -1449,7 +1452,7 @@ function seedPosM(){
     POS_M._m33DrReconciled = 1;
     ch = true;
   }
-  if(!POS_M._m38CoreReconciled && typeof CORE_PK_MV !== 'undefined' && CORE_PK_MV && CORE_PK_MV.size > 0){
+  if(typeof CORE_PK_MV !== 'undefined' && CORE_PK_MV && CORE_PK_MV.size > 0){
     Object.keys(POS_M).forEach(pk=>{
       if(pk.startsWith('_') || !isSafeMapKey(pk)) return;
       const e = POS_M[pk];
@@ -1461,8 +1464,10 @@ function seedPosM(){
         ch = true;
       }
     });
-    POS_M._m38CoreReconciled = 1;
-    ch = true;
+    if(!POS_M._m38CoreReconciled){
+      POS_M._m38CoreReconciled = 1;
+      ch = true;
+    }
   }
   if(ch) savePosM();
 }
@@ -1722,7 +1727,7 @@ function isWarmDeferredReview(r, now){
   return !!(r.stageIntroFromPly > 0 && stAnchor > (r.lastRev || 0) && (r.due - stAnchor) <= stepMaxMs);
 }
 function effectiveReviewCap(nowOpt, dueLearnCntOpt, dueRelearnCntOpt){
-  if(typeof S !== 'undefined' && S && S.maxRevDay > 0) return S.maxRevDay;
+  if(typeof S !== 'undefined' && S && typeof S.maxRevDay === 'number' && Number.isFinite(S.maxRevDay) && S.maxRevDay > 0) return Math.max(1, Math.round(S.maxRevDay));
   const now = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
   const eff = effLineSec();
   let learnCnt = (typeof dueLearnCntOpt === 'number' && Number.isFinite(dueLearnCntOpt)) ? dueLearnCntOpt : 0;
@@ -2829,6 +2834,7 @@ function computeOpeningHorizon(group, now){
       }
       const pm = (pmMap && Object.prototype.hasOwnProperty.call(pmMap, pk)) ? pmMap[pk] : null;
       if(pm && typeof pm === 'object' && !Array.isArray(pm) &&
+         (!pm.mv || expMoves.some(mv => pm.mv === moveKeyOf(mv))) &&
          ((typeof pm.ok === 'number' && Number.isFinite(pm.ok) && pm.ok > 0) ||
           (typeof pm.bad === 'number' && Number.isFinite(pm.bad) && pm.bad > 0))){
         practicedCnt++;
