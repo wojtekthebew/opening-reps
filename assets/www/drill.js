@@ -293,12 +293,14 @@ function penalizeIfDirty(){
     const gr = evaluateDrillGrade(S.line, S.plyMissed, S.plyHinted, slowest, recBefore, ankiCfg(), {attemptedCount: Math.max(4, reachedPlies.length), endPly: effEnd, plyFailCnt: S.plyFailCnt, plyHintLevel: S.plyHintLevel});
     let effQ = gr.q;
     if(recBefore.state === 'review' && effQ === 'partial' && remainingUserPlies > 1) effQ = 'again';
-    const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true});
+    const stageIntroMissOnly = !!(recBefore.stageIntroFromPly > 0 && touched.size > 0 && [...touched].every(p => p >= recBefore.stageIntroFromPly));
+    const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true, stageIntroMissOnly});
     S.graded = true;
     S.runSeq = (S.runSeq || 0) + 1;
     S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
-    pushRevlog({ts:Date.now(), id:S.line.id, gid:S.line.gid, q:effQ, zone:gr.zone, st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5, sec:elapsedSec, maxSec:slowest?slowest.sec:0, mp:S.plyMissed?S.plyMissed.size:0, ...(gr.maxFail>=2?{gf:gr.maxFail}:{}), abandoned:1});
-    const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || (effQ === 'partial' && (r.early || r.warmup)));
+    const revFlag = r.stageIntroRetry ? 'si' : (r.warmup ? 'w' : '');
+    pushRevlog({ts:Date.now(), id:S.line.id, gid:S.line.gid, q:effQ, zone:gr.zone, st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5, sec:elapsedSec, maxSec:slowest?slowest.sec:0, mp:S.plyMissed?S.plyMissed.size:0, ...(gr.maxFail>=2?{gf:gr.maxFail}:{}), ...(revFlag?{flag:revFlag}:{}), abandoned:1});
+    const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || r.stageIntroRetry || (effQ === 'partial' && (r.early || r.warmup)) || (effQ === 'again' && r.warmup));
     if(!gr.isHesitation){
       enqueueRetry(S.line.id);
       if(touched.size) S.retryPly[S.line.id] = Math.min(...touched);
@@ -942,6 +944,7 @@ function toggleSpotDrill(forceOn, scopeOpt){
   }
   if(S.workout) exitWorkout(true);
   penalizeIfDirty();
+  if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
   exitSandbox(true); cancelBlitzRun();
   S.mode = 'drill';
   document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
@@ -1290,7 +1293,7 @@ function pickLine(nowOpt){
   if(rHit) return rHit;
   S.isFromRetry = false;
   let reviewDue=lines.filter(l=>!isNew(l) && isDue(l,now));
-  const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap() : null;
+  const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap(now) : null;
   const dkNow = localDayKey(new Date(now));
   const newIdSet = new Set((snap && snap.newIds) || []);
   const snapSet = (!S.subtreeFilter && snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
@@ -1320,7 +1323,7 @@ function pickLine(nowOpt){
   const wsAll = learningWorkingSet(lines, now, 6);
   const ws = learningWorkingSet(reviewDue.filter(l => !newIdSet.has(l.id)), now, 6);
   if(wsAll.totalDueLearn > 6){
-    S.learnFocusNote = 'Learning focus: ' + Math.min(6, wsAll.totalDueLearn) + ' of ' + wsAll.totalDueLearn + ' due';
+    S.learnFocusNote = 'Learning focus: ' + wsAll.wsDueLearn.length + ' of ' + wsAll.totalDueLearn + ' due';
   } else {
     S.learnFocusNote = '';
   }
@@ -1377,6 +1380,7 @@ function pickLine(nowOpt){
   const cfgNow = ankiCfg();
   const isLockedLearnCooldown = l => {
     const r = recOf(l);
+    if(r.due > now && (r.extPending || (typeof isWarmDeferredReview === 'function' && isWarmDeferredReview(r, now)))) return true;
     if(!isLearning(r) || r.due <= now) return false;
     const stArr = r.state === 'relearning' ? cfgNow.relearnSteps : cfgNow.learnSteps;
     const stepMin = stArr[Math.min(r.step || 0, stArr.length - 1)] || 10;
@@ -1613,7 +1617,7 @@ function startLine(fresh, opts){
     S.startReason = '⚔️ Revenge Bounty vs ' + (S.revengeBounty.opponentName || 'Opponent');
   } else if(activeLockPip){
     if(activeLockPip.graded){
-      S.ungradedReplay = false;
+      S.ungradedReplay = keepUngraded;
       S.intro = false;
       S.extIntro = false;
       S.stageIntro = false;
@@ -1636,13 +1640,14 @@ function startLine(fresh, opts){
     S.startReason = '⚡ Spot Drill · '+(S.spotQueue.length+1)+' left';
   } else if(S.mode==='drill'){
     const effEndPre = (typeof effectiveEndPly === 'function') ? effectiveEndPly(L, r) : L.moves.length;
+    const siAnchor = Math.max(r.stageIntroTs || 0, (r.learnTs && !(r.peekTs > 0 && r.peekTs === r.learnTs)) ? r.learnTs : 0);
     if(isNew(L)){
       S.intro=true; S.isFromRetry=false;
       S.stageIntroEndPly = (typeof computeInitialDepthPly === 'function') ? computeInitialDepthPly(L, Date.now()) : L.moves.length;
     } else if(r.extFromPly > 0 && r.extFromPly < L.moves.length){
       S.extIntro=true; S.isFromRetry=false;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
-    } else if(!S.ungradedReplay && !S.isFromRetry && !S.forceFullOnce && r.state === 'review' && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !((r.learnTs || 0) > (r.lastRev || 0))){
+    } else if(!S.ungradedReplay && !S.isFromRetry && !S.forceFullOnce && r.state === 'review' && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !(siAnchor > (r.lastRev || 0))){
       S.stageIntro = true;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
     }
@@ -1675,20 +1680,20 @@ function startLine(fresh, opts){
       }
     } else if(S.startMode==='full'){
       jumpPly=0; S.startReason='';
+    } else if(S.isFromRetry){
+      const rp=S.retryPly[L.id];
+      if(rp!==undefined){
+        jumpPly=Math.max(0, rp-2);
+        S.startReason = jumpPly>0 ? 'Retry before your slip' : (S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : 'Retry check');
+      } else {
+        jumpPly=0;
+        S.startReason = S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : (r.warmupPending ? 'Warm-up check' : 'Retry check');
+      }
     } else if(S.startMode==='branch'){
       if(L.bp>0){ jumpPly=L.bp; S.startReason='⚡ Branch point (move '+(Math.floor(jumpPly/2)+1)+')'; }
     } else {
-      // Clear Smart mode: retry before slip -> graduating check (never skip too deep!) -> auto-skip known moves
-      const rp=S.isFromRetry ? S.retryPly[L.id] : undefined;
-      if(S.isFromRetry){
-        if(rp!==undefined){
-          jumpPly=Math.max(0, rp-2);
-          S.startReason = jumpPly>0 ? 'Retry before your slip' : (S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : 'Retry check');
-        } else {
-          jumpPly=0;
-          S.startReason = S.spotOnly.has(L.id) ? 'Slip retry (schedule kept)' : (r.warmupPending ? 'Warm-up check' : 'Retry check');
-        }
-      } else if(r.state==='learning' || r.state==='relearning' || r.reps===1){
+      // Clear Smart mode: graduating check (never skip too deep!) -> auto-skip known moves
+      if(r.state==='learning' || r.state==='relearning' || r.reps===1){
         const nowSkip = Date.now();
         let firstNonAutoPly = lastUser;
         for(let p = want; p <= lastUser; p += 2){
@@ -2409,7 +2414,7 @@ function finish(){
     const r = ST[S.line.id];
     if(r){
       r.warmupPending = 1;
-      r.learnTs = now; r.modTs = now;
+      r.learnTs = now; r.stageIntroTs = now; r.modTs = now;
       r.due = now + cfg.learnSteps[0] * MIN;
       save();
     }
@@ -2510,13 +2515,14 @@ function finish(){
       );
       const priorCleanCnt = priorClean.length;
       const priorCleanBestSec = priorCleanCnt ? Math.min(...priorClean.map(e => e.sec)) : 0;
-      const nowAllAuto = userPlies.length > 0 && userPlies.every(p => isAutoPos(S.line.keys && S.line.keys[p], nowFinish, S.line.moves && S.line.moves[p]));
+      const fullUserPlies = getUserTurnPlies(S.line);
+      const nowAllAuto = fullUserPlies.length > 0 && fullUserPlies.every(p => isAutoPos(S.line.keys && S.line.keys[p], nowFinish, S.line.moves && S.line.moves[p]));
       const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
       const recBeforeStage = recOf(S.line);
       const stageIntroMissOnly = !!(recBeforeStage.stageIntroFromPly > 0 && fullTouched.size > 0 && [...fullTouched].every(p => p >= recBeforeStage.stageIntroFromPly));
       const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly});
       S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
-      const revFlag = r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.peekConfirm ? 'pk' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : ''))));
+      const revFlag = r.stageIntroRetry ? 'si' : (r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.peekConfirm ? 'pk' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : '')))));
       const revlogIdx = pushRevlog({
         ts:Date.now(), id:S.line.id, gid:S.line.gid, q, zone:gr.zone,
         st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5,
@@ -2536,7 +2542,7 @@ function finish(){
         stageEndPly:effEndFinish, stageUnlocked:!!r.stageUnlocked, stageNextPly:r.stageNextPly||0
       };
       maybeResetSession(Date.now());
-      const countsForSession = !r.warmup && !r.retryCleared && !r.sameDayRepeat && !(r.early && r.before && r.before.state !== 'review');
+      const countsForSession = !r.warmup && !r.stageIntroRetry && !r.retryCleared && !r.sameDayRepeat && !(r.early && r.before && r.before.state !== 'review');
       if(countsForSession) S.sessionStats.done++;
       renderStudyTime();
       const nextWhen = fmtDueOffset(r.due, Date.now(), r.state);
@@ -2547,7 +2553,7 @@ function finish(){
         delete S.retryPly[S.line.id]; delete S.retryLeft[S.line.id]; S.spotOnly.delete(S.line.id);
         const isMatureClean = !r.warmup && !r.retryCleared && !r.peekConfirm && (r.early || (r.state==='review' && (r.reps||0)>=3));
         S.planCollapsed = isMatureClean;
-        shouldAutoNext = isMatureClean && !r.leechHit && !gr.isHesitation;
+        shouldAutoNext = isMatureClean && !r.leechHit && !gr.isHesitation && !r.stageUnlocked;
         if(r.warmup) setMsg((r.state==='review' && !r.extPending && !(r.stageIntroFromPly > 0)) ? 'Warm-up clean — wait 5m after Learn peek for the real review.' : ('Warm-up clean — wait '+cfg.learnSteps[0]+'m for the real lock-in check.'),'ok');
         else if(r.retryCleared) setMsg('Retry cleared — '+cfg.learnSteps[0]+'m full pass next to graduate.','ok');
         else if(r.peekConfirm) setMsg('Peek confirmed - schedule kept ('+fmtInterval(r.ivl)+'), re-check tomorrow.','ok');
@@ -4601,6 +4607,7 @@ function startWorkout(kind, cfg){
     const prevLineCb = S.workout ? S.workout.prevLine : S.line;
     const prevSbEngineOn = (S.workout && S.workout.kind === 'curveball' && typeof S.workout.prevSbEngineOn === 'boolean') ? S.workout.prevSbEngineOn : S.sbEngineOn;
     if(!S.workout) penalizeIfDirty();
+    if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
     if(S.workout) exitWorkout(true);
     exitSandbox(true);
     cancelBlitzRun();
@@ -4771,6 +4778,7 @@ function startWorkout(kind, cfg){
   }
   const prevLine = S.workout ? S.workout.prevLine : S.line;
   if(!S.workout) penalizeIfDirty();
+  if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
   exitSandbox(true);
   cancelBlitzRun();
   if(S.mode !== 'drill'){
@@ -5216,7 +5224,11 @@ function buildFivePipLockInQueue(nowOpt){
 
   // Pips 2..4: Shortest due Core FSRS lines (session-verified trunk skip only!)
   const dueCore = ALL
-    .filter(l => isQueueLine(l) && !isNew(l) && isDue(l, now) && Array.isArray(l.moves) && l.moves.length > 0)
+    .filter(l => {
+      if(!isQueueLine(l) || isNew(l) || !isDue(l, now) || !Array.isArray(l.moves) || !l.moves.length) return false;
+      const rr = recOf(l);
+      return !(rr.extFromPly > 0) && !(rr.stageIntroFromPly > 0);
+    })
     .sort((a, b) => a.moves.length - b.moves.length);
   for(let i = 0; i < dueCore.length && queue.length < 4; i++){
     const l = dueCore[i];
@@ -5277,12 +5289,13 @@ function buildFivePipLockInQueue(nowOpt){
 }
 
 function exitFivePipLockIn(silent){
+  const had = !!S.lockIn;
+  if(had && !silent && typeof penalizeIfDirty === 'function') penalizeIfDirty();
   const prevTab = (S.lockIn && typeof S.lockIn.prevTab === 'number') ? S.lockIn.prevTab : null;
   if(S.lockIn && S.lockIn.timerId){
     clearTimeout(S.lockIn.timerId);
     S.lockIn.timerId = 0;
   }
-  const had = !!S.lockIn;
   S.lockIn = null;
   S.lockInEndPly = 0;
   syncSubRunnerState();

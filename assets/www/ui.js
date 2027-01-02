@@ -42,7 +42,7 @@ function renderPlanArrows(flip, overrideArrows){
     }
     if(!tokens.length){ svg.innerHTML=''; return; }
   } else {
-    const show = !S.sandbox && S.mode!=='blitz' && !S.workout && S.line && S.line.p && Array.isArray(S.line.p.a) && S.showArrows && S.done && (S.planRevealed || S.mode==='learn');
+    const show = !S.sandbox && S.mode!=='blitz' && !S.workout && S.line && S.line.p && Array.isArray(S.line.p.a) && S.showArrows && S.done && S.ply >= S.line.moves.length && (S.planRevealed || S.mode==='learn');
     if(!show){ svg.innerHTML=''; return; }
     tokens = S.line.p.a.filter(tok => typeof tok === 'string' && re.test(tok));
     if(!tokens.length){ svg.innerHTML=''; return; }
@@ -396,7 +396,7 @@ function render(){
     let noteTxt='';
     if(cMap && !S.sandbox && S.mode!=='blitz' && !(S.workout && !S.workout.over)){
       if(S.mode==='learn') noteTxt = cMap[S.ply] || (S.ply>0 ? cMap[S.ply-1] : '') || '';
-      else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro) && cMap[S.ply]) noteTxt = cMap[S.ply];
+      else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro) && !S.done && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
     }
     const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.stageIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
@@ -604,6 +604,11 @@ function render(){
         if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         S.token = (S.token || 0) + 1;
         if(typeof disarmRestartConfirm==='function') disarmRestartConfirm(true);
+        const prevUndo = S.runUndo;
+        const wasUngradedReplay = !!S.ungradedReplay;
+        if(prevUndo && prevUndo.lineId && prevUndo.lineId !== b.line.id && prevUndo.pm && prevUndo.pm.size && typeof restoreUndoLinePm === 'function'){
+          restoreUndoLinePm(prevUndo.lineId, prevUndo.pm, prevUndo.stExisted);
+        }
         if(typeof clearMisclickUndo==='function') clearMisclickUndo(true);
         S.line=b.line; if(S.sel!=='random') S.sel=b.line.id; S.lastId=b.line.id; S.ply=b.nextPly-1;
         S.isFromRetry=false;
@@ -614,6 +619,8 @@ function render(){
         if(b.transposed){ S.misclickUsed=false; S.linePausedMs=0; }
         if(b.transposed || (S.firstWrong && S.firstWrong.ply >= b.nextPly-1)) S.firstWrong=null;
         S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
+        const tgtRec = recOf(b.line);
+        const tgtSiAnchor = Math.max(tgtRec.stageIntroTs || 0, (tgtRec.learnTs && !(tgtRec.peekTs > 0 && tgtRec.peekTs === tgtRec.learnTs)) ? tgtRec.learnTs : 0);
         if(isNew(b.line)){
           S.intro=true; S.extIntro=false; S.ungradedReplay=false;
           S.stageIntroEndPly = (typeof computeInitialDepthPly === 'function') ? computeInitialDepthPly(b.line, Date.now()) : b.line.moves.length;
@@ -621,14 +628,19 @@ function render(){
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
-        } else if(recOf(b.line).extFromPly > 0 && recOf(b.line).extFromPly < b.line.moves.length){
+        } else if(tgtRec.extFromPly > 0 && tgtRec.extFromPly < b.line.moves.length){
           S.intro=false; S.extIntro=true; S.ungradedReplay=false;
           S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
           S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
           S.mistakes=0; S.usedHint=false;
+        } else if(!wasUngradedReplay && tgtRec.state === 'review' && tgtRec.stageIntroFromPly > 0 && tgtRec.stageIntroFromPly < b.line.moves.length && S.ply >= tgtRec.stageIntroFromPly && !(tgtSiAnchor > (tgtRec.lastRev || 0))){
+          S.intro=false; S.extIntro=false; S.stageIntro=true; S.ungradedReplay=false;
+          S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={};
+          S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set();
+          S.mistakes=0; S.usedHint=false;
         } else {
-          S.intro=false; S.extIntro=false; S.ungradedReplay=false;
-          const targetEffEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : S.line.moves.length;
+          S.intro=false; S.extIntro=false; S.ungradedReplay=wasUngradedReplay;
+          const targetEffEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, tgtRec) : S.line.moves.length;
           if(S.ply >= targetEffEnd) S.stageFullOverride = true;
           S.plyMissed = b.transposed ? new Set() : new Set([...S.plyMissed].filter(p=>p<b.nextPly-1));
           S.plyHinted = b.transposed ? new Set() : new Set([...S.plyHinted].filter(p=>p<b.nextPly-1));
@@ -1107,7 +1119,7 @@ function renderDailyBar(){
     bar.style.display='block';
     bar.innerHTML = `<div class="db-done db-cap"><span>Daily new cap (${getNewToday()}/${localCap}) reached · practicing learned</span><button id="dbMoreNewBtn">+3 new today</button></div>`;
     const mb = $('dbMoreNewBtn');
-    if(mb) mb.onclick = () => { addTodayNewBonus(3); showToast('Unlocked +3 new lines for today'); buildTabs(); buildSel(); startLine(true); };
+    if(mb) mb.onclick = () => { penalizeIfDirty(); addTodayNewBonus(3); showToast('Unlocked +3 new lines for today'); buildTabs(); buildSel(); startLine(true); };
     return;
   }
   bar.style.display='block';
@@ -2368,6 +2380,7 @@ function buildFinishCardHtml(){
     '<span class="fc-arrow">→</span>' +
     '<span class="fc-chip '+chipCls(r.state)+'">'+escHtml(fmtStateLabel(r.state, r.ivl))+'</span>';
   if(r.warmup) srsHtml += '<span class="fc-ease">warm-up</span>';
+  else if(r.stageIntroRetry) srsHtml += '<span class="fc-ease">new stage retry · '+ankiCfg().learnSteps[0]+'m (schedule kept)</span>';
   else if(r.retryCleared) srsHtml += '<span class="fc-ease">retry cleared</span>';
   else if(r.peekConfirm) srsHtml += '<span class="fc-ease">1d peek confirm · S '+((r.S||0).toFixed(1))+'d · D '+((r.D||5).toFixed(1))+'</span>';
   else if(r.sameDayRepeat) srsHtml += '<span class="fc-ease">same-day practice</span>';
@@ -2536,6 +2549,7 @@ function wireFinishCardHandlers(idea){
   if($('fcShakyBtn')) $('fcShakyBtn').onclick = () => overrideLastGrade('shaky');
   if($('fcParkBtn')) $('fcParkBtn').onclick = () => {
     const l = S.line; if(!l) return;
+    if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
     PROFILE_TIERS[l.id] = 'extra';
     saveProfileTiers();
     if(typeof dropRetry === 'function') dropRetry(l.id);
@@ -2551,6 +2565,7 @@ function wireFinishCardHandlers(idea){
   };
   if($('fcFixWeakBtn')) $('fcFixWeakBtn').onclick = () => {
     const l = S.line; if(!l || !l.keys) return;
+    if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
     const now = Date.now(), want = l.side==='w'?0:1;
     let best = null;
     for(let k=want; k<l.moves.length; k+=2){
@@ -3684,6 +3699,7 @@ $('clearPatchBtn').addEventListener('click',async()=>{
   if(!patchCount()){ setMsg('No unbaked local edits to revert.',''); render(); return; }
   if(!confirm('Revert all '+patchCount()+' unbaked local edits back to repertoire.js?')) return;
   penalizeIfDirty();
+  if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
   exitSpotDrill(); cancelBlitzRun(); exitSandbox(true); if(typeof exitWorkout==='function') exitWorkout(true);
   if(S.mode==='blitz'){
     S.mode='drill';
@@ -4203,7 +4219,9 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     });
     if($('trDrillSubBtn')) $('trDrillSubBtn').onclick = ()=>{
       if(!validPath.length) return;
-      penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true); if(typeof exitWorkout==='function') exitWorkout(true);
+      penalizeIfDirty();
+      if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
+      exitSpotDrill(); cancelBlitzRun(); exitSandbox(true); if(typeof exitWorkout==='function') exitWorkout(true);
       S.subtreeFilter = {
         path: validPath.slice(),
         label: fmtSubtreeLabel(validPath),
@@ -4857,6 +4875,7 @@ function buildStatsWorkoutPbHtml(){
     panel.querySelectorAll('button[data-st-drill]').forEach(b=>{
       b.onclick = ()=>{ const m=mistakes[+b.dataset.stDrill]; if(m){
         penalizeIfDirty();
+        if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
         panel.style.display='none'; btn.classList.remove('on');
         if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         exitSandbox(true); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
