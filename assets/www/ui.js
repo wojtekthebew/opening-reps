@@ -4709,7 +4709,10 @@ function buildStatsWorkoutPbHtml(){
     const dp = dailyProgress();
     const cap = getDailyNewCap(), effCap = effectiveNewCap(), newUsed = getNewToday();
     const dueTot = queueDueReviews(now).length;
-    const throttleNote = effCap < cap ? (effCap===0 ? (' (paused: '+dueTot+' due)') : (' (throttled: '+dueTot+' due)')) : '';
+    const throttleWhy = (learnCnt >= 6 && dueTot <= 30)
+      ? (learnCnt + ' learning')
+      : ((learnCnt >= 6 && dueTot > 30) ? (dueTot + ' due, ' + learnCnt + ' learning') : (dueTot + ' due'));
+    const throttleNote = effCap < cap ? (effCap===0 ? (' (paused: '+throttleWhy+')') : (' (throttled: '+throttleWhy+')')) : '';
     const activeUserMoves = new Map();
     activeLines.forEach(l=>{
       if(!l || !Array.isArray(l.keys) || !Array.isArray(l.moves)) return;

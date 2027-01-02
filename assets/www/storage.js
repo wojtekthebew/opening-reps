@@ -2028,11 +2028,13 @@ function getTodayNewBonus(nowOpt){
   return (DAILY_STAT && DAILY_STAT.bonusDay === localDayKey(new Date(now))) ? Math.max(0, +DAILY_STAT.bonusNew || 0) : 0;
 }
 function addTodayNewBonus(n=3){
-  const dk = localDayKey();
+  const now = Date.now(), dk = localDayKey(new Date(now));
   if(DAILY_STAT.bonusDay !== dk){ DAILY_STAT.bonusDay = dk; DAILY_STAT.bonusNew = 0; }
-  DAILY_STAT.bonusNew = Math.min(30, (DAILY_STAT.bonusNew || 0) + n);
-  DAILY_STAT.bypassDay = dk;
-  refreshDailySnap();
+  const curEff = (typeof effectiveNewCap === 'function') ? effectiveNewCap(now) : getDailyNewCap();
+  const curAuto = Math.max(0, curEff - (DAILY_STAT.bonusNew || 0));
+  const targetEff = Math.max(curEff, getNewToday(now)) + n;
+  DAILY_STAT.bonusNew = Math.min(30, Math.max(0, targetEff - curAuto));
+  refreshDailySnap(now);
 }
 
 // ======================= APP STATE =======================

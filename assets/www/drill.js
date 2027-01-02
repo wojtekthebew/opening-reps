@@ -1296,20 +1296,21 @@ function pickLine(nowOpt){
   const snap = (TABS[S.tab]&&TABS[S.tab].isDueTab) ? ensureDailySnap(now) : null;
   const dkNow = localDayKey(new Date(now));
   const newIdSet = new Set((snap && snap.newIds) || []);
-  const snapSet = (!S.subtreeFilter && snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
+  const snapSet = (!S.subtreeFilter && S.struct === 'all' && snap && DAILY_STAT.bypassDay !== dkNow) ? new Set([...(snap.ids || []), ...(snap.newIds || [])]) : null;
   if(snapSet){
     const allDueLearn = lines.filter(l => !isNew(l) && isDue(l, now) && isNewLearning(recOf(l)));
     reviewDue = reviewDue.filter(l => snapSet.has(l.id) || recOf(l).state === 'relearning' || !!recOf(l).extPending);
     const scopeAll = (TABS[S.tab] && TABS[S.tab].isDueTab)
       ? ALL.filter(l => isQueueLine(l) && passStruct(l) && passSubtree(l))
       : lines;
-    const snapHasOpenWork = reviewDue.some(l => snapSet.has(l.id)) || scopeAll.some(l => snapSet.has(l.id) && !isNew(l) && isNewLearning(recOf(l)));
+    const snapActiveLearnLines = scopeAll.filter(l => snapSet.has(l.id) && !isNew(l) && isNewLearning(recOf(l)));
+    const snapHasOpenWork = reviewDue.some(l => snapSet.has(l.id)) || snapActiveLearnLines.length > 0;
     if(snapHasOpenWork){
-      const snapDueLearnCnt = reviewDue.filter(l => isNewLearning(recOf(l))).length;
-      const openSlots = Math.min(6, allDueLearn.length) - snapDueLearnCnt;
+      const openSlots = Math.max(0, 6 - snapActiveLearnLines.length);
       if(openSlots > 0){
         const rolledDueLearn = allDueLearn.filter(l => !snapSet.has(l.id));
-        const fill = learningWorkingSet(rolledDueLearn, now, openSlots).wsDueLearn;
+        const nonSisRolled = rolledDueLearn.filter(l => !snapActiveLearnLines.some(a => isSisterLine(l, a)));
+        const fill = nonSisRolled.length ? learningWorkingSet(nonSisRolled, now, openSlots).wsDueLearn : [];
         const have = new Set(reviewDue.map(l => l.id));
         for(let i = 0; i < fill.length; i++){
           if(!have.has(fill[i].id)){
@@ -1369,7 +1370,7 @@ function pickLine(nowOpt){
   if(newNonSister.length) newPool = newNonSister;
   const isDueTab = !!(TABS[S.tab] && TABS[S.tab].isDueTab);
   const localEffCap = tabLocalNewCap(S.tab, now);
-  const newCap = snap ? Math.min(localEffCap, snap.newAllow) : localEffCap;
+  const newCap = snapSet ? Math.min(localEffCap, snap.newAllow) : localEffCap;
   const budgetOk = !isDueTab || !overBudget();
   if(newPool.length>0 && getNewToday(now)<newCap && budgetOk){
     const isMixed = !!(TABS[S.tab] && (TABS[S.tab].isDueTab || S.tab === TABS.length - 1));
@@ -2565,6 +2566,9 @@ function finish(){
         if(r.before.state !== 'review' && r.state === 'review'){
           S.sessionStats.lockedIn++;
           toastMsg = 'Locked in: '+S.line.n+' → '+nextWhen;
+          if(typeof DAILY_STAT !== 'undefined' && DAILY_STAT && DAILY_STAT.snap && DAILY_STAT.snap.newAllow === 0 && typeof effectiveNewCap === 'function' && effectiveNewCap(nowFinish) > 0 && typeof refreshDailySnap === 'function'){
+            refreshDailySnap(nowFinish);
+          }
         }
       } else {
         enqueueRetry(S.line.id);

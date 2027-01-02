@@ -302,14 +302,28 @@ function reconcileAutoSnapCap(nowOpt){
   if(DAILY_STAT.day !== dk || DAILY_STAT.bypassDay === dk) return false;
   if(typeof S !== 'undefined' && S && S.maxRevDay > 0) return false;
   if(typeof ALL === 'undefined' || !Array.isArray(ALL) || !ALL.length) return false;
-  if(typeof effectiveReviewCap !== 'function' || typeof ensureDailySnap !== 'function') return false;
+  if(typeof effectiveReviewCap !== 'function' || typeof refreshDailySnap !== 'function') return false;
+  const sn = DAILY_STAT.snap;
+  const rollover = (typeof nextStudyDayStart === 'function') ? nextStudyDayStart(now) : (now + DAY);
+  const byId = new Map(ALL.map(l => [l.id, l]));
   const allDue = queueDueReviews(now);
+  const dueIds = new Set(allDue.map(l => l.id));
   const dueLearnCnt = allDue.filter(l => isNewLearning(recOf(l))).length;
   const dueRelearnCnt = allDue.filter(l => recOf(l).state === 'relearning').length;
-  const cap = effectiveReviewCap(now, dueLearnCnt, dueRelearnCnt);
-  if((DAILY_STAT.snap.revIds || []).length > cap){
-    DAILY_STAT.snap = null;
-    ensureDailySnap(now);
+  let pendLearnCnt = 0, pendRelearnCnt = 0;
+  (sn.ids || []).forEach(id => {
+    if(dueIds.has(id)) return;
+    const l = byId.get(id);
+    if(!l || !isQueueLine(l) || isNew(l)) return;
+    const r = recOf(l);
+    if(r.due > now && r.due < rollover){
+      if(isNewLearning(r)) pendLearnCnt++;
+      else if(r.state === 'relearning') pendRelearnCnt++;
+    }
+  });
+  const cap = effectiveReviewCap(now, dueLearnCnt + pendLearnCnt, dueRelearnCnt + pendRelearnCnt);
+  if((sn.revIds || []).length > cap){
+    refreshDailySnap(now);
     return true;
   }
   return false;
@@ -1544,23 +1558,27 @@ function effectiveNewCap(nowOpt){
   const dueArr=queueDueReviews(now), dueIds=new Set(dueArr.map(l=>l.id));
   const dayStart = studyDayStart(now);
   let workedRev=0;
-  if(DAILY_STAT && DAILY_STAT.day===localDayKey(new Date(now)) && DAILY_STAT.snap && DAILY_STAT.snap.v===6){
-    const sn=DAILY_STAT.snap, newSet=new Set(sn.newIds||[]), byId=new Map(ALL.map(l=>[l.id,l])), seen=new Set();
+  const hasSnap = !!(DAILY_STAT && DAILY_STAT.day===localDayKey(new Date(now)) && DAILY_STAT.snap && DAILY_STAT.snap.v===6);
+  const sn = hasSnap ? DAILY_STAT.snap : null;
+  const newSet = new Set(sn && sn.newIds ? sn.newIds : []);
+  const seen = new Set();
+  if(sn){
+    const byId=new Map(ALL.map(l=>[l.id,l]));
     (sn.ids||[]).forEach(id=>{
       if(seen.has(id) || newSet.has(id) || dueIds.has(id)) return;
       seen.add(id);
       const l=byId.get(id);
       if(l && isQueueLine(l) && !isNew(l)) workedRev++;
     });
-    ALL.forEach(l=>{
-      if(!l || seen.has(l.id) || newSet.has(l.id) || dueIds.has(l.id) || !isQueueLine(l) || isNew(l)) return;
-      const r=recOf(l);
-      if(r.lastRev >= dayStart && r.lastRev <= now){
-        seen.add(l.id);
-        workedRev++;
-      }
-    });
   }
+  ALL.forEach(l=>{
+    if(!l || seen.has(l.id) || newSet.has(l.id) || dueIds.has(l.id) || !isQueueLine(l) || isNew(l)) return;
+    const r=recOf(l);
+    if(r.lastRev >= dayStart && r.lastRev <= now){
+      seen.add(l.id);
+      workedRev++;
+    }
+  });
   const dueRev=dueArr.length + workedRev;
   const learnCutoff = now - 7 * DAY;
   const globalLearning = ALL.filter(l => {
@@ -1686,7 +1704,8 @@ function reviewPriority(l, now){
   return (1 - R) * 10 + Math.min(4, r.lapses || 0) * 0.6 + ((r.D || 5) - 5) * 0.25 + gameBoost + errBoost;
 }
 function effLineSec(){
-  const base = Math.max(30, Math.min(120, DAILY_STAT.avgSec || 50));
+  const rawAvg = (typeof DAILY_STAT !== 'undefined' && DAILY_STAT && typeof DAILY_STAT.avgSec === 'number' && Number.isFinite(DAILY_STAT.avgSec) && DAILY_STAT.avgSec > 0) ? DAILY_STAT.avgSec : 50;
+  const base = Math.max(30, Math.min(120, rawAvg));
   return Math.max(55, Math.round(base * 1.45));
 }
 
@@ -1757,7 +1776,7 @@ function pickBacklogReviews(dueRevList, cap, now){
       ? Math.max(0, (t - anchorTs) / DAY)
       : (r.due ? Math.max(0, (t - (r.due - refIvl * DAY)) / DAY) : refIvl);
     const R = fsrsR(elapsed, curS);
-    if(R < 0.65) drain.push({ l, r, curS, R });
+    if(!(r.partialTs || r.extPending) && R < 0.65) drain.push({ l, r, curS, R });
     else rescue.push({ l, r, curS, R });
   }
   rescue.sort((a, b) => {
@@ -1774,7 +1793,7 @@ function pickBacklogReviews(dueRevList, cap, now){
     const sb = otbB + fanB * 0.5 + Math.min(10, b.curS) * 0.2 - ((b.r.D || 5) - 5) * 0.3;
     return sb - sa;
   });
-  const drainTarget = Math.min(drain.length, Math.max(3, Math.floor(cap * 0.20)));
+  const drainTarget = Math.min(drain.length, cap, cap >= 4 ? Math.max(3, Math.floor(cap * 0.20)) : Math.floor(cap * 0.20));
   const rescueTarget = Math.min(rescue.length, Math.max(0, cap - drainTarget));
   const picked = [];
   const pickedIds = new Set();
@@ -1840,12 +1859,13 @@ function refreshDailySnap(nowOpt){
   const dueRelearn=allDue.filter(l=>recOf(l).state==='relearning').sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueRev=allDue.filter(l=>!isLearning(recOf(l))).sort((a,b)=>reviewPriority(b,now)-reviewPriority(a,now));
   const dueLearn=allDue.filter(l=>isNewLearning(recOf(l)));
-  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : effectiveReviewCap(now, dueLearn.length, dueRelearn.length);
+  const pendingLearnCount=pendingIds.filter(id=>isNewLearning(recOf(byId.get(id)))).length;
+  const pendingRelearnCount=pendingIds.filter(id=>recOf(byId.get(id)).state==='relearning').length;
+  const hardMax=(S.maxRevDay > 0) ? S.maxRevDay : effectiveReviewCap(now, dueLearn.length + pendingLearnCount, dueRelearn.length + pendingRelearnCount);
   const dueRelearnRevIds=dueRelearn.filter(l=>oldRevSet.has(l.id)).map(l=>l.id);
   const remRevCap=Math.max(0, hardMax - doneRevCount - pendingRevIds.length - dueRelearnRevIds.length);
   const availDueRev=dueRev.filter(l=>!pendingRevIds.includes(l.id));
   const pickedRev=pickBacklogReviews(availDueRev, remRevCap, now);
-  const pendingLearnCount=pendingIds.filter(id=>isNewLearning(recOf(byId.get(id)))).length;
   const learnCap=Math.max(0, 6 - pendingLearnCount);
   const ws=learnCap > 0 ? learningWorkingSet(allDue, now, learnCap) : { wsIds: new Set(), totalDueLearn: dueLearn.length, wsDueLearn: [] };
   const pickedLearn=dueLearn.filter(l=>ws.wsIds.has(l.id));
@@ -2365,9 +2385,16 @@ function computeDueForecast7d(coreLines, now){
   }
   const rawCap = (typeof S !== 'undefined' && S && typeof S.maxRevDay !== 'boolean') ? Number(S.maxRevDay) : 0;
   const hasCap = Number.isFinite(rawCap) && rawCap > 0;
+  const badAvg = typeof DAILY_STAT !== 'undefined' && DAILY_STAT && DAILY_STAT.avgSec !== undefined && DAILY_STAT.avgSec !== null &&
+    (typeof DAILY_STAT.avgSec === 'boolean' || !Number.isFinite(Number(DAILY_STAT.avgSec)));
+  const badBud = typeof S !== 'undefined' && S && S.budgetMin !== undefined && S.budgetMin !== null &&
+    (typeof S.budgetMin === 'boolean' || !Number.isFinite(Number(S.budgetMin)) || Number(S.budgetMin) <= 0);
   const bSec = budgetSec(), lSec = effLineSec();
-  const rawBud = (Number.isFinite(bSec) && bSec > 0 && Number.isFinite(lSec) && lSec > 0)
-    ? Math.floor(bSec / lSec) : 20;
+  const rawBud = (badAvg || badBud)
+    ? 20
+    : ((typeof effectiveReviewCap === 'function')
+      ? effectiveReviewCap(t)
+      : ((Number.isFinite(bSec) && bSec > 0 && Number.isFinite(lSec) && lSec > 0) ? Math.floor(bSec / lSec) : 20));
   const ceiling = hasCap ? Math.max(1, Math.round(rawCap)) : Math.max(1, rawBud);
   const ceilingMode = hasCap ? 'cap' : 'budget';
   let maxCount = 0;
