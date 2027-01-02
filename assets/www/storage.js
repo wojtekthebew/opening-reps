@@ -972,11 +972,10 @@ function recTs(r){
   if(!isPlainObj(r)) return 0;
   const posNum = x => (typeof x === 'number' && Number.isFinite(x) && x > 0) ? x : 0;
   const mt = posNum(r.modTs);
-  if(mt > 0) return mt;
   const due = posNum(r.due), ivl = posNum(r.ivl);
-  const inf = (due > 0 && (r.state==='learning'||r.state==='relearning') && ivl > 0 && ivl < 1)
+  const inf = (mt === 0 && due > 0 && (r.state==='learning'||r.state==='relearning') && ivl > 0 && ivl < 1)
     ? Math.max(0, due - ivl * DAY) : 0;
-  return Math.max(posNum(r.lastRev), posNum(r.learnTs), posNum(r.peekTs), posNum(r.stageIntroTs), posNum(r.partialTs), inf);
+  return Math.max(mt, posNum(r.lastRev), posNum(r.learnTs), posNum(r.peekTs), posNum(r.stageIntroTs), posNum(r.partialTs), mt > 0 ? 0 : inf);
 }
 function isNewerRec(v, cur){
   if(!isValidStRec(v)) return false;
@@ -2100,7 +2099,7 @@ let S={
   workout:null,
   comboStreak:0, boardFlashTimer:0,
   sub:null,
-  inRewindPhase:false, rewindTimer:0, rewindSlipPly:-1, rewindEndPly:0, rewindClean:true, rewindSavedFinish:null,
+  inRewindPhase:false, rewindTimer:0, rewindSlipPly:-1, rewindEndPly:0, rewindClean:true, rewindGuided:false, rewindSavedFinish:null,
   lockIn:null, ghostDuel:null, revengeBounty:null, lastOwnSharedCode:''
 };
 
@@ -2320,11 +2319,34 @@ async function applySavePayload(raw){
     gapSkipChanged = GAP_SKIP.size > 0;
   }
 
+  const dkToday = localDayKey();
+  const curHasTodaySnap = !!(DAILY_STAT && DAILY_STAT.day === dkToday && DAILY_STAT.snap && DAILY_STAT.snap.v === 6);
+  const unionTodaySnaps = (sA, sB) => {
+    const a = (sA && sA.v === 6) ? sA : null;
+    const b = (sB && sB.v === 6) ? sB : null;
+    if(!a && !b) return null;
+    const uniq = (x, y) => [...new Set([...(Array.isArray(x) ? x : []), ...(Array.isArray(y) ? y : [])])];
+    return sanitizeDailyStat({
+      day: dkToday,
+      snap: {
+        v: 6,
+        ids: uniq(a && a.ids, b && b.ids),
+        revIds: uniq(a && a.revIds, b && b.revIds),
+        newIds: uniq(a && a.newIds, b && b.newIds),
+        newAllow: Math.max((a && a.newAllow) || 0, (b && b.newAllow) || 0),
+        rolled: Math.max((a && a.rolled) || 0, (b && b.rolled) || 0),
+        rolledRev: Math.max((a && a.rolledRev) || 0, (b && b.rolledRev) || 0),
+        rolledLearn: Math.max((a && a.rolledLearn) || 0, (b && b.rolledLearn) || 0)
+      }
+    }).snap || null;
+  };
   let updateDaily = false, nextDaily = DAILY_STAT;
   if(isPlainObj(obj.daily)){
     const incD = sanitizeDailyStat(obj.daily);
+    const incHasTodaySnap = !!(incD.day === dkToday && incD.snap && incD.snap.v === 6);
     if(replacing){
       nextDaily = incD;
+      if(!incHasTodaySnap) nextDaily.snap = null;
     } else {
       const curD = sanitizeDailyStat(DAILY_STAT);
       const mergedD = Object.assign({}, curD);
@@ -2342,11 +2364,19 @@ async function applySavePayload(raw){
         mergedD.bonusNew = Math.max(curD.bonusNew || 0, incD.bonusNew || 0);
       }
       if((existingCnt === 0 || !curD.day || incD.day > curD.day || (incD.day === curD.day && curD.avgSec === 50 && incD.avgSec !== 50)) && incD.avgSec >= 30) mergedD.avgSec = incD.avgSec;
+      if(!mergedD.day || (incD.day && incD.day > mergedD.day)) mergedD.day = incD.day;
+      if(curHasTodaySnap || incHasTodaySnap){
+        mergedD.day = dkToday;
+        mergedD.snap = unionTodaySnaps(curHasTodaySnap ? curD.snap : null, incHasTodaySnap ? incD.snap : null);
+      } else {
+        mergedD.snap = null;
+      }
       nextDaily = mergedD;
     }
     updateDaily = true;
   } else if(replacing){
     nextDaily = sanitizeDailyStat({});
+    nextDaily.snap = null;
     updateDaily = true;
   }
 
@@ -2422,7 +2452,17 @@ async function applySavePayload(raw){
       const incN = finiteNonNeg(obj.newDay.count);
       if(incN !== null){
         setNewDayCount(obj.newDay.date, replacing ? incN : Math.max(getNewToday(), incN));
+      } else if(replacing || existingCnt === 0){
+        if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
+        if(typeof clearPendingStore === 'function') clearPendingStore(PROFILE_ID, 'newDay');
+        if(typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
+        try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
       }
+    } else if(replacing || existingCnt === 0){
+      if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
+      if(typeof clearPendingStore === 'function') clearPendingStore(PROFILE_ID, 'newDay');
+      if(typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
+      try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
     }
   }
   if(updatePrefs){
@@ -2495,7 +2535,9 @@ async function applySavePayload(raw){
       reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
       didRebuild = true;
     }
-    DAILY_STAT.snap = null; saveDailyStat();
+    const savedTodaySnap1 = (updateDaily && DAILY_STAT && DAILY_STAT.day === localDayKey() && DAILY_STAT.snap && DAILY_STAT.snap.v === 6) ? DAILY_STAT.snap : null;
+    DAILY_STAT.snap = null;
+    saveDailyStat();
     S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
     migratePosKeysForLegalEp();
     seedPosM();
@@ -2504,6 +2546,11 @@ async function applySavePayload(raw){
     flushDirtyStorageNow();
     await persistRepertoireToDisk();
     if(PROFILE_ID !== reqPid) return false;
+    if(savedTodaySnap1){
+      DAILY_STAT.snap = savedTodaySnap1;
+      if(typeof refreshDailySnap === 'function') refreshDailySnap();
+      saveDailyStat();
+    }
   } else {
     if(updatePrefs || replacing || updateTiers){
       if(updatePrefs || replacing){
@@ -2518,11 +2565,18 @@ async function applySavePayload(raw){
         didRebuild = true;
       }
     }
-    DAILY_STAT.snap = null; saveDailyStat();
+    const savedTodaySnap2 = (updateDaily && DAILY_STAT && DAILY_STAT.day === localDayKey() && DAILY_STAT.snap && DAILY_STAT.snap.v === 6) ? DAILY_STAT.snap : null;
+    DAILY_STAT.snap = null;
+    saveDailyStat();
     S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();
     migratePosKeysForLegalEp();
     seedPosM();
     if(typeof migrateSt38 === 'function') migrateSt38();
+    if(savedTodaySnap2){
+      DAILY_STAT.snap = savedTodaySnap2;
+      if(typeof refreshDailySnap === 'function') refreshDailySnap();
+      saveDailyStat();
+    }
   }
   if(!didRebuild){
     if(typeof recomputeGameScan === 'function' && (gapSkipChanged || (typeof GAME_CACHE !== 'undefined' && GAME_CACHE && Array.isArray(GAME_CACHE.games) && GAME_CACHE.games.length > 0))){

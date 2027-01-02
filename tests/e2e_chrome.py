@@ -13,7 +13,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 WWW_DIR = os.environ.get("OPENING_REPS_WWW", str(Path(__file__).resolve().parent.parent / "assets" / "www"))
-BACKUP_PATH = os.environ.get("OPENING_REPS_BACKUP", "")
+BACKUP_PATH = os.environ.get("OPENING_REPS_BACKUP") or str(Path(__file__).resolve().parent / "fixtures" / "progress-v37-day2b.json")
 
 
 def load_app_csp():
@@ -4244,10 +4244,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         """() => {
             const now = Date.now();
             const l0 = ALL.find(isQueueLine);
-            ST = { [l0.id]: { reps: 5, ivl: 14, S: 14.5, D: 4.8, ease: 2.5, due: now + 14*DAY, lastRev: now - 1000, lapses: 0, s: 4, state: 'review', step: 0, seen: 1 } };
+            const dk = localDayKey(new Date(now));
+            const peekStamp = now - 25 * 60 * 1000;
+            ST = { [l0.id]: { reps: 5, ivl: 14, S: 14.5, D: 4.8, ease: 2.5, due: now + 14*DAY, lastRev: now - 1000, lapses: 0, s: 4, state: 'review', step: 0, seen: 1, m38: 1, depthPly: 6, stageIntroFromPly: 6, partialConfirmRetry: 1, peekTs: peekStamp } };
+            setDailyNewCap(11);
+            setNewDayCount(dk, 4);
             GAP_SKIP = new Set(['w|syn_gap_key']);
             DAILY_STAT.streak = 7;
-            DAILY_STAT.lastGoalDay = localDayKey(new Date(now));
+            DAILY_STAT.lastGoalDay = dk;
             S.haptics = false;
             if (!S.anki || typeof S.anki !== 'object') S.anki = {};
             S.anki.loadBalance = true;
@@ -4272,12 +4276,14 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             return {
                 raw,
                 l0Id: l0.id,
+                peekStamp,
                 v: decoded.v,
                 woKeyCnt: Object.keys(WORKOUT_REC).length,
                 noGameCache: !('gameCache' in decoded),
                 noWorkoutRec: !('workoutRec' in decoded) && !('workout' in decoded) && m3Keys.every(k => !(k in decoded)) && m4Keys.every(k => !(k in decoded)),
                 hasGapSkip: Array.isArray(decoded.gapSkip) && decoded.gapSkip.includes('w|syn_gap_key'),
                 hasDaily: decoded.daily && decoded.daily.streak === 7,
+                hasNewMeta: decoded.newCap === 11 && decoded.newDay && decoded.newDay.date === dk && decoded.newDay.count === 4,
                 hasPrefs: decoded.prefs && decoded.prefs.haptics === false && decoded.prefs.anki?.loadBalance === true
             };
         }"""
@@ -4314,8 +4320,11 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
     page.wait_for_selector("#board .sq", timeout=10000)
     page.wait_for_timeout(300)
     after = page.evaluate(
-        """(l0Id) => ({
+        """([l0Id, peekStamp]) => ({
             hasRec: !!(ST[l0Id] && ST[l0Id].reps === 5 && ST[l0Id].ivl === 14),
+            hasV40Fields: !!(ST[l0Id] && ST[l0Id].m38 === 1 && ST[l0Id].depthPly === 6 && ST[l0Id].stageIntroFromPly === 6 && ST[l0Id].partialConfirmRetry === 1 && ST[l0Id].peekTs === peekStamp),
+            newCapAfter: getDailyNewCap(),
+            newTodayAfter: getNewToday(),
             hasGap: GAP_SKIP.has('w|syn_gap_key'),
             streak: DAILY_STAT.streak,
             haptics: S.haptics,
@@ -4325,7 +4334,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             woM3ZeroAfterImp: WORKOUT_REC.trRuns === 0 && WORKOUT_REC.trColdBest === 0 && WORKOUT_REC.pqRuns === 0 && WORKOUT_REC.pqPctBest === 0 && WORKOUT_REC.shRuns === 0 && WORKOUT_REC.shBlindBest === 0,
             woM4ZeroAfterImp: WORKOUT_REC.cbRuns === 0 && WORKOUT_REC.cbHeldBest === 0 && WORKOUT_REC.cbBestCp === 0 && WORKOUT_REC.wuRuns === 0 && WORKOUT_REC.wuBestSec === 0 && WORKOUT_REC.wuStreak === 0 && WORKOUT_REC.wuLastDay === ''
         })""",
-        enc["l0Id"],
+        [enc["l0Id"], enc["peekStamp"]],
     )
     ok = (
         enc["v"] == 4
@@ -4334,6 +4343,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and enc["noWorkoutRec"]
         and enc["hasGapSkip"]
         and enc["hasDaily"]
+        and enc["hasNewMeta"]
         and enc["hasPrefs"]
         and wo_reloaded["runs"] == 3
         and wo_reloaded["blitz"] == 7
@@ -4357,6 +4367,9 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and wo_reloaded["wuLastDay"] == "2026-12-29"
         and imp_ok is True
         and after["hasRec"]
+        and after["hasV40Fields"]
+        and after["newCapAfter"] == 11
+        and after["newTodayAfter"] == 4
         and after["hasGap"]
         and after["streak"] == 7
         and after["haptics"] is False
@@ -4372,7 +4385,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
         and not req_failed
     )
     if not ok:
-        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},woK:{enc['woKeyCnt']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} lichess_api={lichess_api_reqs} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
+        msg = f"FAIL [REPS_V4 round-trip]: enc_meta={{v:{enc['v']},woK:{enc['woKeyCnt']},noGC:{enc['noGameCache']},noWR:{enc['noWorkoutRec']},gs:{enc['hasGapSkip']},d:{enc['hasDaily']},nm:{enc['hasNewMeta']},p:{enc['hasPrefs']}}} wo_reloaded={wo_reloaded} imp={imp_ok} after={after} lichess_api={lichess_api_reqs} errors={errors} bad_http={bad_http} console_errs={console_errs} req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -4380,7 +4393,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
             context.close()
             raise AssertionError(msg)
     else:
-        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/gapSkip/daily/prefs, persisted WORKOUT_REC (all 32 keys incl. M3+M4 PBs & negative cbBestCp) locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
+        print(f"  PASS: Isolated synthetic REPS_V4 round-trip & reload persisted ST/v40 fields/newCap/newDay/gapSkip/daily/prefs, persisted WORKOUT_REC (all 32 keys incl. M3+M4 PBs & negative cbBestCp) locally across reload, and excluded gameCache/workoutRec ({after}, wo_reloaded={wo_reloaded})")
     context.close()
 
 
@@ -5324,10 +5337,208 @@ def run_phase3_rivalry_check(browser, base_url, failures=None):
     context.close()
 
 
+def run_v40_phase1_e2e_check(browser, base_url, failures=None):
+    print("\n=== Chrome E2E v40 Phase 1 (Finish Card CTAs, Due Compare, #trHereBtn, Overlay Close, Coarse >=44px) ===")
+    errors = []
+    bad_http = []
+    console_errs = []
+    req_failed = []
+    lichess_api_reqs = []
+
+    def check(label, cond, detail=""):
+        if cond:
+            print(f"  PASS: {label}")
+        else:
+            msg = f"FAIL [v40 Phase 1]: {label} ({detail})"
+            print(f"  {msg}")
+            if failures is not None:
+                failures.append(msg)
+            else:
+                raise AssertionError(msg)
+
+    # 1. Phone viewport 390x844
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("dialog", lambda d: d.accept())
+
+    page.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(120)
+
+    fc_res = page.evaluate("""() => {
+        const now = Date.now();
+        const core = ALL.filter(isQueueLine);
+        const longCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 10) || core[0];
+        // A. Staged badge on Finish Card
+        ST[longCore.id] = { state:'review', reps:4, ivl:6, S:6, D:5.0, due:now + 2*DAY, lastRev:now - DAY, seen:1, depthPly:6, stageIntroFromPly:6 };
+        S.mode = 'drill'; S.line = longCore; S.done = true; S.graded = true; S.sandbox = false;
+        S.lastFinish = { mode:'drill', line:longCore, before:{ state:'review', ivl:6, S:6, D:5.0 }, res:{ ...ST[longCore.id], stageEndPly:6 }, elapsedSec:8, cleanCnt:3, totalUser:3, q:'good', highlights:[], newAuto:0, stageEndPly:6 };
+        const stagedHtml = buildFinishCardHtml();
+        const hasStagedBadge = stagedHtml.includes('Stage') && stagedHtml.includes('ply ');
+
+        // B. Peek 1d confirm hides #fcEasyBtn
+        ST[longCore.id] = { state:'review', reps:5, ivl:10, S:10, D:5.0, lapses:1, due:now - DAY, lastRev:now - 11*DAY, peekTs:now - 30*MIN, learnTs:now - 30*MIN, seen:1 };
+        const rPeek = gradeAnki(longCore, 'good', { now, totalUser: 5, acc: 1.0 });
+        S.lastFinish = { mode:'drill', line:longCore, before:rPeek.before, res:rPeek, elapsedSec:8, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+        const peekHtml = buildFinishCardHtml();
+        const peekHidesEasy = !peekHtml.includes('id="fcEasyBtn"') && peekHtml.includes('1d peek confirm');
+
+        // C. Collapse / stubborn Finish Card shows #fcParkBtn, #fcRepairBtn, #fcWalkthroughBtn, #fcLearnSlipBtn, #fcCompareBtn
+        let cmpLine = longCore;
+        let confObj = { kind:'sister', hubPk:'', side:longCore.side, moveKeyA:'', moveKeyB:'', sisOpp:'d5' };
+        for (const l of core) {
+            const up = getUserTurnPlies(l);
+            if (!ACTIVE_POS_INDEX || !ACTIVE_POS_INDEX[l.side]) continue;
+            for (const p of up) {
+                if (p < 1) continue;
+                const hub = l.keys[p - 1];
+                const ents = ACTIVE_POS_INDEX[l.side].get(hub) || [];
+                const oe = ents.find(e => e && e.san !== l.sans[p - 1] && Array.isArray(e.lines) && e.lines.some(x => x && x.l && x.l.id !== l.id && isActiveLine(x.l) && x.l.gid === l.gid));
+                if (oe) {
+                    cmpLine = l;
+                    confObj = { kind:'sister', hubPk:hub, side:l.side, moveKeyA:moveKeyOf(l.moves[p - 1]), moveKeyB:moveKeyOf(oe.move), sisOpp:oe.san };
+                    break;
+                }
+            }
+            if (confObj.hubPk) break;
+        }
+        REVLOG.push({ ts: now - 1000, id: cmpLine.id, gid: cmpLine.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 3 });
+        REVLOG.push({ ts: now - 500, id: cmpLine.id, gid: cmpLine.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 3 });
+        S.line = cmpLine;
+        ST[cmpLine.id] = { state:'review', reps:4, ivl:5, S:5, D:7.0, lapses:4, s:0, due:now - DAY, lastRev:now - 2*DAY, seen:1 };
+        S.lastFinish = { mode:'drill', line:cmpLine, before:{ state:'review', ivl:5, S:5, D:7.0, lapses:3, s:0, reps:3 }, res:{ ...ST[cmpLine.id] }, elapsedSec:12, cleanCnt:2, totalUser:6, q:'again', highlights:[], newAuto:0, isCollapse:true, firstSlipPly:4, confusion:confObj };
+        if (typeof render === 'function') render();
+        const box = document.getElementById('finishCard') || document.body;
+        const fcBtns = ['fcParkBtn', 'fcRepairBtn', 'fcWalkthroughBtn', 'fcLearnSlipBtn', 'fcCompareBtn'].map(id => {
+            const el = document.getElementById(id);
+            if (!el) return { id, found: false };
+            const r = el.getBoundingClientRect();
+            return { id, found: true, w: r.width, h: r.height };
+        });
+        // Check coarse >=44px floor if visible
+        const badFc44 = fcBtns.filter(b => b.found && (b.h < 43.5 || b.w < 43.5));
+
+        // D. Click #fcCompareBtn from Due tab (tab 0) -> opens #treePanel in contrast mode
+        S.tab = 0;
+        const cmpEl = document.getElementById('fcCompareBtn');
+        let cmpOpened = false, hasDiffBtn = false;
+        if (cmpEl && confObj.hubPk) {
+            cmpEl.click();
+            const tp = document.getElementById('treePanel');
+            cmpOpened = !!(tp && tp.style.display !== 'none' && S.treeView === 'contrast');
+            hasDiffBtn = !!document.querySelector('[data-cmp-prev="diff"]');
+        }
+
+        // E. #trHereBtn jumps tree to current board position
+        S.mode = 'learn'; S.line = longCore; S.ply = Math.min(4, longCore.moves.length); S.done = false;
+        S.tab = Math.max(0, TABS.findIndex(t => t.gid === longCore.gid));
+        S.treeView = 'tree'; S.treeContrast = null; S.treePath = [];
+        const tp2 = document.getElementById('treePanel');
+        if (tp2) tp2.style.display = 'block';
+        renderTreePanel();
+        const hereEl = document.getElementById('trHereBtn');
+        let hereOk = false;
+        let treeHdBad = [];
+        if (hereEl) {
+            document.querySelectorAll('.tree-hd button').forEach(btn => {
+                const cs = getComputedStyle(btn);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                const r = btn.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && (r.height < 43.5 || r.width < 43.5)) treeHdBad.push({ id: btn.id, w: r.width, h: r.height });
+            });
+            hereEl.click();
+            hereOk = S.treePath.length === S.ply;
+        }
+
+        // F. #treePanel auto-closes on Sandbox / Blitz / Workout launch
+        const closedOnSb = (() => {
+            if (tp2) tp2.style.display = 'block';
+            const btn = document.getElementById('sandboxBtn');
+            if (btn) btn.click();
+            const ok = !tp2 || tp2.style.display === 'none';
+            if (typeof exitSandbox === 'function') exitSandbox(true);
+            return ok;
+        })();
+        const closedOnBlitz = (() => {
+            if (tp2) tp2.style.display = 'block';
+            closeOverlayPanelsForPlay();
+            return !tp2 || tp2.style.display === 'none';
+        })();
+
+        return {
+            hasStagedBadge, peekHidesEasy, fcBtns, badFc44,
+            cmpOpened, hasDiffBtn, hereOk, treeHdBad,
+            closedOnSb, closedOnBlitz,
+            noOv: document.documentElement.scrollWidth <= window.innerWidth + 1
+        };
+    }""")
+    check("Finish Card staged badge", fc_res["hasStagedBadge"], str(fc_res))
+    check("Peek 1d confirm hides #fcEasyBtn", fc_res["peekHidesEasy"], str(fc_res))
+    check(
+        "Finish Card CTAs present (#fcParkBtn/#fcRepairBtn/#fcWalkthroughBtn/#fcLearnSlipBtn/#fcCompareBtn)",
+        all(b["found"] for b in fc_res["fcBtns"]),
+        str(fc_res["fcBtns"]),
+    )
+    check("Finish Card CTAs meet coarse >=44px target floor", not fc_res["badFc44"], str(fc_res["badFc44"]))
+    check("#fcCompareBtn from Due tab opens contrast view with Diff button", fc_res["cmpOpened"] and fc_res["hasDiffBtn"], str(fc_res))
+    check("#trHereBtn jumps tree path & .tree-hd buttons >=44px", fc_res["hereOk"] and not fc_res["treeHdBad"], str(fc_res))
+    check("#treePanel auto-closes on Sandbox/overlay play launch", fc_res["closedOnSb"] and fc_res["closedOnBlitz"], str(fc_res))
+    context.close()
+
+    # 2. Compact landscape 800x360 #learnBranchBtn unclipped & #drillBtns <= 360px
+    lctx = browser.new_context(viewport={"width": 800, "height": 360}, has_touch=True, is_mobile=True)
+    lpage = lctx.new_page()
+    attach_lichess_blocker(lpage, lichess_api_reqs)
+    lpage.on("pageerror", lambda e: errors.append(str(e)))
+    lpage.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    lpage.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    lpage.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    lpage.on("dialog", lambda d: d.accept())
+    lpage.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    lpage.wait_for_selector("#board .sq", timeout=10000)
+    lpage.wait_for_timeout(300)
+    if lpage.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        lpage.click('#profList [data-pid="nara"]')
+        lpage.wait_for_timeout(120)
+    lres = lpage.evaluate("""() => {
+        const db = document.getElementById('drillBtns');
+        const dbRect = db ? db.getBoundingClientRect() : null;
+        const dbOk = !dbRect || (dbRect.right <= window.innerWidth + 1 && dbRect.height <= 360 && db.scrollWidth <= db.clientWidth + 1);
+        S.mode = 'learn';
+        const l0 = ALL.find(isActiveLine) || ALL[0];
+        if (l0) { S.line = l0; S.ply = 2; }
+        if (typeof render === 'function') render();
+        const lb = document.getElementById('learnBtns');
+        const br = document.getElementById('learnBranchBtn');
+        let lbOk = true;
+        if (lb && br) {
+            const lr = lb.getBoundingClientRect(), brr = br.getBoundingClientRect();
+            lbOk = brr.right <= lr.right + 2 && lb.scrollWidth <= lb.clientWidth + 2;
+        }
+        return { dbOk, dbH: dbRect ? dbRect.height : 0, lbOk, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+    }""")
+    check("800x360 #drillBtns <= 360px & #learnBranchBtn unclipped", lres["dbOk"] and lres["lbOk"] and lres["sw"] <= lres["iw"] + 1, str(lres))
+    lctx.close()
+
+    check("v40 Phase 1 E2E zero pageerror", len(errors) == 0, str(errors))
+    check("v40 Phase 1 E2E zero HTTP >=400", len(bad_http) == 0, str(bad_http))
+    check("v40 Phase 1 E2E zero local requestfailed", len(req_failed) == 0, str(req_failed))
+    check("v40 Phase 1 E2E zero console.error", len(console_errs) == 0, str(console_errs))
+
+
 def main():
-    backup_raw = Path(BACKUP_PATH).read_text(encoding="utf-8") if os.path.exists(BACKUP_PATH) else ""
-    if backup_raw:
-        print(f"Loaded backup ({len(backup_raw)} bytes) from {BACKUP_PATH}")
+    if not os.path.exists(BACKUP_PATH):
+        raise FileNotFoundError(f"E2E backup fixture not found: {BACKUP_PATH}")
+    backup_raw = Path(BACKUP_PATH).read_text(encoding="utf-8")
+    print(f"Loaded backup ({len(backup_raw)} bytes) from {BACKUP_PATH}")
     httpd, port = start_server()
     base_url = f"http://127.0.0.1:{port}"
     viewports = [
@@ -5358,6 +5569,7 @@ def main():
                 run_reps_v4_roundtrip_check(browser, base_url, failures)
                 run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures)
                 run_phase3_rivalry_check(browser, base_url, failures)
+                run_v40_phase1_e2e_check(browser, base_url, failures)
             finally:
                 browser.close()
     finally:

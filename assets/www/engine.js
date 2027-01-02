@@ -22,6 +22,14 @@ function enterSandbox(sparMode, opts){
       S.plyHintLevel[peekPly] = 2;
     } else {
       S.usedHint = true;
+      const r = (typeof ST !== 'undefined' && ST && S.line) ? ST[S.line.id] : null;
+      if(r){
+        const nowSb = Date.now();
+        r.learnTs = nowSb;
+        if(typeof isLearning === 'function' && isLearning(r)) r.warmupPending = 1;
+        if(r.state === 'review') r.peekTs = nowSb;
+        if(typeof save === 'function') save();
+      }
     }
   }
   if(S.moveT0 && !S.moveHiddenAt) S.moveHiddenAt = Date.now();

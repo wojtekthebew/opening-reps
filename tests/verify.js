@@ -14618,16 +14618,16 @@ test('Phase 3 Step 1: pentatonic combo, 250ms tempo, misclick restore, 4-ply rew
         if (!stepGameplayTimers() && !userTurn()) break;
       }
 
-      // Should now have 380ms rewind timer armed
+      // Should NOT auto-hijack with 380ms rewind timer; #fcRepairBtn is opt-in on Finish Card
       const stSnap = JSON.stringify(ST);
       const pmSnap = JSON.stringify(POS_M);
       const peSnap = JSON.stringify(POS_ERR);
       const rlLen = REVLOG.length;
       const rehLen0 = REHEARSAL_LOG.length;
-      const rwEntry = [...timers.entries()].find(([, t]) => t.ms === 380);
-      const armed380 = !!rwEntry;
-      if (rwEntry) { timers.delete(rwEntry[0]); rwEntry[1].fn(); }
-      const enteredRewind = S.inRewindPhase === true && S.ungradedReplay === true && S.done === false;
+      const noAutoHijack = ![...timers.values()].some(t => t.ms === 380) && S.done === true &&
+        typeof buildFinishCardHtml === 'function' && buildFinishCardHtml().includes('id="fcRepairBtn"');
+      const startedOptIn = typeof startRewindPhase === 'function' && startRewindPhase({ guided: false });
+      const enteredRewind = startedOptIn && S.inRewindPhase === true && S.ungradedReplay === true && S.done === false;
 
       // Complete the 4-ply ungraded repair
       let guard = 0;
@@ -14680,7 +14680,7 @@ test('Phase 3 Step 1: pentatonic combo, 250ms tempo, misclick restore, 4-ply rew
 
       return {
         comboAudioOk, loadedLongOk, sawFastTempo, droppedToZero, undoOk, restoredCombo,
-        armed380, enteredRewind, rewindDoneOk, rewindIsolatedOk,
+        noAutoHijack, enteredRewind, rewindDoneOk, rewindIsolatedOk,
         rehExcluded, qUniqueOk, lockOk: !!(lockRes && lockRes.lastGoalDay && lockRes.streak >= 1), bridgeLockOk,
         loadedLine2Ok, undid2, noRewindAfterUndo
       };
@@ -15418,20 +15418,10 @@ test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, override
 
       // 3. Play through all 5-Pip Lock-In pips, making 1 slip on the graded due line (ply >= 4)
       let pipGuard = 0;
-      let sawRewindCleanFalse = false;
       while (S.lockIn && S.lockIn.active && pipGuard++ < 10) {
         const p = S.lockIn.queue[S.lockIn.idx];
-        const shouldSlip = p && p.graded && !sawRewindCleanFalse && S.line && S.line.moves.length >= 10;
-        const slipped = playLineToEnd(shouldSlip ? 4 : -1);
-        const rwT = [...timers.entries()].find(([, v]) => v.ms === 380);
-        if (rwT) { timers.delete(rwT[0]); rwT[1].fn(); }
-        if (slipped && S.lastFinish && S.lastFinish.rewindClean === false) sawRewindCleanFalse = true;
-        // Also verify Back during rewind cancels cleanly
-        if (S.inRewindPhase) {
-          const backOk = window.__handleAndroidBack() === true && !S.inRewindPhase;
-          if (slipped && S.lastFinish && S.lastFinish.rewindClean === false) sawRewindCleanFalse = true;
-          if (!backOk) break;
-        }
+        const shouldSlip = p && p.graded && S.line && S.line.moves.length >= 10;
+        playLineToEnd(shouldSlip ? 4 : -1);
         const advT = [...timers.entries()].find(([, v]) => v.ms === 520);
         if (advT) { timers.delete(advT[0]); advT[1].fn(); }
         else if (S.lockIn && S.lockIn.active) break;
@@ -15444,20 +15434,51 @@ test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, override
         if (typeof render === 'function') render();
         const doneBtn = $('fcFivePipDoneBtn');
         if (doneBtn && typeof doneBtn.onclick === 'function') doneBtn.onclick();
-        else if (S.lastFinish && typeof S.lastFinish.prevTab === 'number') {
-          S.tab = Math.max(0, Math.min(TABS.length - 1, S.lastFinish.prevTab));
-        }
       }
       const prevTabRestoredOk = S.tab === origTab;
 
-      // 4. overrideLastGrade() inside 380ms rewind window clears rewind state
+      // 3b. Standalone graded Drill: verify opt-in rewind sets rewindClean===false on wrong move & Back cancels cleanly with 0 runaway moves
+      const resetLongCore = () => {
+        ST[longCore.id] = { reps: 3, ivl: 6, S: 6, D: 5, ease: 2.5, due: fakeNow - 3600000, lastRev: fakeNow - 6 * DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1 };
+      };
+      let sawRewindCleanFalse = false;
+      let backCancelsRewindOk = false;
       S.mode = 'drill'; S.startMode = 'full'; S.sel = longCore.id;
-      ST[longCore.id].due = fakeNow - 3600000;
+      resetLongCore();
+      startLine(true);
+      const slippedStandalone = playLineToEnd(4);
+      if (slippedStandalone && typeof startRewindPhase === 'function' && startRewindPhase({ guided: false })) {
+        let rwGuard = 0, didWrong = false;
+        while (S.inRewindPhase && rwGuard++ < 30) {
+          if (userTurn()) {
+            if (!didWrong) {
+              const wb = pickWrongNonAlt();
+              if (wb) { attemptMove(wb.from, wb.to, wb.promo); didWrong = true; continue; }
+            }
+            const rm = S.line.moves[S.ply];
+            attemptMove(rm.from, rm.to, rm.promo);
+          }
+          if (!stepGameplayTimers() && !userTurn()) break;
+        }
+        sawRewindCleanFalse = !!(S.lastFinish && S.lastFinish.rewindClean === false);
+        if (startRewindPhase({ guided: false })) {
+          const backRes = window.__handleAndroidBack();
+          const plyAfterBack = S.ply;
+          stepGameplayTimers();
+          stepGameplayTimers();
+          backCancelsRewindOk = backRes === true && !S.inRewindPhase && S.done === true && S.ply === plyAfterBack;
+        }
+      }
+
+      // 4. overrideLastGrade() during active opt-in rewind clears rewind state
+      S.mode = 'drill'; S.startMode = 'full'; S.sel = longCore.id;
+      resetLongCore();
       startLine(true);
       playLineToEnd(4);
-      const has380 = [...timers.values()].some(v => v.ms === 380);
+      const noAuto380 = ![...timers.values()].some(v => v.ms === 380);
+      const startedRwForOvr = typeof startRewindPhase === 'function' && startRewindPhase({ guided: false }) && S.inRewindPhase === true;
       overrideLastGrade('easy', { now: fakeNow });
-      const ovrClearsRewindOk = has380 && !S.inRewindPhase && !(S.sub && S.sub.kind === 'rewind');
+      const ovrClearsRewindOk = noAuto380 && startedRwForOvr && !S.inRewindPhase && !(S.sub && S.sub.kind === 'rewind');
 
       // 5. Daily Seed altLine() blocked & 6-store byte-equality across ungraded runners
       const before6Seed = snap6();
@@ -15517,6 +15538,7 @@ test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, override
 
       return {
         liActiveOk, jumpBlockedInLockIn, nextBlockedOk, fivePipReceiptOk, prevTabRestoredOk,
+        sawRewindCleanFalse, backCancelsRewindOk,
         ovrClearsRewindOk, seedUngradedOk, seedAltBlocked, seedIsolatedOk,
         duelSubOk, duelJumpBlocked, duelDrawOk, duelIsolatedOk,
         bountyUngradedOk, bountyIsolatedOk, clearedShareOnSwitch
@@ -15531,8 +15553,9 @@ test('v38 Runners & Blind Spots: S.sub/isUngradedRun 6-store isolation, override
 });
 
 test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrateSt38, Nara snap reconcile, CORE_PK_MV, POS_M.S, budget governor & Park', () => {
-  const naraPath = '/home/antigravity/upload/f1cfa105-6f6d-4a2d-90ee-4a225bcece9f/nara-progress-2027-01-01-v3ouj5.json';
-  const naraJson = fs.existsSync(naraPath) ? fs.readFileSync(naraPath, 'utf8') : '';
+  const naraPath = path.join(__dirname, 'fixtures', 'progress-v37-day1.json');
+  assert.ok(fs.existsSync(naraPath), 'missing fixture: ' + naraPath);
+  const naraJson = fs.readFileSync(naraPath, 'utf8');
   const env = createAppEnv();
   const res = env.eval(`(() => {
     const t0 = new Date('2027-01-02T12:00:00Z').getTime();
@@ -15751,8 +15774,8 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
     const fcHtml = buildFinishCardHtml();
     const parkHtmlOk = typeof fcHtml === 'string' && fcHtml.includes('id="fcParkBtn"') && fcHtml.includes('Park to Sideline');
 
-    // 10. Real Nara backup migrateSt38 + reconcileAutoSnapCap smoke test (if fixture exists)
-    let naraOk = true;
+    // 10. Real Nara backup migrateSt38 + reconcileAutoSnapCap smoke test
+    let naraOk = false;
     const rawNara = ${JSON.stringify(naraJson)};
     if (rawNara) {
       const bak = JSON.parse(rawNara);
@@ -16258,10 +16281,12 @@ test('SRS v39 audit hardening (#1-#9): stageIntro warm-up shield, Auto-Easy stat
 });
 
 test('SRS swarm audit hardening (V-1..V-30)', async () => {
-  const naraJan1Path = '/home/antigravity/upload/f1cfa105-6f6d-4a2d-90ee-4a225bcece9f/nara-progress-2027-01-01-v3ouj5.json';
-  const naraJan2Path = '/home/antigravity/upload/14dfd67f-6928-421e-9697-c669d9a8e0ac/nara-progress-2027-01-02-a38971.json';
-  const naraJan1Raw = fs.existsSync(naraJan1Path) ? fs.readFileSync(naraJan1Path, 'utf8') : '';
-  const naraJan2Raw = fs.existsSync(naraJan2Path) ? fs.readFileSync(naraJan2Path, 'utf8') : '';
+  const naraJan1Path = path.join(__dirname, 'fixtures', 'progress-v37-day1.json');
+  const naraJan2Path = path.join(__dirname, 'fixtures', 'progress-v37-day2a.json');
+  assert.ok(fs.existsSync(naraJan1Path), 'missing fixture: ' + naraJan1Path);
+  assert.ok(fs.existsSync(naraJan2Path), 'missing fixture: ' + naraJan2Path);
+  const naraJan1Raw = fs.readFileSync(naraJan1Path, 'utf8');
+  const naraJan2Raw = fs.readFileSync(naraJan2Path, 'utf8');
   const env = createAppEnv();
   env.eval('window.__n1 = ' + JSON.stringify(naraJan1Raw) + '; window.__n2 = ' + JSON.stringify(naraJan2Raw) + ';');
 
@@ -16304,7 +16329,9 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
       const longPlies = getUserTurnPlies(longLine);
       const gBranch = brLine ? evaluateDrillGrade(brLine, new Set([brPly]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: brLine.moves.length, plyFailCnt: { [brPly]: 2 } }) : null;
       const long2Slip = evaluateDrillGrade(longLine, new Set([longPlies[1], longPlies[2]]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: longLine.moves.length, plyFailCnt: { [longPlies[1]]: 1, [longPlies[2]]: 1 } });
-      const g2MonoOk = !!gBranch && gBranch.zone === 'branch' && gBranch.q === 'again' && (longPlies.length < 10 || ['good', 'partial', 'again'].includes(long2Slip.q));
+      const long3Slip = evaluateDrillGrade(longLine, new Set([longPlies[1], longPlies[2], longPlies[3]]), new Set(), { sec: 1 }, { state:'review', ivl:10, S:10, D:5, reps:4 }, ankiCfg(), { endPly: longLine.moves.length, plyFailCnt: { [longPlies[1]]: 1, [longPlies[2]]: 1, [longPlies[3]]: 1 } });
+      const g2MonoOk = !!gBranch && gBranch.zone === 'branch' && gBranch.q === 'again' &&
+        (longPlies.length < 10 || (long2Slip.q !== 'good' && (long2Slip.q === 'partial' || long2Slip.q === 'again') && long3Slip.q === 'again'));
       // unknown mode no-op
       ST[l2.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, lapses:0, due:t0 - DAY, lastRev:t0 - 9*DAY, seen:1 };
       const rUnk = gradeAnki(l2, 'good', { now: t0, totalUser: 5, acc: 1.0 });
@@ -16340,8 +16367,8 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
       const abWarmOk = rAbWarm.warmup === true && ST[l4.id].S === 10 && ST[l4.id].due > t0;
       const g3Ok = earlyEffOk && siMissOk && warmDefSiOk && learnPeekDecoupledOk && abWarmOk;
 
-      // Group 4: Sub-runner cleanup, buildFivePipLockInQueue excludes staged/ext, graded Lock-In ungradedReplay, #switchBranchBtn restoreUndoLinePm
-      const savedLock = S.lockIn;
+      // Group 4: Sub-runner cleanup, buildFivePipLockInQueue excludes staged/ext, lockIn overrideLastGrade sync, dirty restart clears forceFullOnce, #switchBranchBtn restoreUndoLinePm
+      const savedLock = S.lockIn, savedLine4 = S.line, savedUndo4 = S.runUndo;
       ST[stagedL.id] = { state:'review', reps:4, ivl:4, S:4, D:5.0, due:t0 - DAY, lastRev:t0 - 5*DAY, seen:1, depthPly:6, stageIntroFromPly:6 };
       const extL = core.find(l => l.id !== stagedL.id) || l5;
       ST[extL.id] = { state:'review', reps:4, ivl:4, S:4, D:5.0, due:t0 - DAY, lastRev:t0 - 5*DAY, seen:1, extFromPly:4, extPending:1 };
@@ -16350,11 +16377,32 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
       S.lockIn = { active: true, idx: 0, queue: [{ line: l0, graded: true }] };
       exitActiveSubRunner(true);
       const exitSubOk = S.lockIn === null;
-      S.lockIn = savedLock;
-      const g4Ok = q5ExclOk && exitSubOk;
+      // bug-3 #7: overrideLastGrade('shaky'|'easy') syncs S.lockIn.results[idx].ok
+      ST[l0.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, lapses:0, due:t0 - DAY, lastRev:t0 - 9*DAY, seen:1 };
+      const rLi = gradeAnki(l0, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      S.lockIn = { active: true, idx: 0, completed: 1, queue: [{ line: l0, graded: true }], results: [{ ok: true, id: l0.id }] };
+      S.lastFinish = { mode:'drill', line:l0, before:rLi.before, res:rLi, elapsedSec:5, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+      overrideLastGrade('shaky', { now: t0 });
+      const liShakySyncOk = S.lockIn.results[0].ok === false && S.lockIn.completed === 0;
+      overrideLastGrade('easy', { now: t0 });
+      const liEasySyncOk = S.lockIn.results[0].ok === true && S.lockIn.completed === 1;
+      // bug-3 #8: dirty restart on graded S.lockIn pip marks penalized=true & clears S.forceFullOnce
+      S.lockIn = { active: true, idx: 0, completed: 0, queue: [{ line: l0, graded: true, penalized: false }], results: [] };
+      S.mode = 'drill'; S.line = l0; S.done = false; S.graded = false; S.mistakes = 1; S.plyMissed = new Set([getUserTurnPlies(l0)[0]]); S.ply = getUserTurnPlies(l0)[0] + 1;
+      S.forceFullOnce = true;
+      requestRestartLine();
+      const liRestartPenOk = S.lockIn.queue[0].penalized === true && S.forceFullOnce === false;
+      // #switchBranchBtn restoreUndoLinePm restores pm snapshot cleanly
+      ST[l1.id] = { state:'review', reps:3, ivl:5, S:5, D:5.0, lapses:0, due:t0 + DAY, lastRev:t0 - 2*DAY, seen:1, pm: { '0': 100 } };
+      const pmUndoMap = new Map([['0', 50], ['2', null]]);
+      ST[l1.id].pm['2'] = 200;
+      restoreUndoLinePm(l1.id, pmUndoMap, true);
+      const pmRestoreOk = ST[l1.id].pm['0'] === 50 && !('2' in ST[l1.id].pm);
+      S.lockIn = savedLock; S.line = savedLine4; S.runUndo = savedUndo4; S.mistakes = 0; S.plyMissed = new Set(); S.forceFullOnce = false;
+      const g4Ok = q5ExclOk && exitSubOk && liShakySyncOk && liEasySyncOk && liRestartPenOk && pmRestoreOk;
 
       // Group 5: reconcileAutoSnapCap preserves done, refreshDailySnap cooling reserve, pickBacklogReviews clamp & partialTs rescue, forecast ceiling
-      let g5NaraOk = true;
+      let g5NaraOk = false;
       if (window.__n1) {
         const b1 = JSON.parse(window.__n1);
         const t1 = b1.ts || Date.parse(b1.exported);
@@ -16406,12 +16454,22 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
       setNewDayCount(dk0, 4);
       addTodayNewBonus(3);
       const bonusNoBypassOk = DAILY_STAT.bonusNew === 7 && DAILY_STAT.bypassDay === '' && effectiveNewCap(t0) === 7;
-      // verify pickLine handles S.struct !== 'all' cleanly
-      const oldStruct = S.struct;
+      // verify pickLine handles non-matching S.struct via tabLines fallback and filters accurately on l.p.st
+      const oldStruct = S.struct, oldSel = S.sel;
+      S.sel = 'random';
       S.struct = 'non_matching_struct_xyz';
-      const structPickOk = pickLine(t0) === null || typeof pickLine(t0) === 'object';
-      S.struct = oldStruct;
-      const g6Ok = nullSnapNewOk && bonusNoBypassOk && structPickOk;
+      const structNoneOk = filtLines(S.tab).length === 0 && pickLine(t0) !== null;
+      const stLine = core.find(l => l.p && typeof l.p.st === 'string' && l.p.st.trim());
+      if (stLine) {
+        ST[stLine.id] = { state:'review', ivl:10, S:10, D:5, lapses:0, due:t0 - DAY, lastRev:t0 - 11*DAY, seen:1 };
+        S.struct = stLine.p.st.trim();
+      } else {
+        S.struct = 'all';
+      }
+      const pickedSt = pickLine(t0);
+      const structMatchOk = !!pickedSt && passStruct(pickedSt) === true;
+      S.struct = oldStruct; S.sel = oldSel;
+      const g6Ok = nullSnapNewOk && bonusNoBypassOk && structNoneOk && structMatchOk;
 
       // Group 7: V-10 isNonCorePosConflict uses isQueueLine, V-11 setLineTier/seedPosM purge, V-22 POS_ERR streak reset & _m38CoreReconciled, V-11 computeOpeningHorizon mv check, V-30 buildSpotQueue skip, V-25A play() post-forget S
       const inactiveG = allGroups().find(g => !S.activeGids.includes(g.id));
@@ -16495,7 +16553,7 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
       resetAllSrsData();
       const resetRotOk = S.newRot.lastSide === '' && S.newRot.lastLineId === '' && S.newRot.recentNewGids.length === 0;
       // Jan 2 Nara backup import on fresh env
-      let jan2Ok = true;
+      let jan2Ok = false;
       if (window.__n2) {
         const b2 = JSON.parse(window.__n2);
         const t2 = b2.ts || Date.parse(b2.exported);
@@ -16540,6 +16598,272 @@ test('SRS swarm audit hardening (V-1..V-30)', async () => {
     const src = fs.readFileSync(path.join(WWW, f), 'utf8');
     assert(!/[\u2018\u2019\u201C\u201D]/.test(src), f + ' contains smart/curly quotes');
   }
+});
+
+test('v40 Phase 1 & Bucket A regressions (merges, bug-2/3 guards, v3 cleanup, confusion cues, cherry-picks #1-#4)', async () => {
+  const f1Path = path.join(__dirname, 'fixtures', 'progress-v37-day1.json');
+  const f2Path = path.join(__dirname, 'fixtures', 'progress-v37-day2a.json');
+  const f3Path = path.join(__dirname, 'fixtures', 'progress-v37-day2b.json');
+  assert.ok(fs.existsSync(f1Path) && fs.existsSync(f2Path) && fs.existsSync(f3Path), 'missing anonymized v37 fixtures');
+  const f1 = fs.readFileSync(f1Path, 'utf8');
+  const f2 = fs.readFileSync(f2Path, 'utf8');
+  const f3 = fs.readFileSync(f3Path, 'utf8');
+  const env = createAppEnv();
+  env.eval('window.__f1=' + JSON.stringify(f1) + '; window.__f2=' + JSON.stringify(f2) + '; window.__f3=' + JSON.stringify(f3) + ';');
+
+  const res = await env.eval(`(async () => {
+    const origNow = Date.now;
+    const t0 = new Date('2027-01-03T12:00:00Z').getTime();
+    Date.now = () => t0;
+    try {
+      const b1 = JSON.parse(window.__f1);
+      const b2 = JSON.parse(window.__f2);
+      const b3 = JSON.parse(window.__f3);
+      const core = ALL.filter(isQueueLine);
+      const [l0, l1, l2] = core;
+
+      // 1. Pairwise mergePosMInto commutativity & idempotence (bug-2 #2)
+      const m12 = mergePosMInto(b1.posM || {}, b2.posM || {});
+      const m21 = mergePosMInto(b2.posM || {}, b1.posM || {});
+      const m22 = mergePosMInto(b2.posM || {}, b2.posM || {});
+      const b2San = sanitizePosMMap(b2.posM || {});
+      const posCommOk = JSON.stringify(Object.keys(m12).sort()) === JSON.stringify(Object.keys(m21).sort()) &&
+        Object.keys(m12).every(k => JSON.stringify(m12[k]) === JSON.stringify(m21[k]));
+      const posIdemOk = JSON.stringify(m22) === JSON.stringify(b2San);
+      // Also b2 <-> b3
+      const m23 = mergePosMInto(b2.posM || {}, b3.posM || {});
+      const m32 = mergePosMInto(b3.posM || {}, b2.posM || {});
+      const pos23CommOk = Object.keys(m23).every(k => JSON.stringify(m23[k]) === JSON.stringify(m32[k]));
+
+      // 2. applySavePayload MERGE daily.day/avgSec commutativity (bug-2 #7) + same-day snap (bug-2 #3) + newDay clear on replace (bug-2 #4)
+      const enc = obj => 'REPS_V4:' + btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+      const tSave = b3.ts || Date.parse(b3.exported);
+      Date.now = () => tSave;
+      await applySavePayload(enc(b1));
+      await applySavePayload(enc(b2), { mode: 'merge' });
+      const d12 = { day: DAILY_STAT.day, avgSec: DAILY_STAT.avgSec };
+      await applySavePayload(enc(b2));
+      await applySavePayload(enc(b1), { mode: 'merge' });
+      const d21 = { day: DAILY_STAT.day, avgSec: DAILY_STAT.avgSec };
+      const dailyMergeOk = d12.day === d21.day && d12.day === b2.daily.day;
+      // Same-day snap preservation + replace clears newDay
+      const dkS = localDayKey(new Date(tSave));
+      setNewDayCount(dkS, 4);
+      const b3Snap = JSON.parse(JSON.stringify(b3));
+      b3Snap.profile = currentProfile();
+      b3Snap.daily.day = dkS;
+      b3Snap.daily.snap = { v: 6, ids: [l0.id], revIds: [l0.id], newIds: [], newAllow: 2, rolled: 0, rolledRev: 0, rolledLearn: 0 };
+      delete b3Snap.newDay;
+      const origConfirm = window.confirm;
+      let confirmStep = 0;
+      window.confirm = () => (++confirmStep === 1 ? false : true);
+      try {
+        await applySavePayload(enc(b3Snap));
+      } finally {
+        window.confirm = origConfirm;
+      }
+      const snapPreservedOk = !!(DAILY_STAT.snap && DAILY_STAT.snap.v === 6);
+      const newDayClearedOk = getNewToday(tSave) === 0;
+      Date.now = () => t0;
+
+      // 3. bug-2 #1: prePartialD clamped to ceilD even when r.m38 already set
+      ST = { sc_nxd4_b6: { state:'review', reps:4, ivl:6, S:6, D:7.0, prePartialD:9.8, m38:1, due:t0 + DAY, lastRev:t0 - DAY, seen:1 } };
+      migrateSt38(t0);
+      const prePartClampOk = ST.sc_nxd4_b6.prePartialD <= 8.2;
+
+      // 4. bug-2 #5: recTs picks newer learnTs/peekTs/stageIntroTs/partialTs even when mt > 0
+      const recTsOk = recTs({ mt: t0 - 10000, lastRev: t0 - 9000, learnTs: t0 - 1000 }) === t0 - 1000 &&
+        recTs({ mt: t0 - 10000, peekTs: t0 - 500 }) === t0 - 500 &&
+        recTs({ mt: t0 - 10000, stageIntroTs: t0 - 200 }) === t0 - 200 &&
+        recTs({ mt: t0 - 10000, partialTs: t0 - 100 }) === t0 - 100;
+
+      // 5. bug-3 #1, #3, #4, #5, #6, #14, #15
+      const longCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 10);
+      const stagedL = longCore || l0;
+      // #1: stageIntroFromPly + partialTs + !wasDue + same-day stageIntroMissOnly -> sameDayRepeat & early
+      ST = {};
+      ST[stagedL.id] = { state:'review', reps:4, ivl:6, S:6, D:5.0, due:t0 + 2*DAY, lastRev:t0 - 10*MIN, seen:1, depthPly:8, stageIntroFromPly:6, partialTs:t0 - 10*MIN };
+      const rB31 = gradeAnki(stagedL, 'again', { now: t0, stageIntroMissOnly: true, totalUser: 5, acc: 0.8 });
+      const b31Ok = rB31.sameDayRepeat === true && rB31.early === true && ST[stagedL.id].stageIntroFromPly === 6;
+      // #3: isReviewWarm excludes isStageIntroPending from recent learnTs < 5m (without warmupPending/peekTs)
+      ST[stagedL.id] = { state:'review', reps:4, ivl:10, S:10, D:5.0, due:t0 - MIN, lastRev:t0 - 11*DAY, learnTs:t0 - MIN, stageIntroTs:t0 - MIN, stageIntroFromPly:6, depthPly:8, seen:1 };
+      const rB33 = gradeAnki(stagedL, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      const b33Ok = !rB33.warmup && !ST[stagedL.id].stageIntroFromPly;
+      // #4: genuine peekTs > stageIntroTs triggers peekConfirm on (a) due review & (b) early unlocked stage review
+      ST[stagedL.id] = { state:'review', reps:4, ivl:10, S:10, D:5.0, due:t0 - DAY, lastRev:t0 - 11*DAY, stageIntroTs:t0 - 40*MIN, learnTs:t0 - 30*MIN, peekTs:t0 - 20*MIN, stageIntroFromPly:6, depthPly:8, seen:1 };
+      const rB34a = gradeAnki(stagedL, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      ST[stagedL.id] = { state:'review', reps:4, ivl:10, S:10, D:5.0, due:t0 + 3*DAY, lastRev:t0 - 11*DAY, peekTs:t0 - 20*MIN, stageIntroFromPly:6, depthPly:8, seen:1 };
+      const rB34b = gradeAnki(stagedL, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      const b34Ok = rB34a.peekConfirm === true && rB34b.peekConfirm === true && ST[stagedL.id].due >= t0 + 2*DAY;
+      // #5: unseen Stage 2 lapse & overrideLastGrade('shaky') restore depthPly = stageIntroFromPly
+      ST[stagedL.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, due:t0 - DAY, lastRev:t0 - 9*DAY, seen:1, depthPly:8, stageIntroFromPly:6 };
+      gradeAnki(stagedL, 'again', { now: t0, totalUser: 5, acc: 0.4 });
+      const b35LapseOk = ST[stagedL.id].depthPly === 6;
+      ST[stagedL.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, due:t0 - DAY, lastRev:t0 - 9*DAY, seen:1, depthPly:8, stageIntroFromPly:6 };
+      const rB35g = gradeAnki(stagedL, 'good', { now: t0, totalUser: 5, acc: 1.0 });
+      S.lastFinish = { mode:'drill', line:stagedL, before:rB35g.before, res:rB35g, elapsedSec:8, cleanCnt:5, totalUser:5, q:'good', highlights:[], newAuto:0, overridden:null };
+      overrideLastGrade('shaky', { now: t0 });
+      const b35ShakyOk = ST[stagedL.id].depthPly === 6;
+      // #6: isStagedRecord excludes staged line from isMastered
+      ST[stagedL.id] = { state:'review', reps:8, ivl:60, S:60, D:4.0, due:t0 + 60*DAY, lastRev:t0 - DAY, seen:1, depthPly:6, stageIntroFromPly:6 };
+      const b36Ok = isStagedRecord(stagedL, ST[stagedL.id]) === true && isMastered(stagedL) === false;
+      // #14: syncSrsOnLineMoveChange preserves unseen stageIntroFromPly on pure extension
+      const oldM = stagedL.sans.slice(0, stagedL.sans.length - 1).join(' ');
+      const newM = stagedL.sans.join(' ');
+      ST[stagedL.id] = { state:'review', reps:4, ivl:8, S:8, D:5.0, due:t0 + DAY, lastRev:t0 - DAY, seen:1, depthPly:8, stageIntroFromPly:6 };
+      syncSrsOnLineMoveChange(stagedL.id, oldM, newM, false);
+      const b314Ok = ST[stagedL.id].stageIntroFromPly === 6;
+      // #15: isEasyOverrideBlocked on review && partialTs && due > t
+      const b315Ok = isEasyOverrideBlocked({ before: { state:'review', partialTs: t0 - MIN, due: t0 + DAY }, res: {} }, t0) === true;
+
+      // 6. bug-3 #11: enterSandbox stamps learnTs/peekTs when !userTurn() while keeping S.plyHinted empty
+      const bLine = ALL.find(l => isActiveLine(l) && l.side === 'b' && l.moves.length >= 4);
+      let b311Ok = false;
+      if (bLine) {
+        ST[bLine.id] = { state:'review', reps:3, ivl:6, S:6, D:5, due:t0 - DAY, lastRev:t0 - 7*DAY, seen:1 };
+        S.mode = 'drill'; S.line = bLine; S.ply = 0; S.pos = startPos(); S.done = false; S.graded = false;
+        S.intro = false; S.extIntro = false; S.stageIntro = false; S.spotDrill = false; S.ungradedReplay = false; S.workout = null; S.sandbox = false;
+        S.usedHint = false; S.plyHinted = new Set();
+        enterSandbox(false);
+        b311Ok = S.sandbox === true && S.usedHint === true && S.plyHinted.size === 0 && ST[bLine.id].learnTs >= t0 && ST[bLine.id].peekTs >= t0;
+        exitSandbox(true);
+      }
+
+      // 7. v3 Post-Miss Cleanup & Stage Restaging + Walkthrough isolation
+      S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly = new Set(); S.isFromRetry = false;
+      // Zero dead zone: mp=3, acc=0.75 (9/12) -> !isCollapse -> 1-shot retryQ
+      const cmZeroDead = computeCollapseMeta(new Set([2,4,8]), new Set(), {}, 9, 12, l0.id, t0);
+      const zeroDeadOk = cmZeroDead.isCollapse === false;
+      const cmCol = computeCollapseMeta(new Set([2,4,6,8]), new Set(), {}, 8, 12, l0.id, t0);
+      const colTrueOk = cmCol.isCollapse === true;
+      // S.retryPly anchor math
+      const bpLine = { id: '__bp_t', bp: 8, moves: new Array(16).fill(null) };
+      applyPostMissRetryPolicy(bpLine, 'again', { state:'learning' }, [4], 1, false, false);
+      const ancEarlyOk = S.retryPly['__bp_t'] === undefined;
+      applyPostMissRetryPolicy(bpLine, 'again', { state:'learning' }, [9], 1, false, false);
+      const ancBpOk = S.retryPly['__bp_t'] === 9;
+      applyPostMissRetryPolicy(bpLine, 'again', { state:'learning' }, [12], 1, false, false);
+      const ancSlipOk = S.retryPly['__bp_t'] === 12;
+      // isCollapse clears retryQ
+      applyPostMissRetryPolicy(bpLine, 'again', { state:'learning' }, [12], 4, false, true);
+      const colClearsRetryOk = !S.retryQ.includes('__bp_t');
+      // Stage restaging on unstaged >=9-user-move active Core learning line + overrideLastGrade('easy') rollback
+      const restageL = core.find(l => {
+        if (l.k === 'p' || tierOf(l) !== 'core' || getUserTurnPlies(l).length < 10) return false;
+        const d = computeInitialDepthPly(l);
+        return d > 0 && d < l.moves.length;
+      });
+      let restageOk = false;
+      if (restageL) {
+        ST[restageL.id] = { state:'learning', reps:1, ivl:0, S:0, D:5.0, step:0, lapses:0, due:t0 - MIN, lastRev:t0 - 20*MIN, seen:1, depthPly:0 };
+        const rRs = gradeAnki(restageL, 'again', { now: t0, isCollapse: true, firstSlipPly: 2, totalUser: getUserTurnPlies(restageL).length, acc: 0.3 });
+        const didRestage = rRs.stageRestaged === true && ST[restageL.id].depthPly > 0 && ST[restageL.id].depthPly < restageL.moves.length;
+        S.lastFinish = { mode:'drill', line:restageL, before:rRs.before, res:rRs, elapsedSec:10, cleanCnt:3, totalUser:10, q:'again', highlights:[], newAuto:0, overridden:null, stageRestaged:true };
+        overrideLastGrade('easy', { now: t0 });
+        const rolledBack = (ST[restageL.id].depthPly || 0) === 0 && S.lastFinish.stageRestaged === false;
+        restageOk = didRestage && rolledBack;
+      }
+      // Guided walkthrough (#fcWalkthroughBtn / startRewindPhase({guided:true})) stamps learnTs, skips logRehearsalRun, restores Finish Card
+      S.mode = 'drill'; S.line = stagedL; S.done = true; S.graded = true; S.ungradedReplay = false;
+      ST[stagedL.id] = { state:'learning', reps:1, ivl:0, S:0, D:5.0, step:0, lapses:0, due:t0 + 10*MIN, seen:1, learnTs: t0 - 10*MIN };
+      S.lastFinish = { mode:'drill', line:stagedL, before:{}, res:{}, elapsedSec:5, cleanCnt:2, totalUser:6, q:'again', highlights:[], newAuto:0, isCollapse:true, firstSlipPly:2 };
+      const rehBefore = REHEARSAL_LOG.length;
+      const wtStarted = startRewindPhase({ guided: true });
+      const wtStampOk = wtStarted && S.rewindGuided === true && ST[stagedL.id].learnTs >= t0;
+      completeRewindPhase();
+      const wtFinishOk = !S.inRewindPhase && S.done === true && S.lastFinish.walkthroughDone === true && REHEARSAL_LOG.length === rehBefore;
+
+      // 8. diagnoseConfusionSlip all 4 priorities + ply-0 safe + hubPk only on Priority 3
+      const dPly0 = diagnoseConfusionSlip(l0, 0, { from:0, to:1 }, 'h3');
+      const ply0SafeOk = dPly0 && typeof dPly0.text === 'string';
+      let p2Ok = false, p3Ok = false, p4Ok = false, hubOnlyP3Ok = true;
+      for (const l of core) {
+        const up = getUserTurnPlies(l);
+        // P2: premature same-line move
+        for (let i = 0; i < up.length - 1; i++) {
+          const p = up[i], pk = up[i + 1];
+          if (pk - p >= 2 && pk - p <= 6 && l.sans[pk] !== l.sans[p]) {
+            const d2 = diagnoseConfusionSlip(l, p, l.moves[pk], l.sans[pk]);
+            if (d2 && d2.confusion && d2.confusion.kind === 'order') {
+              p2Ok = d2.confusion.hubPk === '' && !d2.text.includes(l.sans[p]);
+              if (d2.confusion.hubPk) hubOnlyP3Ok = false;
+              break;
+            }
+          }
+        }
+        // P3: 1-ply sister fork
+        if (!p3Ok && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[l.side]) {
+          for (const p of up) {
+            if (p < 1) continue;
+            const hub = l.keys[p - 1];
+            const ents = ACTIVE_POS_INDEX[l.side].get(hub) || [];
+            for (const oe of ents) {
+              if (!oe || oe.san === l.sans[p - 1] || !Array.isArray(oe.lines)) continue;
+              const other = oe.lines.find(x => x && x.l && x.l.id !== l.id && isActiveLine(x.l) && tierOf(x.l) !== 'off' && x.nextPly < x.l.sans.length && x.l.sans[x.nextPly] !== l.sans[p]);
+              if (other) {
+                const d3 = diagnoseConfusionSlip(l, p, other.l.moves[other.nextPly], other.l.sans[other.nextPly]);
+                if (d3 && d3.confusion && d3.confusion.kind === 'sister') {
+                  p3Ok = !!d3.confusion.hubPk;
+                  break;
+                }
+              }
+            }
+            if (p3Ok) break;
+          }
+        }
+        // P4: 2-ply grandparent fork
+        if (!p4Ok && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[l.side]) {
+          for (const p of up) {
+            if (p < 3) continue;
+            const gp = l.keys[p - 3];
+            const ents = ACTIVE_POS_INDEX[l.side].get(gp) || [];
+            for (const ge of ents) {
+              if (!ge || ge.san === l.sans[p - 3] || !Array.isArray(ge.lines)) continue;
+              const other = ge.lines.find(x => x && x.l && x.l.id !== l.id && isActiveLine(x.l) && tierOf(x.l) !== 'off' && (x.nextPly + 2) < x.l.sans.length && x.l.sans[x.nextPly + 2] !== l.sans[p]);
+              if (other) {
+                const d4 = diagnoseConfusionSlip(l, p, other.l.moves[other.nextPly + 2], other.l.sans[other.nextPly + 2]);
+                if (d4 && d4.confusion && d4.confusion.kind === 'gp') {
+                  p4Ok = d4.confusion.hubPk === '';
+                  if (d4.confusion.hubPk) hubOnlyP3Ok = false;
+                  break;
+                }
+              }
+            }
+            if (p4Ok) break;
+          }
+        }
+      }
+
+      // 9. Cherry-picks #1 (fanout), #2 (againToday>=2 #fcLearnSlipBtn), #3 (#trHereBtn wired), #4 (diffOverlays)
+      const fanOk = spotPosFanout(l0.side, l0.keys[getUserTurnPlies(l0)[0]]) >= 1;
+      REVLOG.push({ ts: t0 - 1000, id: stagedL.id, gid: stagedL.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 2 });
+      REVLOG.push({ ts: t0 - 500, id: stagedL.id, gid: stagedL.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 2 });
+      S.line = stagedL; S.done = true; S.mode = 'drill';
+      S.lastFinish = { mode:'drill', line:stagedL, before:{}, res:{}, elapsedSec:5, cleanCnt:2, totalUser:6, q:'again', highlights:[], newAuto:0, isCollapse:false, firstSlipPly:2 };
+      const cp2Ok = buildFinishCardHtml().includes('id="fcLearnSlipBtn"');
+      let cp4Ok = false;
+      for (const l of core) {
+        const up = getUserTurnPlies(l);
+        for (const p of up) {
+          if (p < 1) continue;
+          const hub = l.keys[p - 1];
+          const ct = buildSiblingContrast(hub, l.side);
+          if (ct && ct.arrows && Array.isArray(ct.arrows.diff)) { cp4Ok = true; break; }
+        }
+        if (cp4Ok) break;
+      }
+
+      return {
+        posCommOk, posIdemOk, pos23CommOk, dailyMergeOk, snapPreservedOk, newDayClearedOk,
+        prePartClampOk, recTsOk, b31Ok, b33Ok, b34Ok, b35LapseOk, b35ShakyOk, b36Ok, b314Ok, b315Ok, b311Ok,
+        zeroDeadOk, colTrueOk, ancEarlyOk, ancBpOk, ancSlipOk, colClearsRetryOk, restageOk, wtStampOk, wtFinishOk,
+        ply0SafeOk, p2Ok, p3Ok, p4Ok, hubOnlyP3Ok, fanOk, cp2Ok, cp4Ok
+      };
+    } finally {
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v40 Phase 1 regression failed: ' + k));
 });
 
 Promise.all(pendingTests).then(() => {

@@ -2539,21 +2539,28 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
       len: l.moves.length,
       id: typeof l.id === 'string' ? l.id : ''
     };
+    let lineErrW = 0;
+    if(typeof POS_ERR !== 'undefined' && POS_ERR && typeof posErrStatus === 'function' && l.keys[hubPly + 1]){
+      const stErr = posErrStatus(POS_ERR[l.keys[hubPly + 1]], Date.now());
+      if(stErr && stErr.tier !== 'fixed' && stErr.weight > 0) lineErrW = stErr.weight;
+    }
     let bucket = buckets.get(mk);
     if(!bucket){
-      bucket = { mk, lineCount: 0, coreCount: 0, rep: cand };
+      bucket = { mk, lineCount: 0, coreCount: 0, errWeight: 0, rep: cand };
       buckets.set(mk, bucket);
     } else if(cmpRep(cand, bucket.rep) < 0){
       bucket.rep = cand;
     }
     bucket.lineCount++;
     if(t === 'core') bucket.coreCount++;
+    if(isActiveLine(l) && lineErrW > bucket.errWeight) bucket.errWeight = lineErrW;
   }
 
   if(buckets.size < 2) return null;
 
   const allSorted = [...buckets.values()].sort((x, y) => {
     if(x.coreCount !== y.coreCount) return y.coreCount - x.coreCount;
+    if((x.errWeight || 0) !== (y.errWeight || 0)) return (y.errWeight || 0) - (x.errWeight || 0);
     if(x.lineCount !== y.lineCount) return y.lineCount - x.lineCount;
     if(x.rep.oppSan !== y.rep.oppSan) return x.rep.oppSan < y.rep.oppSan ? -1 : 1;
     return x.mk < y.mk ? -1 : (x.mk > y.mk ? 1 : 0);
@@ -2667,6 +2674,30 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
     const tok = sideB.arrows[i];
     if(!setA.has(tok) && onlyB.length < 4) onlyB.push(tok);
   }
+  const diffOverlays = [];
+  const reOvDiff = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
+  const pushDiffOv = tok => {
+    if(typeof tok === 'string' && reOvDiff.test(tok) && !diffOverlays.includes(tok)) diffOverlays.push(tok);
+  };
+  const oppMvA = bA.rep.l.moves[bA.rep.hubPly];
+  const oppMvB = bB.rep.l.moves[bB.rep.hubPly];
+  const usrMvA = bA.rep.l.moves[bA.rep.hubPly + 1];
+  const usrMvB = bB.rep.l.moves[bB.rep.hubPly + 1];
+  if(oppMvA && oppMvB && typeof sqNameOf === 'function'){
+    if(oppMvA.to !== oppMvB.to){
+      pushDiffOv('r:' + sqNameOf(oppMvA.to));
+      pushDiffOv('r:' + sqNameOf(oppMvB.to));
+    } else if(oppMvA.from !== oppMvB.from){
+      pushDiffOv('r:' + sqNameOf(oppMvA.from));
+      pushDiffOv('r:' + sqNameOf(oppMvB.from));
+    }
+  }
+  if(usrMvA && usrMvA.from !== usrMvA.to && typeof sqNameOf === 'function'){
+    pushDiffOv('g:' + sqNameOf(usrMvA.from) + '-' + sqNameOf(usrMvA.to));
+  }
+  if(usrMvB && usrMvB.from !== usrMvB.to && typeof sqNameOf === 'function' && (!usrMvA || usrMvB.from !== usrMvA.from || usrMvB.to !== usrMvA.to)){
+    pushDiffOv('b:' + sqNameOf(usrMvB.from) + '-' + sqNameOf(usrMvB.to));
+  }
 
   return {
     hubPk,
@@ -2683,7 +2714,7 @@ function buildSiblingContrast(hubPk, side, moveKeyA, moveKeyB, opts){
     b: sideB,
     replyDiffers: sideA.userMk !== sideB.userMk,
     structDiffers: !!(sideA.st && sideB.st && sideA.st !== sideB.st),
-    arrows: { shared, onlyA, onlyB }
+    arrows: { shared, onlyA, onlyB, diff: diffOverlays }
   };
 }
 
@@ -3658,6 +3689,41 @@ function synthesizeMovePurpose(pos, move, line, ply){
   const toFile = m.to & 7;
   const fromRank = m.from >> 3;
   const backRank = moverSide === 'w' ? 0 : 7;
+  const myVal = OR_PIECE_VALS[pt] || 1;
+  if(pt === 'N' || pt === 'B' || pt === 'P' || pt === 'Q' || pt === 'R'){
+    let forkCnt = 0;
+    for(let sq = 0; sq < 64; sq++){
+      const opc = nextPos.b[sq];
+      if(!opc || colorOf(opc) !== oppSide) continue;
+      const opt = opc.toUpperCase();
+      if(opt === 'K') continue;
+      if(!attacks(nextPos, m.to, sq)) continue;
+      const oVal = OR_PIECE_VALS[opt] || 1;
+      if(oVal > myVal || (opt !== 'P' && !isSquareDefendedLegal(nextPos, sq, oppSide))){
+        forkCnt++;
+        if(forkCnt >= 2) break;
+      }
+    }
+    if(forkCnt >= 2){
+      return addSt('Double-attacks enemy targets from ' + toName + '.');
+    }
+  }
+  let defendedTarget = '';
+  for(let fSq = 0; fSq < 64; fSq++){
+    if(fSq === m.to) continue;
+    const fpc = nextPos.b[fSq];
+    if(!fpc || colorOf(fpc) !== moverSide) continue;
+    const fpt = fpc.toUpperCase();
+    if(fpt === 'K') continue;
+    if(fpt === 'P' && !innerCenter.includes(sqNameOf(fSq))) continue;
+    if(attacked(pos, fSq, oppSide) && !isSquareDefendedLegal(pos, fSq, moverSide) && isSquareDefendedLegal(nextPos, fSq, moverSide)){
+      defendedTarget = (OR_PIECE_NAMES[fpt] || 'piece') + ' on ' + sqNameOf(fSq);
+      break;
+    }
+  }
+  if(defendedTarget && !(pt === 'P' && innerCenter.includes(toName))){
+    return addSt('Defends the attacked ' + defendedTarget + '.');
+  }
   if(pt === 'P'){
     if(innerCenter.includes(toName)) return addSt('Claims central space with ' + toName + '.');
     const dir = moverSide === 'w' ? 1 : -1;
@@ -3684,9 +3750,15 @@ function synthesizeMovePurpose(pos, move, line, ply){
   }
   if(pt === 'R' || pt === 'Q'){
     const myPawn = moverSide === 'w' ? 'P' : 'p';
-    let hasOwnPawn = false;
+    const oppPawn = moverSide === 'w' ? 'p' : 'P';
+    let hasOwnPawn = false, hasOppPawn = false;
     for(let rk = 1; rk < 7; rk++){
-      if(nextPos.b[rk * 8 + toFile] === myPawn){ hasOwnPawn = true; break; }
+      const fp = nextPos.b[rk * 8 + toFile];
+      if(fp === myPawn) hasOwnPawn = true;
+      else if(fp === oppPawn) hasOppPawn = true;
+    }
+    if(!hasOwnPawn && hasOppPawn){
+      return addSt('Pressures the half-open ' + FILES[toFile] + '-file.');
     }
     if(!hasOwnPawn){
       return addSt('Activates the ' + pName + ' on the open ' + FILES[toFile] + '-file.');
@@ -3709,17 +3781,19 @@ function synthesizeFallbackPlan(line){
   const moves = (comp && !comp.err && Array.isArray(comp.moves)) ? comp.moves : [];
   const sans = (comp && !comp.err && Array.isArray(comp.sans)) ? comp.sans : [];
   let pos = startPos();
-  let castledSelf = false, castledOpp = false, selfCastleType = '';
+  let castledSelf = false, castledOpp = false, selfCastleType = '', oppCastleType = '';
   for(let i = 0; i < moves.length; i++){
     const mv = moves[i];
     const san = sans[i] || '';
     const turnSide = (i % 2 === 0) ? 'w' : 'b';
     if(san.startsWith('O-O')){
-      if(turnSide === side){ castledSelf = true; selfCastleType = san.startsWith('O-O-O') ? 'queenside' : 'kingside'; }
-      else castledOpp = true;
+      const cType = san.startsWith('O-O-O') ? 'queenside' : 'kingside';
+      if(turnSide === side){ castledSelf = true; selfCastleType = cType; }
+      else { castledOpp = true; oppCastleType = cType; }
     }
     pos = makeMove(pos, mv);
   }
+  const oppSideCastled = castledSelf && castledOpp && selfCastleType && oppCastleType && selfCastleType !== oppCastleType;
   const myP = side === 'w' ? 'P' : 'p';
   const oppP = opp === 'w' ? 'P' : 'p';
   const centerNames = side === 'w' ? ['d4', 'e4', 'c4'] : ['d5', 'e5', 'c5'];
@@ -3727,11 +3801,12 @@ function synthesizeFallbackPlan(line){
   const goalParts = [];
   if(heldCenter.length) goalParts.push('Keep control over ' + heldCenter.join('/'));
   else goalParts.push('Challenge the center with piece play');
-  if(castledSelf) goalParts.push('king is castled ' + selfCastleType);
+  if(oppSideCastled) goalParts.push('opposite-side castling race');
+  else if(castledSelf) goalParts.push('king is castled ' + selfCastleType);
   else goalParts.push('finish development and castle safely');
   const gText = toStraightAsciiCue(goalParts.join('; ') + '.', 140);
 
-  const leverFiles = side === 'w' ? ['c', 'd', 'e', 'f'] : ['c', 'd', 'e', 'f'];
+  const leverFiles = ['c', 'd', 'e', 'f'];
   const targetRank = side === 'w' ? 3 : 4;
   const breakCands = [];
   for(let fi = 0; fi < leverFiles.length; fi++){
@@ -3743,10 +3818,13 @@ function synthesizeFallbackPlan(line){
       breakCands.push(FILES[fIdx] + (targetRank + 1));
     }
   }
+  const stormHint = oppSideCastled
+    ? ('Launch a pawn storm toward the enemy ' + oppCastleType + ' king.')
+    : '';
   const bText = toStraightAsciiCue(
-    breakCands.length
+    stormHint || (breakCands.length
       ? ('Consider ' + breakCands.slice(0, 3).join(', ') + ' pawn breaks to open lines.')
-      : ('Prepare a flank break (' + (side === 'w' ? 'a4/b4 or f4' : 'a5/b5 or f5') + ') once developed.'),
+      : ('Prepare a flank break (' + (side === 'w' ? 'a4/b4 or f4' : 'a5/b5 or f5') + ') once developed.')),
     140
   );
 
@@ -3758,23 +3836,31 @@ function synthesizeFallbackPlan(line){
     if(pc && minorTypes.includes(pc)) devNeeded.push(pc.toUpperCase() + FILES[f] + (backRank + 1));
   }
   const openFiles = [];
+  const oppPawnFiles = new Array(8).fill(false);
   for(let f = 0; f < 8; f++){
     let hasMyP = false, hasOppP = false;
     for(let r = 1; r < 7; r++){
       const pc = pos.b[r * 8 + f];
       if(pc === myP) hasMyP = true;
-      if(pc === oppP) hasOppP = true;
+      if(pc === oppP){ hasOppP = true; oppPawnFiles[f] = true; }
     }
     if(!hasMyP && (hasOppP || f === 2 || f === 3 || f === 4)) openFiles.push(FILES[f]);
   }
+  const isoOppFiles = [];
+  for(let f = 1; f < 7; f++){
+    if(oppPawnFiles[f] && !oppPawnFiles[f - 1] && !oppPawnFiles[f + 1]) isoOppFiles.push(FILES[f]);
+  }
   const rParts = [];
   if(devNeeded.length) rParts.push('develop ' + devNeeded.slice(0, 3).join('/'));
+  if(isoOppFiles.length) rParts.push('target isolated ' + isoOppFiles[0] + '-pawn');
   if(openFiles.length) rParts.push('route rooks to ' + openFiles.slice(0, 2).join('/') + '-file');
   const rText = toStraightAsciiCue((rParts.length ? rParts.join('; ') : 'Coordinate rooks behind central levers') + '.', 140);
 
   const wParts = [];
   if(line.k === 'p' || (typeof tierOf === 'function' && tierOf(line) === 'trap')){
     wParts.push('Trappy line - double-check forcing replies and tactics');
+  } else if(oppSideCastled){
+    wParts.push('Fast opposite-wing race - watch counter-storm breakthroughs on your king');
   } else if(!castledSelf && castledOpp){
     wParts.push('Opponent is already castled - avoid opening the center prematurely');
   } else if(inCheck(pos, side)){
@@ -3784,6 +3870,131 @@ function synthesizeFallbackPlan(line){
   }
   const wText = toStraightAsciiCue(wParts.join('. ') + '.', 140);
   return { g: gText, b: bText, r: rText, w: wText };
+}
+
+function spotPosFanout(side, pk){
+  if(!pk || typeof ACTIVE_POS_INDEX === 'undefined' || !ACTIVE_POS_INDEX) return 1;
+  const s = side === 'b' ? 'b' : 'w';
+  const map = ACTIVE_POS_INDEX[s];
+  if(!map || !map.has(pk)) return 1;
+  const entries = map.get(pk) || [];
+  const ids = new Set();
+  for(let i = 0; i < entries.length; i++){
+    const lines = entries[i] && entries[i].lines;
+    if(!Array.isArray(lines)) continue;
+    for(let j = 0; j < lines.length; j++){
+      const l = lines[j] && lines[j].l;
+      if(!l || !l.id) continue;
+      if(typeof isActiveLine === 'function' && !isActiveLine(l)) continue;
+      if(typeof tierOf === 'function' && tierOf(l) === 'off') continue;
+      ids.add(l.id);
+    }
+  }
+  return Math.max(1, ids.size);
+}
+
+function diagnoseConfusionSlip(line, ply, badMove, badSan){
+  const empty = { text: '', confusion: null };
+  if(!line || !Array.isArray(line.keys) || !Array.isArray(line.sans) || !Array.isArray(line.moves)) return empty;
+  if(typeof ply !== 'number' || ply < 0 || ply >= line.moves.length || !badMove || !badSan) return empty;
+  const side = line.side === 'b' ? 'b' : 'w';
+  const normCmp = s => String(s || '').replace(/[+#!?]/g, '').trim();
+  const bNorm = normCmp(badSan);
+  const expNorm = normCmp(line.sans[ply]);
+  if(!bNorm || bNorm === expNorm) return empty;
+  const idxMap = (typeof ACTIVE_POS_INDEX !== 'undefined' && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side]) ? ACTIVE_POS_INDEX[side] : null;
+  const activeNonOff = l => !!(l && l.id !== line.id && (typeof isActiveLine !== 'function' || isActiveLine(l)) && (typeof tierOf !== 'function' || tierOf(l) !== 'off'));
+
+  // Priority 1: Exact position exists in another active line (Core vs Sideline/Trap)
+  const pk = line.keys[ply];
+  if(idxMap && pk && idxMap.has(pk)){
+    const entries = idxMap.get(pk) || [];
+    const hit = entries.find(e => e && ((e.move && e.move.from === badMove.from && e.move.to === badMove.to && (e.move.promo || '') === (badMove.promo || '')) || normCmp(e.san) === bNorm));
+    if(hit && Array.isArray(hit.lines)){
+      const others = hit.lines.filter(x => x && activeNonOff(x.l));
+      if(others.length){
+        const curTier = (typeof tierOf === 'function') ? tierOf(line) : 'core';
+        const hasOtherCore = others.some(x => (typeof tierOf === 'function' ? tierOf(x.l) : 'core') === 'core' && x.l.k !== 'p');
+        if(curTier === 'core' && !hasOtherCore){
+          return {
+            text: toStraightAsciiCue('Sideline/Trap move: ' + badSan + ' is not your Core line here.', 96),
+            confusion: { kind: 'noncore', hubPk: '', side, moveKeyA: '', moveKeyB: '', sisOpp: '' }
+          };
+        }
+        if(curTier !== 'core' && hasOtherCore){
+          return {
+            text: toStraightAsciiCue('Core move: ' + badSan + ' is your main line, not this variation.', 96),
+            confusion: { kind: 'noncore', hubPk: '', side, moveKeyA: '', moveKeyB: '', sisOpp: '' }
+          };
+        }
+      }
+    }
+  }
+
+  // Priority 2: Premature same-line move order (strictly bounded by effectiveEndPly)
+  const effLim = (typeof effectiveEndPly === 'function' && typeof recOf === 'function')
+    ? Math.min(line.sans.length, effectiveEndPly(line, recOf(line)))
+    : line.sans.length;
+  for(let k = ply + 2; k <= ply + 6 && k < effLim; k += 2){
+    if(normCmp(line.sans[k]) === bNorm){
+      const mvNum = Math.floor(k / 2) + 1;
+      return {
+        text: toStraightAsciiCue('Too early: ' + badSan + ' comes on move ' + mvNum + ' in this line.', 96),
+        confusion: { kind: 'order', hubPk: '', side, moveKeyA: '', moveKeyB: '', sisOpp: '' }
+      };
+    }
+  }
+
+  // Priority 3: 1-ply sister fork (only emits hubPk here for #fcCompareBtn)
+  if(ply >= 1 && idxMap && line.keys[ply - 1]){
+    const hubPk = line.keys[ply - 1];
+    const curOppSan = line.sans[ply - 1];
+    const curOppMk = moveKeyOf(line.moves[ply - 1]);
+    const oppEntries = idxMap.get(hubPk) || [];
+    const oppLim = Math.min(16, oppEntries.length);
+    for(let i = 0; i < oppLim; i++){
+      const oe = oppEntries[i];
+      if(!oe || !oe.san || oe.san === curOppSan || !Array.isArray(oe.lines)) continue;
+      const lLim = Math.min(16, oe.lines.length);
+      for(let j = 0; j < lLim; j++){
+        const x = oe.lines[j];
+        if(!x || !activeNonOff(x.l) || !Array.isArray(x.l.sans)) continue;
+        if(x.nextPly < x.l.sans.length && ((x.nextPly % 2 === 0 ? 'w' : 'b') === side) && normCmp(x.l.sans[x.nextPly]) === bNorm){
+          const sisOppMk = moveKeyOf(oe.move);
+          return {
+            text: toStraightAsciiCue('Mix-up: ' + badSan + ' is after ' + oe.san + ' (here ' + curOppSan + ').', 96),
+            confusion: { kind: 'sister', hubPk, side, moveKeyA: curOppMk, moveKeyB: sisOppMk, sisOpp: oe.san }
+          };
+        }
+      }
+    }
+  }
+
+  // Priority 4: 2-ply grandparent fork (never emits hubPk for #fcCompareBtn)
+  if(ply >= 3 && idxMap && line.keys[ply - 3]){
+    const gpPk = line.keys[ply - 3];
+    const curGpOpp = line.sans[ply - 3];
+    const gpEntries = idxMap.get(gpPk) || [];
+    const gpLim = Math.min(16, gpEntries.length);
+    for(let i = 0; i < gpLim; i++){
+      const ge = gpEntries[i];
+      if(!ge || !ge.san || ge.san === curGpOpp || !Array.isArray(ge.lines)) continue;
+      const lLim = Math.min(16, ge.lines.length);
+      for(let j = 0; j < lLim; j++){
+        const x = ge.lines[j];
+        if(!x || !activeNonOff(x.l) || !Array.isArray(x.l.sans)) continue;
+        const p2 = x.nextPly + 2;
+        if(p2 < x.l.sans.length && ((p2 % 2 === 0 ? 'w' : 'b') === side) && normCmp(x.l.sans[p2]) === bNorm){
+          return {
+            text: toStraightAsciiCue('Mix-up: ' + badSan + ' belongs to the ' + ge.san + ' branch.', 96),
+            confusion: { kind: 'gp', hubPk: '', side, moveKeyA: '', moveKeyB: '', sisOpp: ge.san }
+          };
+        }
+      }
+    }
+  }
+
+  return empty;
 }
 
 async function shareGhostCodeToClipboard(label, text){

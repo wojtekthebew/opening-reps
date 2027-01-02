@@ -107,25 +107,40 @@ function isUngradedRun(){
 }
 function clearRewindState(){
   if(S.rewindTimer){ clearTimeout(S.rewindTimer); S.rewindTimer = 0; }
+  if(typeof deferredAdvanceFn === 'function'){ deferredAdvanceFn = null; deferredAdvanceToken = -1; }
   S.inRewindPhase = false;
   S.rewindSlipPly = -1;
   S.rewindEndPly = 0;
   S.rewindClean = true;
+  S.rewindGuided = false;
   S.rewindSavedFinish = null;
   syncSubRunnerState();
 }
+function restoreFinishBoardEnd(fin){
+  if(!S.line || !Array.isArray(S.line.moves)) return;
+  const targetEnd = (fin && fin.stageEndPly > 0) ? Math.min(S.line.moves.length, fin.stageEndPly) : S.line.moves.length;
+  let p = startPos(), lm = null, k = 0;
+  for(; k < targetEnd && k < S.line.moves.length; k++){
+    lm = S.line.moves[k];
+    p = makeMove(p, lm);
+  }
+  S.pos = p; S.last = lm; S.ply = k; S.selSq = -1; S.flash = -1; S.hint = 0;
+}
 function cancelRewindToFinish(){
   const fin = S.rewindSavedFinish;
+  const wasGuided = !!S.rewindGuided;
   const had = !!(S.inRewindPhase || S.rewindTimer);
   clearRewindState();
   if(!had) return false;
+  S.token++;
   S.ungradedReplay = false;
   S.done = true;
   S.graded = true;
+  restoreFinishBoardEnd(fin);
   if(fin && S.line && fin.line && fin.line.id === S.line.id){
     S.lastFinish = fin;
   }
-  setMsg('Repair skipped - original finish restored.', 'info');
+  setMsg(wasGuided ? 'Walkthrough skipped - finish card restored.' : 'Repair skipped - original finish restored.', 'info');
   if(typeof render === 'function') render();
   return true;
 }
@@ -300,15 +315,81 @@ function penalizeIfDirty(){
     S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
     const revFlag = r.stageIntroRetry ? 'si' : (r.warmup ? 'w' : '');
     pushRevlog({ts:Date.now(), id:S.line.id, gid:S.line.gid, q:effQ, zone:gr.zone, st:r.before.state, ivl:r.ivl, S:r.S||0, D:r.D||5, sec:elapsedSec, maxSec:slowest?slowest.sec:0, mp:S.plyMissed?S.plyMissed.size:0, ...(gr.maxFail>=2?{gf:gr.maxFail}:{}), ...(revFlag?{flag:revFlag}:{}), abandoned:1});
-    const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || r.stageIntroRetry || (effQ === 'partial' && (r.early || r.warmup)) || (effQ === 'again' && r.warmup));
     if(!gr.isHesitation){
-      enqueueRetry(S.line.id);
-      if(touched.size) S.retryPly[S.line.id] = Math.min(...touched);
-      if(keptSched){ S.spotOnly.add(S.line.id); S.retryLeft[S.line.id] = 1; }
-      else { S.spotOnly.delete(S.line.id); delete S.retryLeft[S.line.id]; }
+      const cmP = computeCollapseMeta(S.plyMissed, S.plyHinted, S.plyHintLevel, reachedPlies.filter(p => !touched.has(p)).length, reachedCnt, S.line.id, nowP);
+      applyPostMissRetryPolicy(S.line, effQ, r, [...touched], S.plyMissed ? S.plyMissed.size : 0, !!S.usedHint, cmP.isCollapse);
     }
     buildTabs(); buildSel();
   }
+}
+function computeCollapseMeta(missedSet, hintedSet, plyHintLevel, cleanCnt, totalUser, lineId, nowMs){
+  const mp = missedSet ? missedSet.size : 0;
+  const acc = totalUser > 0 ? (cleanCnt / totalUser) : 1;
+  let fullBlanks = 0;
+  if(missedSet){
+    for(const p of missedSet){
+      if((plyHintLevel && plyHintLevel[p] >= 2) || (hintedSet && hintedSet.has(p))) fullBlanks++;
+    }
+  }
+  const isCollapse = mp >= 4 || (mp >= 3 && acc < 0.75) || (totalUser >= 3 && acc <= 0.50) || (fullBlanks >= 2 && mp >= 2);
+  let priorAgainToday = 0;
+  if(isCollapse && lineId && typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+    const t = nowMs || Date.now();
+    const d0 = studyDayStart(t), d1 = nextStudyDayStart(t);
+    for(let i = 0; i < REVLOG.length; i++){
+      const e = REVLOG[i];
+      if(e && e.id === lineId && e.q === 'again' && !e.abandoned && e.flag !== 'rc' && e.ts >= d0 && e.ts < d1){
+        priorAgainToday++;
+      }
+    }
+  }
+  return { mp, acc, fullBlanks, isCollapse, repeatCollapseToday: isCollapse && priorAgainToday >= 1 };
+}
+function applyPostMissRetryPolicy(line, q, r, touchedPlies, mp, usedHint, isCollapse){
+  if(!line || !r) return 'none';
+  const id = line.id;
+  const clearRetryMeta = () => {
+    dropRetry(id);
+    if(S.retryPly) delete S.retryPly[id];
+    if(S.retryLeft) delete S.retryLeft[id];
+    if(S.spotOnly && typeof S.spotOnly.delete === 'function') S.spotOnly.delete(id);
+  };
+  const setRetryAnchor = (L, firstSlip) => {
+    if(!(typeof firstSlip === 'number' && firstSlip >= 0) || firstSlip <= 6){
+      if(S.retryPly) delete S.retryPly[L.id];
+      return;
+    }
+    const bp = L.bp || 0;
+    S.retryPly[L.id] = (bp > 0 && firstSlip >= bp && firstSlip <= bp + 2) ? (bp + 1) : firstSlip;
+  };
+  const validTouched = Array.isArray(touchedPlies) ? touchedPlies.filter(p => typeof p === 'number' && p >= 0) : [];
+  const firstTouch = validTouched.length ? Math.min(...validTouched) : -1;
+  const futureKeptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || (q === 'partial' && r.early));
+  const shortKeptSched = !!(r.stageIntroRetry || ((q === 'partial' || q === 'again') && r.warmup));
+  if(shortKeptSched){
+    clearRetryMeta();
+    return 'none';
+  }
+  if(futureKeptSched){
+    if(!S.isFromRetry && mp <= 1 && !usedHint){
+      enqueueRetry(id);
+      setRetryAnchor(line, firstTouch);
+      S.spotOnly.add(id);
+      S.retryLeft[id] = 1;
+      return 'spot';
+    }
+    clearRetryMeta();
+    return 'none';
+  }
+  if(!isCollapse && !S.isFromRetry){
+    enqueueRetry(id);
+    setRetryAnchor(line, firstTouch);
+    S.spotOnly.delete(id);
+    delete S.retryLeft[id];
+    return 'retry';
+  }
+  clearRetryMeta();
+  return 'collapse';
 }
 function snapshotRunUndo(kind, key){
   if(!S.runUndo || S.graded || S.mode!=='drill' || S.intro || S.extIntro || S.stageIntro || isUngradedRun() || !S.line) return;
@@ -585,6 +666,8 @@ function requestRestartLine(forceFull){
   if(isDirtyUnfinished){
     penalizeIfDirty();
     if(S.graded){
+      const actLock = (S.lockIn && S.lockIn.active && Array.isArray(S.lockIn.queue)) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+      if(actLock && actLock.graded) actLock.penalized = true;
       S.forceFullOnce = true;
       S._keepUngradedReplay = true;
       setMsg('', '');
@@ -913,7 +996,9 @@ function buildSpotQueue(scopeOpt){
       const st = posErrStatus(POS_ERR[pk], now);
       if(st && st.tier !== 'fixed'){
         seen.add(pk);
-        items.push({line:l, ply:k, key:pk, weight:st.weight});
+        const fan = (typeof spotPosFanout === 'function') ? spotPosFanout(l.side, pk) : 1;
+        const wFan = st.weight * (1 + Math.log2(Math.max(1, fan)));
+        items.push({line:l, ply:k, key:pk, weight:wFan});
       }
     }
   });
@@ -1261,6 +1346,7 @@ function pickLine(nowOpt){
   const byId = new Map(rScope.map(l=>[l.id,l]));
   // Purge stale retryQ entries whose real 10m timer is now due (clearing retryPly/spotOnly so graduation starts from move 1)
   if(S.retryQ.length){
+    const cfgP = ankiCfg();
     S.retryQ = S.retryQ.filter(id=>{
       const l = byId.get(id) || ALL.find(x=>x.id===id);
       if(!l){ if(S.retryQueuedAt) delete S.retryQueuedAt[id]; delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id]; return false; }
@@ -1268,6 +1354,15 @@ function pickLine(nowOpt){
       if(!isNew(l) && r.due <= now){
         if(S.retryQueuedAt) delete S.retryQueuedAt[id]; delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id];
         return false;
+      }
+      if(!isNew(l) && !S.spotOnly.has(id) && !r.warmupPending && isLearning(r) && r.due > now){
+        const stArr = r.state === 'relearning' ? cfgP.relearnSteps : cfgP.learnSteps;
+        const stepMin = stArr[Math.min(r.step || 0, stArr.length - 1)] || 10;
+        const stepMs = stepMin * MIN;
+        if(stepMs >= 6 * MIN && (r.due - now) <= Math.min(3 * MIN, stepMs * 0.30)){
+          if(S.retryQueuedAt) delete S.retryQueuedAt[id]; delete S.retryPly[id]; S.spotOnly.delete(id); delete S.retryLeft[id];
+          return false;
+        }
       }
       return true;
     });
@@ -1775,6 +1870,7 @@ function startLine(fresh, opts){
   } else if(S.mode==='blitz' && S.blitz.active && !S.blitz.isDailySeed && S.startMode==='branch' && L.bp>0){
     jumpPly=L.bp;
   }
+  S.forceFullOnce=false;
   const effEndFinal = (typeof effectiveEndPly === 'function') ? effectiveEndPly(L, r) : L.moves.length;
   const uPliesForClamp = getUserTurnPlies(L).filter(p => p < effEndFinal);
   const maxAutoSkipPly = uPliesForClamp.length >= 2
@@ -1800,6 +1896,64 @@ function startLine(fresh, opts){
     return;
   }
   step();
+}
+
+function startRewindPhase(opts){
+  const guided = !!(opts && opts.guided);
+  if(S.mode !== 'drill' || !S.line || S.sandbox || S.workout || (S.lockIn && S.lockIn.active)) return false;
+  const lf = S.lastFinish;
+  if(!lf || !lf.line || lf.line.id !== S.line.id || lf.mode !== 'drill') return false;
+  if(lf.overridden === 'easy') return false;
+  const want = S.line.side === 'w' ? 0 : 1;
+  const stageEnd = (lf.stageEndPly > 0) ? Math.min(S.line.moves.length, lf.stageEndPly) : S.line.moves.length;
+  const rawSlip = (typeof lf.firstSlipPly === 'number' && lf.firstSlipPly >= 0) ? lf.firstSlipPly : want;
+  if(!guided && rawSlip < 4) return false;
+  const targetUserPly = Math.max(want, rawSlip - 2);
+  const cuePly = Math.max(0, targetUserPly - 1);
+  const endPly = guided ? stageEnd : Math.min(stageEnd, rawSlip + 1);
+  if(endPly <= cuePly) return false;
+  if(guided){
+    const r = ST[S.line.id];
+    if(r){
+      const nowW = Date.now();
+      r.learnTs = nowW;
+      if(isLearning(r)) r.warmupPending = 1;
+      if(r.state === 'review') r.peekTs = nowW;
+      save();
+    }
+  }
+  cancelAutoNext();
+  clearRewindState();
+  S.token++;
+  S.rewindSavedFinish = lf;
+  S.rewindSlipPly = rawSlip;
+  S.rewindClean = true;
+  S.rewindGuided = guided;
+  S.inRewindPhase = true;
+  S.ungradedReplay = true;
+  S.done = false;
+  S.graded = false;
+  S.rewindEndPly = endPly;
+  S.autoTo = 0;
+  S.hint = guided ? 2 : 0;
+  S.selSq = -1;
+  S.flash = -1;
+  S.lastWrong = null;
+  S.tacDiff = '';
+  S.pos = startPos();
+  S.last = null;
+  S.ply = 0;
+  for(let k = 0; k < cuePly && k < S.line.moves.length; k++){
+    const rm = S.line.moves[k];
+    S.pos = makeMove(S.pos, rm);
+    S.last = rm;
+    S.ply++;
+  }
+  syncSubRunnerState();
+  setMsg(guided ? '📖 Guided Walkthrough (Ungraded)' : '🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+  render();
+  step();
+  return true;
 }
 
 function step(){
@@ -1840,64 +1994,6 @@ function step(){
   if(S.spotDrill && S.spotCur && S.ply >= S.spotEndPly){ finish(); return; }
   const effEndStep = (S.line && typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : (S.line ? S.line.moves.length : 0);
   if(S.ply>=effEndStep){
-    const canAutoRewind = S.mode==='drill' && !S.spotDrill && !S.workout && !isSingleLineSubRunnerActive() &&
-      !S.intro && !S.extIntro && !S.stageIntro && !S.ungradedReplay && !S.graded &&
-      S.plyMissed && [...S.plyMissed].some(p => p >= 4);
-    if(canAutoRewind){
-      const firstSlipPly = Math.min(...[...S.plyMissed].filter(p => p >= 4));
-      const want = S.line.side==='w' ? 0 : 1;
-      const targetUserPly = Math.max(want, firstSlipPly - 2);
-      const cuePly = Math.max(0, targetUserPly - 1);
-      const endPly = Math.min(effEndStep, firstSlipPly + 1);
-      finish();
-      cancelAutoNext();
-      S.rewindSavedFinish = S.lastFinish;
-      S.rewindSlipPly = firstSlipPly;
-      S.rewindClean = true;
-      const tkRw = S.token;
-      setMsg('🔒 Lock It In · 2-move repair (Ungraded)...', 'info');
-      render();
-      if(!S.lockIn){
-        S.rewindTimer = setTimeout(()=>{
-          S.rewindTimer = 0;
-          if(tkRw !== S.token || !S.line || S.sandbox || S.workout || S.lockIn || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)) return;
-          const enterRewind = () => {
-            if(tkRw !== S.token || !S.line || S.sandbox || S.workout || S.lockIn || S.mode !== 'drill' || (S.lastFinish && S.lastFinish.overridden)) return;
-            S.inRewindPhase = true;
-            S.ungradedReplay = true;
-            S.done = false;
-            S.graded = false;
-            S.rewindEndPly = endPly;
-            S.autoTo = 0;
-            S.hint = 0;
-            S.selSq = -1;
-            S.flash = -1;
-            S.lastWrong = null;
-            S.tacDiff = '';
-            S.pos = startPos();
-            S.last = null;
-            S.ply = 0;
-            for(let k = 0; k < cuePly && k < S.line.moves.length; k++){
-              const rm = S.line.moves[k];
-              S.pos = makeMove(S.pos, rm);
-              S.last = rm;
-              S.ply++;
-            }
-            syncSubRunnerState();
-            setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
-            render();
-            step();
-          };
-          if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
-            deferredAdvanceFn = enterRewind;
-            deferredAdvanceToken = tkRw;
-            return;
-          }
-          enterRewind();
-        }, 380);
-      }
-      return;
-    }
     finish();
     return;
   }
@@ -1905,7 +2001,7 @@ function step(){
     if(S.ply===0 && !S.spotDrill && !S.workout) setMsg('⏩ Skipping moves you already know…','info');
     render();
     const tk=S.token;
-    setTimeout(()=>{ if(tk!==S.token || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, S.ply===0?200:75);
+    setTimeout(()=>{ if(tk!==S.token || S.done || S.graded || !S.line || S.ply>=S.line.moves.length || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, S.ply===0?200:75);
     return;
   }
   if(userTurn()){
@@ -1946,7 +2042,12 @@ function step(){
       S.moveT0 = Date.now(); S.movePausedMs = 0; S.moveHiddenAt = isDrillUiPaused() ? S.moveT0 : 0;
     }
     if(S.inRewindPhase){
-      if(S.msgCls !== 'bad') setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+      if(S.rewindGuided){
+        S.hint = 2;
+        setMsg('📖 Walkthrough · play shown move: ' + S.line.sans[S.ply], 'info');
+      } else if(S.msgCls !== 'bad'){
+        setMsg('🔒 Lock It In · Last 2 moves (Ungraded)', 'info');
+      }
     } else if(S.ghostDuel && S.ghostDuel.active){
       if(S.msgCls !== 'bad') setMsg('👻 Beat Bro: ' + (S.ghostDuel.elapsedMs / 1000).toFixed(1) + 's · ' + S.ghostDuel.slips + ' slip' + (S.ghostDuel.slips === 1 ? '' : 's'), 'info');
     } else if(S.revengeBounty){
@@ -2003,7 +2104,7 @@ function step(){
     render();
     const tk=S.token;
     const delay = S.workout ? (S.workout.kind==='gauntlet' ? 260 : 220) : (S.mode==='blitz' ? 220 : (S.ply===0?450:((S.comboStreak||0)>=3?250:320)));
-    setTimeout(()=>{ if(tk!==S.token || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, delay);
+    setTimeout(()=>{ if(tk!==S.token || S.done || S.graded || !S.line || S.ply>=S.line.moves.length || (S.workout && S.workout.over)) return; play(S.line.moves[S.ply], false); }, delay);
   }
 }
 function play(m, byUser){
@@ -2523,7 +2624,9 @@ function finish(){
       const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
       const recBeforeStage = recOf(S.line);
       const stageIntroMissOnly = !!(recBeforeStage.stageIntroFromPly > 0 && fullTouched.size > 0 && [...fullTouched].every(p => p >= recBeforeStage.stageIntroFromPly));
-      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly});
+      const firstSlipPly = (gr.primaryPly >= 0 ? gr.primaryPly : (missedSet.size ? Math.min(...missedSet) : -1));
+      const cmF = computeCollapseMeta(missedSet, S.plyHinted, S.plyHintLevel, cleanCnt, totalUser, S.line.id, nowFinish);
+      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly, isCollapse: cmF.isCollapse, repeatCollapseToday: cmF.repeatCollapseToday, firstSlipPly});
       S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
       const revFlag = r.stageIntroRetry ? 'si' : (r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.peekConfirm ? 'pk' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : '')))));
       const revlogIdx = pushRevlog({
@@ -2535,11 +2638,13 @@ function finish(){
         ...(revFlag ? {flag:revFlag} : {})
       });
       const missed=[...missedSet];
+      const preservedConfusion = (S.lastWrong && S.lastWrong.confusion) || (S.firstWrong && S.firstWrong.confusion) || null;
       S.lastFinish={
         mode:'drill', line:S.line, before:r.before, res:r, elapsedSec, cleanCnt, totalUser, q, usedHint:!!S.usedHint,
         gradeReason:gr.reason, gradeZone:gr.zone, isHesitation:gr.isHesitation, slowestMove, revlogIdx,
         firstSlipPly:(gr.primaryPly>=0?gr.primaryPly:(missed.length?Math.min(...missed):-1)),
-        lastWrong:S.lastWrong||S.firstWrong||null,
+        lastWrong:S.lastWrong||S.firstWrong||null, confusion:preservedConfusion,
+        isCollapse:cmF.isCollapse, stageRestaged:!!r.stageRestaged,
         highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto, overridden:null,
         runPreLive:(S.runPreLive || []).slice(), newlyAllAuto, priorCleanCnt, priorCleanBestSec,
         stageEndPly:effEndFinish, stageUnlocked:!!r.stageUnlocked, stageNextPly:r.stageNextPly||0
@@ -2573,33 +2678,34 @@ function finish(){
           }
         }
       } else {
-        enqueueRetry(S.line.id);
-        const touched=[...new Set([...missedSet, ...(S.plyHinted||[])])];
-        if(touched.length) S.retryPly[S.line.id]=Math.min(...touched);
-        const keptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || r.stageIntroRetry || (q === 'partial' && r.early) || ((q === 'partial' || q === 'again') && r.warmup));
-        if(keptSched){ S.spotOnly.add(S.line.id); S.retryLeft[S.line.id] = 1; }
-        else { S.spotOnly.delete(S.line.id); delete S.retryLeft[S.line.id]; }
+        const retryKind = applyPostMissRetryPolicy(S.line, q, r, [...fullTouched], mp, !!S.usedHint, cmF.isCollapse);
         const back=fmtInterval(Math.max(0,(r.due-Date.now())/DAY));
         if(r.stageIntroRetry){
-          setMsg('New stage still settling - '+cfg.learnSteps[0]+'m retry (schedule kept).','info');
+          setMsg('New stage still settling - back in '+cfg.learnSteps[0]+'m (schedule kept).','info');
         } else if(r.warmup){
-          setMsg((gr.reason || 'Warm-up slip')+' - retry queued (schedule kept).','info');
+          setMsg((gr.reason || 'Warm-up slip')+' - back in '+back+' (schedule kept).','info');
         } else if(r.tailGrad){
           S.sessionStats.lockedIn++;
+          if(typeof DAILY_STAT !== 'undefined' && DAILY_STAT && DAILY_STAT.snap && DAILY_STAT.snap.newAllow === 0 && typeof effectiveNewCap === 'function' && effectiveNewCap(nowFinish) > 0 && typeof refreshDailySnap === 'function'){
+            refreshDailySnap(nowFinish);
+          }
           toastMsg = 'Provisional check (tail retry): '+S.line.n+' → '+nextWhen;
-          setMsg((gr.reason || 'Late tail slip')+' — provisional '+nextWhen+' check + tail retry queued','info');
+          setMsg((gr.reason || 'Late tail slip')+' — provisional '+nextWhen+' check'+(retryKind==='spot'?' + tail retry queued':''),'info');
         } else if(r.provGrad){
           S.sessionStats.lockedIn++;
+          if(typeof DAILY_STAT !== 'undefined' && DAILY_STAT && DAILY_STAT.snap && DAILY_STAT.snap.newAllow === 0 && typeof effectiveNewCap === 'function' && effectiveNewCap(nowFinish) > 0 && typeof refreshDailySnap === 'function'){
+            refreshDailySnap(nowFinish);
+          }
           toastMsg = 'Provisional check (slip retry): '+S.line.n+' → '+nextWhen;
-          setMsg((gr.reason || '2nd minor slip')+' — provisional '+nextWhen+' check + slip retry queued','info');
+          setMsg((gr.reason || '2nd minor slip')+' — provisional '+nextWhen+' check'+(retryKind==='spot'?' + slip retry queued':''),'info');
         } else if(r.partialConfirm){
-          setMsg((gr.reason || 'Minor slip')+' — FSRS kept ('+fmtInterval(r.ivl)+'), 1d confirm + slip retry queued','info');
+          setMsg((gr.reason || 'Minor slip')+' — FSRS kept ('+fmtInterval(r.ivl)+'), 1d confirm'+(retryKind==='spot'?' + slip retry queued':''),'info');
         } else if(q==='partial' && r.early){
-          setMsg((gr.reason || 'Minor slip')+' — early practice (FSRS kept) + slip retry queued','info');
+          setMsg((gr.reason || 'Minor slip')+' — early practice (FSRS kept)'+(retryKind==='spot'?' + slip retry queued':''),'info');
         } else if(q==='partial'){
-          setMsg((gr.reason || (mp?'One slip':'Hint used'))+' — retry queued (next '+back+')','bad');
+          setMsg((gr.reason || (mp?'One slip':'Hint used'))+(retryKind==='retry' ? (' — retry queued (next '+back+')') : (' — back in '+back)),'bad');
         } else {
-          setMsg((gr.reason || ('Missed '+mp+' moves'))+' — retry queued (next '+back+')','bad');
+          setMsg((gr.reason || ('Missed '+mp+' moves'))+(retryKind==='retry' ? (' — retry queued (next '+back+')') : (cmF.isCollapse ? (' — try Walkthrough below (back in '+back+')') : (' — back in '+back))),'bad');
         }
       }
       if(!toastMsg && countsForSession && S.sessionStats.done > 0 && S.sessionStats.done % 5 === 0){
@@ -2634,7 +2740,8 @@ function finish(){
   }
   buildTabs(); buildSel(); render();
   if(isGradedLockInDone){
-    const lockPipClean = (!S.plyMissed || S.plyMissed.size === 0) && !S.usedHint;
+    const actLockEnd = (S.lockIn && S.lockIn.active && Array.isArray(S.lockIn.queue)) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+    const lockPipClean = !(actLockEnd && actLockEnd.penalized) && (!S.plyMissed || S.plyMissed.size === 0) && !S.usedHint;
     completeCurrentLockInPip(lockPipClean);
   }
 }
@@ -2807,7 +2914,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
           S.stageIntro=false; S.stageIntroEndPly=0; S.stageFullOverride=false;
           const targetEffEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : S.line.moves.length;
           if(S.ply >= targetEffEnd) S.stageFullOverride = true;
-          S.autoTo = alt.transposed ? 0 : Math.min(S.autoTo, alt.nextPly-1);
+          S.autoTo = alt.transposed ? (alt.nextPly - 1) : Math.min(S.autoTo, alt.nextPly-1);
           if(alt.transposed){ S.plyMissed=new Set(); S.plyHinted=new Set(); S.plyFailCnt={}; S.plyHintLevel={}; S.moveTimes=[]; S.plyTimeRecorded=new Set(); S.lineHighlights=[]; S.lineNewAuto=0; S.runNewAutoPks=new Set(); S.misclickUsed=false; S.startReason=''; S.spot=false; }
           else {
             S.spot=false; S.startReason='';
@@ -2868,7 +2975,7 @@ function attemptMove(fromSq, toSq, chosenPromo){
       S.flash = toSq;
       S.selSq = -1;
       beep('slip'); haptic([30, 25, 30]); triggerBoardComboFlash('bad');
-      setMsg('🔒 Play the shown repair move (' + S.line.sans[S.ply] + ') — ungraded.', 'bad');
+      setMsg(S.rewindGuided ? ('📖 Play the shown move (' + S.line.sans[S.ply] + ') - walkthrough.') : ('🔒 Play the shown repair move (' + S.line.sans[S.ply] + ') — ungraded.'), 'bad');
       render();
       const tkRwSlip = S.token;
       setTimeout(()=>{ if(tkRwSlip !== S.token) return; S.flash = -1; render(); }, 450);
@@ -2919,12 +3026,15 @@ function attemptMove(fromSq, toSq, chosenPromo){
     S.comboStreak = 0;
     if(S.plyMissed) S.plyMissed.add(S.ply);
     if(S.mode==='drill' && !S.intro && !S.extIntro && !S.stageIntro){
-      const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply] };
+      const confRes = (typeof diagnoseConfusionSlip === 'function')
+        ? diagnoseConfusionSlip(S.line, S.ply, m, badSan)
+        : { text: '', confusion: null };
+      const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply], confusion:confRes.confusion };
       S.lastWrong = wrongObj;
-      if(!S.firstWrong) S.firstWrong = wrongObj;
-      S.tacDiff = (typeof diagnoseTacticalSlip === 'function')
+      if(!S.firstWrong || (!S.firstWrong.confusion && confRes.confusion)) S.firstWrong = wrongObj;
+      S.tacDiff = confRes.text || ((typeof diagnoseTacticalSlip === 'function')
         ? diagnoseTacticalSlip(S.pos, m, exp)
-        : '';
+        : '');
     }
     if((S.mode==='drill' || S.mode==='blitz') && canTrackWrongPos && S.line){
       if(S.mode==='drill' || ST[S.line.id]){
@@ -4953,8 +5063,11 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     if(!S.firstWrong) S.firstWrong = wrongObj;
     const isClockedWo = isWorkoutClocked(w);
     const hideBlindHint = !!(w.kind === 'shadow' && w.fullBlind);
-    S.tacDiff = (!isClockedWo && !hideBlindHint && typeof diagnoseTacticalSlip === 'function')
-      ? diagnoseTacticalSlip(activePos, m, exp)
+    const confWo = (!isClockedWo && !hideBlindHint && typeof diagnoseConfusionSlip === 'function')
+      ? diagnoseConfusionSlip(S.line, S.ply, m, badSan)
+      : { text: '', confusion: null };
+    S.tacDiff = (!isClockedWo && !hideBlindHint)
+      ? ((typeof diagnoseTacticalSlip === 'function' ? diagnoseTacticalSlip(activePos, m, exp) : '') || confWo.text)
       : '';
     if(w.flashTimerId){ clearTimeout(w.flashTimerId); w.flashTimerId = 0; }
     S.comboStreak = 0;
@@ -5117,22 +5230,28 @@ function completeWorkoutRun(skipBeep){
 function completeRewindPhase(){
   const clean = !!S.rewindClean;
   const slipPly = S.rewindSlipPly;
+  const wasGuided = !!S.rewindGuided;
   const fin = S.rewindSavedFinish;
   const lineId = S.line ? S.line.id : '';
-  if(lineId && typeof logRehearsalRun === 'function'){
+  if(!wasGuided && lineId && typeof logRehearsalRun === 'function'){
     logRehearsalRun(lineId, slipPly, clean);
   }
   clearRewindState();
   S.ungradedReplay = false;
   S.done = true;
   S.graded = true;
+  restoreFinishBoardEnd(fin);
   if(fin){
-    fin.rewindDone = true;
-    fin.rewindClean = clean;
+    if(wasGuided){
+      fin.walkthroughDone = true;
+    } else {
+      fin.rewindDone = true;
+      fin.rewindClean = clean;
+    }
     S.lastFinish = fin;
   }
   beep('ok'); haptic(16);
-  setMsg(clean ? '🔒 Locked in clean! Review plan or tap Next.' : '🔒 Repair complete - review plan or tap Next.', 'ok');
+  setMsg(wasGuided ? '📖 Walkthrough complete - review plan or tap Next.' : (clean ? '🔒 Locked in clean! Review plan or tap Next.' : '🔒 Repair complete - review plan or tap Next.'), 'ok');
   if(typeof render === 'function') render();
 }
 

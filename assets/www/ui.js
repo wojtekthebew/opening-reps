@@ -17,6 +17,26 @@ function clearTreePreviewState(){
   S.treePreviewSide = null;
   S.treePreviewArrows = null;
 }
+function closeOverlayPanelsForPlay(opts){
+  const tp = (typeof $ === 'function') ? $('treePanel') : null;
+  if(tp && tp.style && tp.style.display !== 'none'){
+    if(typeof window !== 'undefined' && typeof window.__closeTree === 'function') window.__closeTree();
+    else { tp.style.display = 'none'; clearTreePreviewState(); const tb = $('treeTogBtn'); if(tb) tb.classList.remove('on'); }
+  }
+  if(typeof $ === 'function' && $('statsPanel') && $('statsPanel').style.display !== 'none'){
+    $('statsPanel').style.display = 'none';
+    if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
+  }
+  if(typeof $ === 'function' && $('filterPanel') && $('filterPanel').style.display !== 'none'){
+    $('filterPanel').style.display = 'none';
+    if(typeof window !== 'undefined' && typeof window.__syncFilterBtn === 'function') window.__syncFilterBtn();
+  }
+  if(!(opts && opts.keepDrawers) && typeof document !== 'undefined' && document.querySelectorAll){
+    document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
+    document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
+  }
+  if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+}
 function renderPlanArrows(flip, overrideArrows){
   const svg=$('planSvg');
   if(!svg) return;
@@ -359,7 +379,7 @@ function render(){
   }
 
   const r=recOf(S.line);
-  const hideNm = ((S.ghostDuel && S.ghostDuel.active) || (S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && S.mode!=='learn' && !S.sandbox)) && !S.done;
+  const hideNm = ((S.ghostDuel && S.ghostDuel.active) || (S.workout && S.workout.hideName && !S.workout.over) || (S.hideName && S.mode!=='learn' && !S.sandbox)) && !S.done && !S.graded;
   $('title').textContent = hideNm ? ((S.line.side==='w'?'White':'Black')+' · [Name Hidden]') : (tag(S.line)+S.line.group+' · '+S.line.n+'  ('+(S.line.side==='w'?'White':'Black')+')');
   if($('hideNameBtn')){ $('hideNameBtn').classList.toggle('on', S.hideName); $('hideNameBtn').textContent = 'Hide Name: '+(S.hideName?'ON':'OFF'); }
   if($('autoNextBtn')){ $('autoNextBtn').classList.toggle('on', S.autoNext); $('autoNextBtn').textContent = 'Auto-Next: '+(S.autoNext?'ON':'OFF'); }
@@ -397,11 +417,17 @@ function render(){
     let noteTxt='';
     if(cMap && !S.sandbox && S.mode!=='blitz' && !(S.workout && !S.workout.over)){
       if(S.mode==='learn') noteTxt = cMap[S.ply] || (S.ply>0 ? cMap[S.ply-1] : '') || '';
-      else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro) && !S.done && cMap[S.ply]) noteTxt = cMap[S.ply];
+      else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro || (S.inRewindPhase && S.rewindGuided)) && !S.done && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
     }
-    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.stageIntro && !S.done && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
+    const tacAllowed = !S.sandbox && !S.intro && !S.extIntro && !S.stageIntro && !S.done && !S.graded && !isMisclickUndoActive() && (S.workout ? (!(typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) && S.workout.kind !== 'planquiz' && !(S.workout.kind === 'shadow' && S.workout.fullBlind)) : S.mode === 'drill');
     const tacTxt = (tacAllowed && typeof S.tacDiff === 'string') ? S.tacDiff : '';
+    if(!noteTxt && S.mode === 'drill' && !S.sandbox && !S.workout && !S.intro && !S.extIntro && !S.stageIntro &&
+       !S.done && !S.graded && typeof userTurn === 'function' && userTurn() &&
+       ((S.plyMissed && S.plyMissed.has(S.ply) && S.hint === 2) || (S.inRewindPhase && S.rewindGuided)) &&
+       !isMisclickUndoActive() && typeof synthesizeMovePurpose === 'function' && S.line.moves && S.ply < S.line.moves.length){
+      noteTxt = synthesizeMovePurpose(S.pos, S.line.moves[S.ply], S.line, S.ply) || '';
+    }
     if(!noteTxt && !tacTxt && !S.sandbox && !(S.workout && !S.workout.over) && !(S.lesson && !S.lesson.revealed)){
       if(S.mode === 'learn' && S.ply <= (S.line.bp || 2) && S.line.i){
         noteTxt = 'Line goal: ' + S.line.i;
@@ -531,7 +557,7 @@ function render(){
   }
   const tpEl=$('turnProg');
   if(tpEl){
-    const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done && !(S.workout && (S.workout.over || S.workout.kind==='planquiz' || S.workout.kind==='shadow' || S.workout.kind==='transpose' || (S.workout.kind==='warmup' && S.workout.cur && S.workout.cur.stageKind==='transpose')));
+    const showTp = !S.sandbox && S.mode!=='blitz' && S.line && !S.done && !S.graded && !(S.workout && (S.workout.over || S.workout.kind==='planquiz' || S.workout.kind==='shadow' || S.workout.kind==='transpose' || (S.workout.kind==='warmup' && S.workout.cur && S.workout.cur.stageKind==='transpose')));
     if(showTp){
       const effEnd = (typeof effectiveEndPly === 'function') ? effectiveEndPly(S.line, recOf(S.line)) : S.line.moves.length;
       const isStaged = effEnd > 0 && effEnd < S.line.moves.length;
@@ -618,7 +644,7 @@ function render(){
         S.startReason=''; S.spot=false;
         if(b.transposed){ S.misclickUsed=false; S.linePausedMs=0; }
         if(b.transposed || (S.firstWrong && S.firstWrong.ply >= b.nextPly-1)) S.firstWrong=null;
-        S.autoTo = b.transposed ? 0 : Math.min(S.autoTo, b.nextPly-1);
+        S.autoTo = b.transposed ? (b.nextPly - 1) : Math.min(S.autoTo, b.nextPly-1);
         const tgtRec = recOf(b.line);
         const tgtSiAnchor = Math.max(tgtRec.stageIntroTs || 0, (tgtRec.learnTs && !(tgtRec.peekTs > 0 && tgtRec.peekTs === tgtRec.learnTs)) ? tgtRec.learnTs : 0);
         if(isNew(b.line)){
@@ -782,7 +808,7 @@ function render(){
           <div class="bp-item"><span class="bp-lbl rte">♞ Piece Routes &amp; Targets</span>${escHtml(p.r)}</div>
           <div class="bp-item"><span class="bp-lbl wat">⚠️ Watch Out For</span>${escHtml(p.w)}</div>
         </div>
-        <div class="legend"><span>🟢 Pawn break</span><span>🔵 Piece route</span><span>🔴 Target square</span></div>` : (S.planOpen ? (() => {
+        <div class="legend"><span>🟢 Pawn break</span><span>🔵 Piece route</span><span>🔴 Target square</span></div>` : ((S.planOpen || S.mode === 'learn') ? (() => {
           const fb = (typeof synthesizeFallbackPlan === 'function') ? synthesizeFallbackPlan(S.line) : null;
           return `<div class="recap" style="color:var(--mute)">No structure blueprint recorded yet - see the recap above.</div>` +
             (fb ? `<div class="bp-grid" style="margin-top:6px">
@@ -911,6 +937,7 @@ function buildFilt(){
 }
 function openLineInLearn(l, targetPly){
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
+  closeOverlayPanelsForPlay();
   if(!S.activeGids.includes(l.gid) && !S.showAllTabs){ S.showAllTabs=true; savePrefs(); rebuildRepertoire(); }
   if(S.subtreeFilter && !passSubtree(l)){
     clearSubtreeFilter();
@@ -924,8 +951,6 @@ function openLineInLearn(l, targetPly){
     x.classList.toggle('on', x.dataset.mode==='learn');
     x.classList.remove('blitz-on');
   });
-  if(window.__closeTree && $('treePanel') && $('treePanel').style.display!=='none') window.__closeTree();
-  else if(typeof clearTreePreviewState==='function') clearTreePreviewState();
   buildTabs(); buildStructSel(); buildSel(); setMsg('',''); startLine(true);
   jumpToPly(targetPly!==undefined ? targetPly : l.moves.length);
   if($('title') && typeof $('title').scrollIntoView === 'function') $('title').scrollIntoView({behavior:'smooth',block:'start'});
@@ -1149,14 +1174,28 @@ function renderDailyBar(){
     html += `<div class="db-note">${txt} wait${p.rolled>1?'':'s'} for later so today stays focused.</div>`;
   }
   if(DAILY_STAT.bypassDay !== dk){
-    if(p.left === 0){
-      const rcpt = (typeof computeDailyReceipt === 'function')
-        ? computeDailyReceipt(nowBar, p)
-        : { text: '✓ Today\'s lines done!' };
-      html += `<div class="db-done"><span class="db-rcpt">${escHtml(rcpt.text)}</span><button id="dbKeepBtn">Keep Practicing</button></div>`;
-    } else if(timeDone) html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span><button id="dbKeepBtn">Keep Going</button></div>`;
+    if(p.left === 0 || timeDone){
+      const stuckCnt = ALL.filter(l => isQueueLine(l) && (recOf(l).leech === 1 || (recOf(l).lapses || 0) >= 4)).length;
+      const rescueBtnHtml = stuckCnt >= 1 ? `<button id="dbRescueBtn" type="button">⚡ Rescue ${stuckCnt} stuck</button>` : '';
+      if(p.left === 0){
+        const rcpt = (typeof computeDailyReceipt === 'function')
+          ? computeDailyReceipt(nowBar, p)
+          : { text: '✓ Today\'s lines done!' };
+        html += `<div class="db-done"><span class="db-rcpt">${escHtml(rcpt.text)}</span>${rescueBtnHtml}<button id="dbKeepBtn">Keep Practicing</button></div>`;
+      } else {
+        html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span>${rescueBtnHtml}<button id="dbKeepBtn">Keep Going</button></div>`;
+      }
+    }
   }
   bar.innerHTML = html;
+  const rb = $('dbRescueBtn');
+  if(rb) rb.onclick = () => {
+    penalizeIfDirty();
+    closeOverlayPanelsForPlay();
+    if(!(typeof startWorkout === 'function' && startWorkout('cram', { sub: 'leech' }))){
+      if(typeof toggleSpotDrill === 'function') toggleSpotDrill(true, 'all');
+    }
+  };
   const kb = $('dbKeepBtn');
   if(kb) kb.onclick = () => { DAILY_STAT.bypassDay = dk; saveDailyStat(); buildTabs(); renderDailyBar(); if(!S.workout && !S.spotDrill && S.mode==='drill' && S.sel==='random' && !S.done && S.mistakes===0 && !S.usedHint && S.ply<=firstUserPlyOf()) startLine(true); };
 }
@@ -1434,7 +1473,7 @@ function canonicalSubtreePrefix(prefix, line, pk, maxPly, gid, side){
 function drillSubtreeFromPath(prefixSans, side, gid){
   if(!Array.isArray(prefixSans) || !prefixSans.length) return;
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); exitSandbox(true); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
-  if($('treePanel') && $('treePanel').style.display !== 'none' && window.__closeTree) window.__closeTree();
+  closeOverlayPanelsForPlay();
   const curTb = TABS[S.tab];
   if(gid && curTb && !curTb.isDueTab && curTb.gid && curTb.gid !== gid){
     if(!S.activeGids.includes(gid) && !S.showAllTabs){ S.showAllTabs = true; savePrefs(); rebuildRepertoire(); }
@@ -1465,6 +1504,7 @@ function drillSubtreeFromPath(prefixSans, side, gid){
 function sparFromLeaf(line){
   if(!line || !Array.isArray(line.moves)) return;
   penalizeIfDirty(); exitSpotDrill(); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true); if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
+  closeOverlayPanelsForPlay();
   if(S.mode === 'blitz'){
     S.mode = 'drill';
     document.querySelectorAll('#modeSeg button').forEach(x=>{
@@ -1557,10 +1597,7 @@ function wireCcBountyButtons(out){
     btn.onclick = () => {
       const b = bounties[+btn.dataset.ccBounty];
       if(!b) return;
-      if(document.querySelectorAll){
-        document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
-        document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
-      }
+      closeOverlayPanelsForPlay();
       if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
       if(typeof startRevengeBounty === 'function') startRevengeBounty(b);
     };
@@ -1856,6 +1893,7 @@ function renderGameScan(syncNote){
   // Wire top-level Spot Drill Live Mistakes bar
   if($('gmSpotLiveBtn')){
     $('gmSpotLiveBtn').onclick = () => {
+      closeOverlayPanelsForPlay({ keepDrawers: true });
       const effIncHes = !!getGmFilter().spotIncludeHes || unresLapses.length === 0;
       toggleSpotDrill(true, effIncHes ? 'live+hes' : 'live');
       try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
@@ -2260,7 +2298,8 @@ function showToast(txt){
 
 function buildFinishCardHtml(){
   const lf = S.lastFinish;
-  if(!lf || !S.done || !S.line || lf.line.id !== S.line.id) return '';
+  if(!lf || !S.line || lf.line.id !== S.line.id) return '';
+  if(!S.done && !(S.graded && S.ply >= (lf.stageEndPly || S.line.moves.length))) return '';
   if(lf.mode === 'learn'){
     return '<div class="fc-box">' +
       '<div class="fc-top"><span class="fc-acc ok">Lesson Complete</span><span class="fc-time">'+lf.totalUser+' moves · '+lf.elapsedSec+'s</span></div>' +
@@ -2415,14 +2454,48 @@ function buildFinishCardHtml(){
     his.push('<span>'+escHtml(unlTxt)+'</span>');
   }
   if(lf.rewindDone) his.push('<span>'+(lf.rewindClean ? '🔒 Repair clean' : '🔒 Repair done')+'</span>');
+  if(lf.walkthroughDone) his.push('<span>📖 Walkthrough done</span>');
+  if(lf.stageRestaged && r.depthPly > 0 && S.line && S.line.moves){
+    const smR = (typeof stageMetaForLine === 'function') ? stageMetaForLine(S.line, r.depthPly) : null;
+    his.push('<span>Restaged · Stage '+((smR && smR.isStaged) ? smR.stageNum : 1)+'</span>');
+  }
   if(lf.slowestMove && !lf.slowestMove.afk && lf.slowestMove.sec >= 4){
     his.push('<span class="slow">Slowest: '+escHtml(fmtPlySan(S.line, lf.slowestMove.ply))+' ('+lf.slowestMove.sec.toFixed(1)+'s)</span>');
   }
-  const isStubborn = !!(r.leech || (r.state==='learning' && (r.lapses||0)>=3));
+  const isStubborn = !!(r.leech || (r.lapses||0)>=3);
   if(r.leech) his.push('<span class="leech">Leech · '+r.lapses+' lapses</span>');
   else if(isStubborn) his.push('<span class="leech">Stubborn · '+r.lapses+' lapses</span>');
+  const nowFc = Date.now();
+  const inLockInFc = !!(S.lockIn && S.lockIn.active);
+  let againToday = 0;
+  if(lf.q === 'again' && !inLockInFc && S.line && typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+    const d0 = studyDayStart(nowFc), d1 = nextStudyDayStart(nowFc);
+    for(let i = 0; i < REVLOG.length; i++){
+      const e = REVLOG[i];
+      if(e && e.id === S.line.id && e.q === 'again' && !e.abandoned && e.flag !== 'rc' && e.ts >= d0 && e.ts < d1){
+        againToday++;
+      }
+    }
+  }
+  if(againToday >= 2){
+    his.push('<span class="leech">2nd miss today · try Learn</span>');
+    his.push('<button id="fcLearnSlipBtn" type="button" class="fc-act">📖 Step in Learn</button>');
+  }
+  if(!inLockInFc && lf.overridden !== 'easy'){
+    if((lf.isCollapse || againToday >= 2) && !lf.walkthroughDone){
+      const wtPly = Math.max(0, (typeof lf.firstSlipPly === 'number' && lf.firstSlipPly >= 0 ? lf.firstSlipPly : 0) - 2);
+      const wtMoveNum = Math.floor(wtPly / 2) + 1;
+      his.push('<button id="fcWalkthroughBtn" type="button" class="fc-act fc-act-acc">📖 Walkthrough from m'+wtMoveNum+'</button>');
+    }
+    if(typeof lf.firstSlipPly === 'number' && lf.firstSlipPly >= 4 && !lf.rewindDone){
+      his.push('<button id="fcRepairBtn" type="button" class="fc-act">🔒 Repair 2 moves</button>');
+    }
+  }
   if(lf.lastWrong){
     his.push('<button id="fcCheckWrongBtn" type="button" class="fc-act fc-act-acc">Check '+escHtml(lf.lastWrong.badSan)+'</button>');
+  }
+  if(lf.confusion && lf.confusion.hubPk && !inLockInFc){
+    his.push('<button id="fcCompareBtn" type="button" class="fc-act">⇄ Compare vs '+escHtml(lf.confusion.sisOpp || 'sister')+'</button>');
   }
   if(isStubborn && S.line && S.line.keys){
     his.push('<button id="fcFixWeakBtn" type="button" class="fc-act fc-act-bad">⚡ Fix weak move</button>');
@@ -2436,7 +2509,6 @@ function buildFinishCardHtml(){
   }
   const hiHtml = his.length ? '<div class="fc-hi">'+his.join('')+'</div>' : '';
 
-  const nowFc = Date.now();
   const easyIvl = easyPreviewIvl(b, nowFc, ankiCfg()).ivl;
   const hideEasy = lf.overridden !== 'easy' && typeof isEasyOverrideBlocked === 'function' && isEasyOverrideBlocked(lf, nowFc);
   const hideShaky = lf.overridden !== 'shaky' && (lf.q === 'again' || (r && r.grade === 'again'));
@@ -2547,6 +2619,47 @@ function wireFinishCardHandlers(idea){
     showFcDuelCopyTip(ok ? 'Copied!' : code);
     if(ok) showToast('Copied OR1 Ghost Duel code');
   };
+  if($('fcRepairBtn')) $('fcRepairBtn').onclick = () => {
+    if(typeof startRewindPhase === 'function') startRewindPhase({ guided: false });
+  };
+  if($('fcWalkthroughBtn')) $('fcWalkthroughBtn').onclick = () => {
+    if(typeof startRewindPhase === 'function') startRewindPhase({ guided: true });
+  };
+  if($('fcLearnSlipBtn')) $('fcLearnSlipBtn').onclick = () => {
+    if(!S.line) return;
+    const lf = S.lastFinish;
+    const sp = Math.max(0, (lf && typeof lf.firstSlipPly === 'number' && lf.firstSlipPly >= 0) ? lf.firstSlipPly : firstUserPlyOf());
+    openLineInLearn(S.line, sp);
+  };
+  if($('fcCompareBtn')) $('fcCompareBtn').onclick = () => {
+    const lf = S.lastFinish;
+    const cf = lf && lf.confusion;
+    if(!S.line || !cf || !cf.hubPk) return;
+    const hubPly = Array.isArray(S.line.keys) ? S.line.keys.indexOf(cf.hubPk) : -1;
+    if($('statsPanel')){ $('statsPanel').style.display = 'none'; if($('statsTogBtn')) $('statsTogBtn').classList.remove('on'); }
+    if($('filterPanel')){ $('filterPanel').style.display = 'none'; if(window.__syncFilterBtn) window.__syncFilterBtn(); }
+    if(document.querySelectorAll){
+      document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
+      document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
+    }
+    S.treeSide = S.line.side;
+    S.treePath = (hubPly >= 0 && Array.isArray(S.line.sans)) ? S.line.sans.slice(0, hubPly) : [];
+    S.treeView = 'contrast';
+    S.treeContrast = {
+      hubPk: cf.hubPk,
+      side: cf.side || S.line.side,
+      moveKeyA: cf.moveKeyA || '',
+      moveKeyB: cf.moveKeyB || '',
+      previewKey: 'hub',
+      gid: S.line.gid || '',
+      fromFinish: true
+    };
+    if($('treePanel')) $('treePanel').style.display = 'block';
+    if($('treeTogBtn')) $('treeTogBtn').classList.add('on');
+    if(typeof renderTreePanel === 'function') renderTreePanel();
+    if(typeof window !== 'undefined' && typeof window.__syncTreeBoard === 'function') window.__syncTreeBoard();
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+  };
   if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => { if(S.lastFinish && S.lastFinish.lastWrong) checkWrongMoveInSandbox(S.lastFinish.lastWrong); };
   if($('fcEasyBtn')) $('fcEasyBtn').onclick = () => overrideLastGrade('easy');
   if($('fcShakyBtn')) $('fcShakyBtn').onclick = () => overrideLastGrade('shaky');
@@ -2575,7 +2688,9 @@ function wireFinishCardHandlers(idea){
       const pk = l.keys[k], pe = pk && POS_ERR[pk];
       const st = pe ? posErrStatus(pe, now) : null;
       if(st && st.tier !== 'fixed'){
-        if(!best || st.weight > best.weight) best = { line:l, ply:k, key:pk, weight:st.weight };
+        const fan = (typeof spotPosFanout === 'function') ? spotPosFanout(l.side, pk) : 1;
+        const wFan = st.weight * (1 + Math.log2(Math.max(1, fan)));
+        if(!best || wFan > best.weight) best = { line:l, ply:k, key:pk, weight:wFan };
       }
     }
     if(!best){
@@ -3011,7 +3126,7 @@ $('startModeBtn').addEventListener('click',()=>{
   if(S.mode==='drill'&&!S.spotDrill&&!S.done&&!S.graded&&S.mistakes===0&&!S.usedHint) startLine(false);
   else render();
 });
-$('spotDrillBtn').addEventListener('click',()=>toggleSpotDrill());
+$('spotDrillBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay(); toggleSpotDrill(); });
 if($('learnBranchBtn')) $('learnBranchBtn').addEventListener('click',()=>{ if(S.line && S.line.bp>0) jumpToPly(S.line.bp); });
 if($('hideNameBtn')) $('hideNameBtn').addEventListener('click',()=>{ S.hideName=!S.hideName; savePrefs(); render(); });
 if($('autoNextBtn')) $('autoNextBtn').addEventListener('click',()=>{ S.autoNext=!S.autoNext; if(!S.autoNext) cancelAutoNext(); savePrefs(); render(); });
@@ -3022,6 +3137,7 @@ $('sandboxBtn').addEventListener('click',()=>{
     if(S.workout && S.workout.kind==='curveball') exitWorkout();
     else exitSandbox();
   } else {
+    closeOverlayPanelsForPlay();
     const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
     if(wasWorkout){
       exitWorkout();
@@ -3036,7 +3152,7 @@ $('sbRedoBtn2').addEventListener('click',sbRedo);
 $('sbResetBtn2').addEventListener('click',sbReset);
 $('sbExitBtn2').addEventListener('click',()=>{ if(S.workout && S.workout.kind==='curveball') exitWorkout(); else exitSandbox(); });
 
-$('bhStartBtn').addEventListener('click',startBlitzRun);
+$('bhStartBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay(); startBlitzRun(); });
 $('hintBtn').addEventListener('click',()=>{
   if(!userTurn()||S.sandbox||(S.workout&&((typeof isWorkoutClocked==='function'&&isWorkoutClocked(S.workout))||S.workout.kind==='gauntlet'||S.workout.kind==='curveball'||(S.workout.kind==='shadow'&&S.workout.fullBlind)||(S.workout.kind==='warmup'&&S.workout.cur&&S.workout.cur.stageKind==='gauntlet')))) return;
   if(S.workout && S.workout.kind === 'planquiz'){
@@ -3484,7 +3600,7 @@ $('pgnParseBtn').addEventListener('click',()=>{
         const optSwap = cnt>1 ? `Make new Core at ${mv}${escHtml(c.newSan)} (demote all ${cnt} Core lines → Alt)` : `Make new Core at ${mv}${escHtml(c.newSan)} (demote "${escHtml(c.lineName)}" → Alt)`;
         cfHtml=`<select data-pgn-res="${idx}" style="margin-top:4px;width:100%"><option value="alt" ${r.res==='alt'?'selected':''}>${optAlt}</option><option value="swap" ${r.res==='swap'?'selected':''}>${optSwap}</option></select>`;
       }
-      return `<div class="pv-item"><input type="checkbox" data-pi="${idx}" checked><div><div><b>${escHtml(r.line.n)}</b> (${r.plies} plies${r.line.p?' · 🎯 arrows':''})</div><div class="pv-mv">${escHtml(r.line.m)}</div>${cfHtml}</div></div>`;
+      return `<div class="pv-item"><label class="pv-chk"><input type="checkbox" data-pi="${idx}" checked></label><div><div><b>${escHtml(r.line.n)}</b> (${r.plies} plies${r.line.p?' · 🎯 arrows':''})</div><div class="pv-mv">${escHtml(r.line.m)}</div>${cfHtml}</div></div>`;
     }).join('');
   }
   box.innerHTML=h;
@@ -3987,7 +4103,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     if(S.treeView === 'contrast'){
       const tc = S.treeContrast;
       const ct = (tc && typeof buildSiblingContrast === 'function')
-        ? buildSiblingContrast(tc.hubPk, tc.side, tc.moveKeyA, tc.moveKeyB, { gid: tc.gid, lines })
+        ? buildSiblingContrast(tc.hubPk, tc.side, tc.moveKeyA, tc.moveKeyB, { gid: tc.gid, lines: tc.fromFinish ? undefined : lines })
         : null;
       if(!ct){
         S.treeView = 'tree';
@@ -4007,12 +4123,14 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
         const aSrc = (ct.arrows && Array.isArray(ct.arrows.onlyA) && ct.arrows.onlyA.length) ? ct.arrows.onlyA : (ct.a ? ct.a.arrows : []);
         const bSrc = (ct.arrows && Array.isArray(ct.arrows.onlyB) && ct.arrows.onlyB.length) ? ct.arrows.onlyB : (ct.b ? ct.b.arrows : []);
         const sSrc = (ct.arrows && Array.isArray(ct.arrows.shared)) ? ct.arrows.shared : [];
-        const aToks = filterOv(aSrc), bToks = filterOv(bSrc), sToks = filterOv(sSrc);
+        const dSrc = (ct.arrows && Array.isArray(ct.arrows.diff)) ? ct.arrows.diff : [];
+        const aToks = filterOv(aSrc), bToks = filterOv(bSrc), sToks = filterOv(sSrc), dToks = filterOv(dSrc);
         let pKey = tc.previewKey || 'hub';
         if(arrowsSuppressed) pKey = 'hub';
         if(pKey === 'a' && aToks.length) S.treePreviewArrows = aToks;
         else if(pKey === 'b' && bToks.length) S.treePreviewArrows = bToks;
         else if(pKey === 'shared' && sToks.length) S.treePreviewArrows = sToks;
+        else if(pKey === 'diff' && dToks.length) S.treePreviewArrows = dToks;
         else { pKey = 'hub'; S.treePreviewArrows = null; }
         tc.previewKey = pKey;
 
@@ -4060,7 +4178,8 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
           { k: 'hub', lbl: 'Hub', dis: false },
           { k: 'a', lbl: 'Preview X', dis: arrowsSuppressed || !aToks.length },
           { k: 'b', lbl: 'Preview Y', dis: arrowsSuppressed || !bToks.length },
-          { k: 'shared', lbl: 'Shared', dis: arrowsSuppressed || !sToks.length }
+          { k: 'shared', lbl: 'Shared', dis: arrowsSuppressed || !sToks.length },
+          { k: 'diff', lbl: 'Diff', dis: arrowsSuppressed || !dToks.length }
         ];
         const prevNoteTxt = contrastUnansDrill
           ? 'Arrows hidden during active drill.'
@@ -4200,10 +4319,20 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       : '';
     const filtNote = fellBackAll ? ' · filter empty, showing all' : '';
     const clrSubBtn = S.subtreeFilter ? '<button type="button" id="trClearSubBtn">✕ Subtree</button> ' : '';
-    panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div>'+clrSubBtn+'<button type="button" id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
+    const canJumpHere = !!(S.line && S.ply > 0 && !sameUnansDrill && (S.mode === 'learn' || S.done || S.graded) && lines.some(l => l.id === S.line.id));
+    const hereBtn = canJumpHere ? '<button type="button" id="trHereBtn" title="Jump tree to current board position">📍 Here</button> ' : '';
+    panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div>'+hereBtn+clrSubBtn+'<button type="button" id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
       sideBar + crumbs + plyNoteHtml + listHtml + openBtn;
     if(sharedPlyNote && $('trPlyNote')) $('trPlyNote').textContent = '💡 ' + sharedPlyNote;
     $('treeCloseBtn').onclick = closeTree;
+    if($('trHereBtn')) $('trHereBtn').onclick = ()=>{
+      if(!S.line || !(S.ply > 0)) return;
+      S.treeView = 'tree';
+      S.treeContrast = null;
+      S.treePath = S.line.sans.slice(0, Math.min(S.ply, S.line.sans.length));
+      renderTreePanel();
+      syncTreeBoard(S.treePath);
+    };
     if($('trClearSubBtn')) $('trClearSubBtn').onclick = ()=>{
       penalizeIfDirty(); clearSubtreeFilter(); S.sel='random'; S._learnPinnedSel=false;
       buildTabs(); buildStructSel(); buildSel();
@@ -5382,6 +5511,7 @@ function closeWorkoutSheet(){
   if($('woStartPressureBtn')) $('woStartPressureBtn').onclick = () => {
     if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('pressure', { sub: selTempo });
       if(!ok) openWorkoutSheet('No active positions available for Pressure yet. Enable an opening in Core & Sidelines.');
@@ -5391,6 +5521,7 @@ function closeWorkoutSheet(){
     const useClock = !!($('woCramClock') && $('woCramClock').checked);
     if(useClock && typeof unlockAudioCtx === 'function') unlockAudioCtx();
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('cram', { sub: selCram, clock: useClock });
       if(!ok){
@@ -5405,6 +5536,7 @@ function closeWorkoutSheet(){
   };
   if($('woStartGauntletBtn')) $('woStartGauntletBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('gauntlet', {});
       if(!ok) openWorkoutSheet('No branching hubs with 2+ opponent replies found in your active mix.');
@@ -5434,6 +5566,7 @@ function closeWorkoutSheet(){
   if($('woStartTransposeBtn')) $('woStartTransposeBtn').onclick = () => {
     const cold = !!($('woTransposeCold') && $('woTransposeCold').checked);
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('transpose', { cold });
       if(!ok) openWorkoutSheet('No transposition hubs found in your active mix yet.');
@@ -5441,6 +5574,7 @@ function closeWorkoutSheet(){
   };
   if($('woStartPlanQuizBtn')) $('woStartPlanQuizBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('planquiz', { pqKind: selPq });
       if(!ok) openWorkoutSheet('No matching Plan Tap lines for that filter in your active mix.');
@@ -5449,6 +5583,7 @@ function closeWorkoutSheet(){
   if($('woStartShadowBtn')) $('woStartShadowBtn').onclick = () => {
     const fullBlind = !!($('woShadowBlind') && $('woShadowBlind').checked);
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('shadow', { blindPlies: selShadow, fullBlind });
       if(!ok) openWorkoutSheet('No active lines long enough for Shadow ' + selShadow + '-Ply yet.');
@@ -5477,6 +5612,7 @@ function closeWorkoutSheet(){
   if($('woStartWarmupBtn')) $('woStartWarmupBtn').onclick = () => {
     if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('warmup', {});
       if(!ok) openWorkoutSheet('No active positions available for 5-Min Warmup yet.');
@@ -5484,6 +5620,7 @@ function closeWorkoutSheet(){
   };
   if($('woStartCurveballBtn')) $('woStartCurveballBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startWorkout === 'function'){
       const ok = startWorkout('curveball', { source: selCbSrc, targetPlies: selCbPlies });
       if(!ok) openWorkoutSheet('No active lines available for Curveball yet.');
@@ -5491,6 +5628,7 @@ function closeWorkoutSheet(){
   };
   if($('woStartLockInBtn')) $('woStartLockInBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startFivePipLockIn === 'function' && !startFivePipLockIn()){
       openWorkoutSheet('No lines available for 5-Pip Lock-In yet.');
     }
@@ -5514,10 +5652,12 @@ function closeWorkoutSheet(){
   };
   if($('woDailyBlitzBtn')) $('woDailyBlitzBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startDailySeedBlitz === 'function') startDailySeedBlitz();
   };
   if($('woStartClashBtn')) $('woStartClashBtn').onclick = () => {
     closeWorkoutSheet();
+    closeOverlayPanelsForPlay();
     if(typeof startHubClash === 'function' && !startHubClash(null)){
       openWorkoutSheet('Need 3 shared hub lines for 3-Line Hub Clash.');
     }
@@ -5557,6 +5697,7 @@ function acceptChallengeCodeText(rawText){
         return false;
       }
       closeWorkoutSheet();
+      closeOverlayPanelsForPlay();
       hideDuelClipBar();
       return (typeof startHubClash === 'function') ? !!startHubClash(clash) : false;
     }
@@ -5569,6 +5710,7 @@ function acceptChallengeCodeText(rawText){
         return false;
       }
       closeWorkoutSheet();
+      closeOverlayPanelsForPlay();
       hideDuelClipBar();
       return (typeof startGhostDuel === 'function') ? !!startGhostDuel(duel) : false;
     }
@@ -5577,6 +5719,7 @@ function acceptChallengeCodeText(rawText){
     const ch = parseDailyBlitzChallengeCode(raw);
     if(ch){
       closeWorkoutSheet();
+      closeOverlayPanelsForPlay();
       hideDuelClipBar();
       return (typeof startDailySeedBlitz === 'function') ? !!startDailySeedBlitz(ch) : false;
     }
@@ -5646,6 +5789,7 @@ window.onGhostClipDetected = function(clipText){
     '<span class="dc-btns"><button id="duelClipPlayBtn" type="button" class="pri">⚔️ Play</button>' +
     '<button id="duelClipDismissBtn" type="button">Dismiss</button></span>';
   if($('duelClipPlayBtn')) $('duelClipPlayBtn').onclick = () => {
+    closeOverlayPanelsForPlay();
     hideDuelClipBar();
     if(clash && typeof startHubClash === 'function') startHubClash(clash);
     else if(duel && typeof startGhostDuel === 'function') startGhostDuel(duel);
