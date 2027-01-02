@@ -136,7 +136,7 @@ function moveToSAN(pos,m){
 }
 
 function parseSAN(pos,san){
-  if(typeof san!=='string') return null;
+  if(!pos||!Array.isArray(pos.b)||typeof san!=='string') return null;
   const s=san.trim().replace(/[+#!?]+$/,'');
   if(!s) return null;
   if(s==='O-O'||s==='0-0') return castleMove(pos,'K');
@@ -149,6 +149,11 @@ function parseSAN(pos,san){
     const p=pos.b[i]; if(!p||colorOf(p)!==pos.turn||p.toUpperCase()!==type) continue;
     if(mm[2]&&FILES[i&7]!==mm[2]) continue;
     if(mm[3]&&String((i>>3)+1)!==mm[3]) continue;
+    if(type==='P'){
+      const isDiag=(i&7)!==(to&7);
+      if((isDiag||mm[4])&&!mm[2]) continue;
+      if(mm[2]&&!isDiag&&mm[4]) continue;
+    }
     if(!canMove(pos,i,to)) continue;
     const m={from:i,to};
     if(mm[6]) m.promo=mm[6].toUpperCase();
@@ -287,7 +292,10 @@ function auditGroupLines(gid, side, lines){
 // ======================= PGN STUDY PARSER & EXPORTER =======================
 function parseLichessAnnotations(comment){
   const norm=(comment||'').replace(/\s+/g,' ').trim();
-  const arrows=[];
+  const arrows=[], seen=new Set();
+  const pushArrow=tok=>{
+    if(OVERLAY_RE.test(tok) && !seen.has(tok)){ seen.add(tok); arrows.push(tok); }
+  };
   const colMap={G:'g',B:'b',R:'r',Y:'g'};
   const calRe=/\[%cal\s+([^\]]+)\]/gi;
   let m;
@@ -295,7 +303,10 @@ function parseLichessAnnotations(comment){
     m[1].split(',').forEach(tok=>{
       tok=tok.trim();
       const mm=tok.match(/^([GBRY])([a-h][1-8])([a-h][1-8])$/i);
-      if(mm) arrows.push((colMap[mm[1].toUpperCase()]||'b')+':'+mm[2].toLowerCase()+'-'+mm[3].toLowerCase());
+      if(!mm) return;
+      const fSq=mm[2].toLowerCase(), tSq=mm[3].toLowerCase();
+      if(fSq===tSq) return;
+      pushArrow((colMap[mm[1].toUpperCase()]||'b')+':'+fSq+'-'+tSq);
     });
   }
   const cslRe=/\[%csl\s+([^\]]+)\]/gi;
@@ -303,10 +314,10 @@ function parseLichessAnnotations(comment){
     m[1].split(',').forEach(tok=>{
       tok=tok.trim();
       const mm=tok.match(/^([GBRY])([a-h][1-8])$/i);
-      if(mm) arrows.push('r:'+mm[2].toLowerCase());
+      if(mm) pushArrow('r:'+mm[2].toLowerCase());
     });
   }
-  const cleanText = norm.replace(/\[%[a-z]+\s+[^\]]*\]/gi,'').replace(/\s+/g,' ').trim();
+  const cleanText = norm.replace(/\[%[a-z0-9_-]+(?:\s+[^\]]*)?\]/gi,'').replace(/\s+/g,' ').trim();
   return {cleanText, arrows};
 }
 
@@ -472,10 +483,11 @@ function tokenizePgnBody(body){
     const tok=body.slice(i,j);
     i=j;
     if(/^(1-0|0-1|1\/2-1\/2|\*)$/.test(tok)) continue;
+    if(/^e\.p\.$/i.test(tok)) continue;
     if(/^(\d+(?:\.+|\u2026+)+|\.{2,3}|\u2026+)$/.test(tok)) continue;
     if(/^\$\d+$/.test(tok)){ out.push({t:'nag', v:tok}); continue; }
     const clean=tok.replace(/^(\d+(?:\.+|\u2026+)|\.{2,3}|\u2026+)+/,'').replace(/\u2026/g,'');
-    if(clean){
+    if(clean && !/^e\.p\.$/i.test(clean)){
       const parts=clean.split(/(\$\d+)/).filter(Boolean);
       for(let pi=0; pi<parts.length; pi++){
         if(/^\$\d+$/.test(parts[pi])) out.push({t:'nag', v:parts[pi]});
@@ -564,14 +576,14 @@ function parsePgnStudy(raw, gid, opts){
     const gObj=grpList.find(x=>x.id===lineGid)||g;
     const exist=lineGid===gid?existingMoves:buildExistSet(gObj);
 
-    function walk(node, path, lastComment, arrows, plyComments){
+    function walk(node, path, lastComment, arrows, plyComments, commentAt, arrowsAt){
       const kids=node.children;
       const ply=path.length;
       const turn=(ply%2===0)?'w':'b';
       const capped = o.maxPlies>0 && ply>=o.maxPlies+prefix.length;
       const avail = (o.skipBad && turn===lineSide) ? kids.filter(ch=>!ch.bad) : kids;
       if(!avail.length || capped){
-        if(path.length>prefix.length) leaves.push({path, comment:lastComment, arrows, plyComments});
+        if(path.length>prefix.length) leaves.push({path, comment:lastComment, arrows, plyComments, commentAt, arrowsAt});
         return;
       }
       const nextKids = (o.oppOnly && turn===lineSide) ? [avail[0]] : avail;
@@ -580,32 +592,38 @@ function parsePgnStudy(raw, gid, opts){
         const nextCom=ann.cleanText || lastComment;
         const nextArr=ann.arrows.length ? ann.arrows : arrows;
         const nextPC=ann.cleanText ? Object.assign({}, plyComments, {[ply]: ann.cleanText}) : plyComments;
-        walk(ch, path.concat([ch.san]), nextCom, nextArr, nextPC);
+        const nextCA=Object.assign({}, commentAt, {[ply+1]: nextCom});
+        const nextAA=Object.assign({}, arrowsAt, {[ply+1]: nextArr});
+        walk(ch, path.concat([ch.san]), nextCom, nextArr, nextPC, nextCA, nextAA);
       });
     }
     const rootAnn=parseLichessAnnotations(root.comment);
-    walk(root, prefix.slice(), rootAnn.cleanText, rootAnn.arrows, {});
+    const initCA={[prefix.length]: rootAnn.cleanText};
+    const initAA={[prefix.length]: rootAnn.arrows};
+    walk(root, prefix.slice(), rootAnn.cleanText, rootAnn.arrows, {}, initCA, initAA);
 
     leaves.forEach((lf, lIdx)=>{
       let sans=lf.path.slice();
-      if(o.trimOpp && sans.length>1){
+      if(o.trimOpp && sans.length>=1){
         const endSide=(sans.length%2===1)?'w':'b';
         if(endSide!==lineSide) sans.pop();
       }
       const sig=sigOf(sans);
       const bKey=lineGid+'|'+sig;
       if(sans.length<=prefix.length || exist.has(sig) || batchMoves.has(bKey)) return;
+      const effCom=(lf.commentAt && Object.prototype.hasOwnProperty.call(lf.commentAt, String(sans.length))) ? lf.commentAt[sans.length] : (lf.comment||'');
+      const effArr=(lf.arrowsAt && Object.prototype.hasOwnProperty.call(lf.arrowsAt, String(sans.length))) ? lf.arrowsAt[sans.length] : (lf.arrows||[]);
       const mStr=formatMovesStr(sans);
       const name=leaves.length>1 ? `${chapName} (#${lIdx+1}: ${sans.slice(Math.max(0,sans.length-3)).join(' ')})` : chapName;
       const cand={
         id: lineGid+'_pgn_'+Date.now()+'_'+gIdx+'_'+lIdx,
-        gid:lineGid, n:name, m:mStr, i:lf.comment || ('Imported from '+chapName), k:''
+        gid:lineGid, n:name, m:mStr, i:effCom || ('Imported from '+chapName), k:''
       };
       const cleanPC={};
       Object.keys(lf.plyComments||{}).forEach(pk=>{ if(+pk < sans.length) cleanPC[pk]=lf.plyComments[pk]; });
       if(Object.keys(cleanPC).length) cand.c=cleanPC;
-      if(lf.arrows.length){
-        cand.p={st:'Imported Study', g:lf.comment||'Imported study line.', b:'Review key breaks in Sandbox.', r:'Follow highlighted study arrows.', w:'Double-check tactics with engine when online.', a:lf.arrows.slice(0,5)};
+      if(effArr.length){
+        cand.p={st:'Imported Study', g:effCom||'Imported study line.', b:'Review key breaks in Sandbox.', r:'Follow highlighted study arrows.', w:'Double-check tactics with engine when online.', a:effArr.slice(0,5)};
       }
       const c=compile(cand);
       if(c.err){ warns.push('Skipped illegal branch: '+c.err); return; }

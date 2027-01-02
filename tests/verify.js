@@ -91,7 +91,7 @@ function ensureMainActivityCompiled() {
   const androidJar = resolveAndroidJar();
   const classesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'or_main_classes_'));
   try {
-    execFileSync('javac', ['-cp', androidJar, '-d', classesDir, javaPath, widgetPath, rPath], { stdio: 'pipe', timeout: 15000 });
+    execFileSync('javac', ['-source', '8', '-target', '8', '-Xlint:-options', '-cp', androidJar, '-d', classesDir, javaPath, widgetPath, rPath], { stdio: 'pipe', timeout: 15000 });
   } catch (err) {
     fs.rmSync(classesDir, { recursive: true, force: true });
     throw err;
@@ -112,6 +112,23 @@ test('MainActivity.java & StreakWidgetProvider.java compile cleanly & omit @Over
   }
   const manifest = fs.readFileSync(path.join(ROOT, 'AndroidManifest.xml'), 'utf8');
   assert(manifest.includes('android:allowBackup="true"'), 'AndroidManifest.xml must keep android:allowBackup="true"');
+  const vnM = manifest.match(/android:versionName="(\d+)\.(\d+)\.(\d+)"/);
+  assert(vnM, 'AndroidManifest.xml versionName missing');
+  const expectedUa = 'OpeningReps/' + vnM[1] + '.' + vnM[2];
+  assert(javaSrc.includes('"' + expectedUa + '"') || javaSrc.includes(' ' + expectedUa + '"'),
+    'MainActivity.java UA must match AndroidManifest.xml versionName (' + expectedUa + ')');
+  // bp2-bug-5 #1: SAF os.close() before ok = true
+  assert(/os\.flush\(\);\s*os\.close\(\);\s*os\s*=\s*null;\s*ok\s*=\s*true;/.test(javaSrc),
+    'MainActivity.java must flush and close SAF OutputStream before setting ok = true');
+  // bp2-bug-5 #2: release.sh tag, versionName, existing-tag commit, and expanded secret/artifact filter
+  const relSh = fs.readFileSync(path.join(ROOT, 'scripts', 'release.sh'), 'utf8');
+  assert(relSh.includes('^v[0-9]+$'), 'release.sh must validate ^v[0-9]+$ tag format');
+  assert(relSh.includes('EXPECTED_VER="1.${TAG_NUM}.0"') && relSh.includes('MANIFEST_VER'),
+    'release.sh must verify tag matches AndroidManifest.xml versionName');
+  assert(relSh.includes('refs/tags/$TAG^{commit}') && relSh.includes('HEAD^{commit}'),
+    'release.sh must fail when an existing tag does not point to HEAD');
+  assert(/grep\s+-iE\s+['"].*keystore.*apk.*aab.*zip.*app\\\.js/.test(relSh),
+    'release.sh must run case-insensitive forbidden artifact/secret filter');
   // Single-pass tokenizer strips comments and string/char literals without corrupting "https://"
   const stripJava = src => src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
     m => (m.startsWith('"') ? '""' : (m.startsWith("'") ? "''" : '')));
@@ -131,7 +148,17 @@ test('MainActivity.java & StreakWidgetProvider.java compile cleanly & omit @Over
     [/\bList\.sort\s*\(/, 'List.sort (API 24+)'],
     [/\.removeIf\s*\(/, 'Collection.removeIf (API 24+)'],
     [/\bArrays\.stream\s*\(/, 'Arrays.stream (API 24+)'],
+    [/\.stream\s*\(/, 'Collection.stream (API 24+)'],
+    [/\bCollectors\./, 'java.util.stream.Collectors (API 24+)'],
+    [/\.computeIfAbsent\s*\(/, 'Map.computeIfAbsent (API 24+)'],
+    [/\.putIfAbsent\s*\(/, 'Map.putIfAbsent (API 24+)'],
+    [/\.forEach\s*\(/, 'Iterable.forEach (API 24+)'],
+    [/\bStringJoiner\b/, 'java.util.StringJoiner (API 24+)'],
     [/\bString\.join\s*\(/, 'String.join (API 26+)'],
+    [/\bjava\.util\.Base64\b/, 'java.util.Base64 (API 26+)'],
+    [/\bjava\.time\./, 'java.time.* (API 26+)'],
+    [/\bCompletableFuture\b/, 'CompletableFuture (API 24+)'],
+    [/\bObjects\.requireNonNullElse\b/, 'Objects.requireNonNullElse (Java 9+)'],
     [/\.getParcelableExtra\s*\([^,)]+,/, 'Intent.getParcelableExtra(String, Class) (API 33+)'],
     [/\bgetOnBackInvokedDispatcher\b/, 'getOnBackInvokedDispatcher (API 33+)'],
     [/\bWindowInsets\b/, 'WindowInsets modern APIs'],
@@ -346,7 +373,10 @@ function createAppEnv(opts = {}) {
       intervals.push({ id, fn, ms });
       return id;
     },
-    clearInterval() {},
+    clearInterval(id) {
+      const idx = intervals.findIndex(x => x.id === id);
+      if (idx >= 0) intervals.splice(idx, 1);
+    },
     URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
     Blob: class { constructor(parts, o) { this.parts = parts; this.type = o && o.type; } },
     File: class { constructor(parts, name, o) { this.parts = parts; this.name = name; this.type = o && o.type; } },
@@ -5444,7 +5474,7 @@ test('M5 Fix #5: saveProfiles() queues profiles in DIRTY_STORE on setItem failur
       dirtyFlushTimer === 0;
 
     // Cross-profile safety: loadStorage() drops stale profile-scoped kinds (e.g. 'st') so switching profiles cannot wipe target profile, while preserving 'profiles'
-    const yattaStPayload = JSON.stringify({ l_yatta: { state: 'review', reps: 9, modTs: 2000, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1, m38: 1 } });
+    const yattaStPayload = JSON.stringify({ l_yatta: { state: 'review', reps: 9, modTs: 2000, m13: 1, m15: 1, m16: 1, m17: 1, m18: 1, m23: 1, m38: 2 } });
     localStorage.setItem('reps.p.yatta.st', yattaStPayload);
     PROFILE_ID = 'nara';
     ST = {};
@@ -5793,7 +5823,7 @@ test('M5 Fix #4: loadStorage() runs migrateSt15..23 in file: origin session with
     DIRTY_STORE.clear();
     loadStorage();
 
-    const hasAllFlags = r => !!(r && r.m13 === 1 && r.m15 === 1 && r.m16 === 1 && r.m17 === 1 && r.m18 === 1 && r.m23 === 1 && r.m38 === 1);
+    const hasAllFlags = r => !!(r && r.m13 === 1 && r.m15 === 1 && r.m16 === 1 && r.m17 === 1 && r.m18 === 1 && r.m23 === 1 && r.m38 === 2);
     const a = ST.leg_a, b = ST.leg_b, c = ST.leg_c;
     const allFlagsSet = hasAllFlags(a) && hasAllFlags(b) && hasAllFlags(c);
 
@@ -6417,7 +6447,7 @@ test('Iter 1 SRS-01, SRS-06 & UI-10: hasDirtyProfileStores, switchProfile quota 
     PROFILES.active = 'nara';
     SHOW_FIRST_LAUNCH = false;
     saveProfiles();
-    ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1, m38:1 } };
+    ST = { [l0.id]: { state:'review', reps:3, ivl:5, S:5, D:5, ease:2.5, due: now + DAY, lastRev: now - DAY, lapses:0, s:2, seen:1, m13:1, m15:1, m16:1, m17:1, m18:1, m23:1, m38:2 } };
     save();
     flushDirtyStorageNow();
 
@@ -9863,7 +9893,7 @@ test('M2 Fix 2: workout nav guards (jumpToPly/arrows/swipe/#moves), blitz mode e
 
   try {
     // 1. P1-1a: Drill mode mid-msgTimerId transition
-    env.eval(`S.mode = 'drill'; startWorkout('pressure', { sub: 'rapid', limit: 2 });`);
+    env.eval(`SHOW_FIRST_LAUNCH = false; $('profileModal').style.display = 'none'; S.mode = 'drill'; startWorkout('pressure', { sub: 'rapid', limit: 2 });`);
     flushNonClock();
     assert.strictEqual(playExpected(), true, 'P1-1a failed to play expected move');
     const midBefore = snapNav();
@@ -15618,7 +15648,7 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
       S.mode = 'drill'; S.line = l3; S.intro = true; S.extIntro = false; S.graded = false; S.done = false;
       S.plyMissed = new Set(); S.plyHinted = new Set(); S.moveTimes = []; S.autoTo = 0; S.ply = l3.moves.length;
       finish();
-      introDDayOk = ST[l3.id] && ST[l3.id].dDay === dk0 && ST[l3.id].dDayBump === 0 && ST[l3.id].m38 === 1;
+      introDDayOk = ST[l3.id] && ST[l3.id].dDay === dk0 && ST[l3.id].dDayBump === 0 && ST[l3.id].m38 === 2;
     } finally { Date.now = origNow; }
 
     ST[l4.id] = { reps: 4, ivl: 10, ease: 2.5, due: t0 - DAY, lapses: 0, s: 2, state: 'review', step: 0, seen: 1, S: 10, D: 5.5, lastRev: t0 - 11*DAY };
@@ -15688,12 +15718,12 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
     // Add 5 more >7d old learning cards (total 6 old + 1 fresh = 7 total, only 1 recent!)
     core.slice(12, 17).forEach(xl => { ST[xl.id] = { state: 'learning', reps: 1, ivl: 10/1440, due: t0 - 9*DAY, lastRev: t0 - 9*DAY, learnTs: t0 - 9*DAY, D: 5.0, S: 0, seen: 1 }; });
     migrateSt38(t0);
-    const migNonDestructiveOk = !!ST[lOldLearn.id] && ST[lOldLearn.id].D === 6.0 && ST[lFreshLearn.id].D === 6.0 && ST[lOldLearn.id].m38 === 1;
+    const migNonDestructiveOk = !!ST[lOldLearn.id] && ST[lOldLearn.id].D === 6.0 && ST[lFreshLearn.id].D === 6.0 && ST[lOldLearn.id].m38 === 2;
     const recencyCapOk = effectiveNewCap(t0) > 0;
     const enc4 = encodeSave();
     const dec4 = JSON.parse(decodeURIComponent(escape(atob(enc4.slice('REPS_V4:'.length)))));
     const st4 = dec4.st[lOldLearn.id];
-    const rtOk = !!(st4 && st4.m38 === 1 && st4.depthPly === 12 && st4.stageIntroFromPly === 10 && st4.partialConfirmRetry === 1);
+    const rtOk = !!(st4 && st4.m38 === 2 && st4.depthPly === 12 && st4.stageIntroFromPly === 10 && st4.partialConfirmRetry === 1);
     const mMap = mergeMaps({}, { [lOldLearn.id]: { state: 'review', reps: 3, ivl: 5, S: 5, D: 5, due: t0 + DAY, modTs: t0, m38: 1, depthPly: 12, stageIntroFromPly: 10, partialConfirmRetry: 1 } });
     const mergeCarryOk = mMap[lOldLearn.id].m38 === 1 && mMap[lOldLearn.id].depthPly === 12 && mMap[lOldLearn.id].stageIntroFromPly === 10 && mMap[lOldLearn.id].partialConfirmRetry === 1;
 
@@ -15801,7 +15831,7 @@ test('SRS Phase 1: D-firewall, Auto-Easy, Day-1 floor, elapsedDays floor, migrat
       const doneAfter = dailyProgress(tNara).done;
       const countAfter = Object.keys(ST).length;
       const snapAfter = (DAILY_STAT.snap && DAILY_STAT.snap.revIds) ? DAILY_STAT.snap.revIds.length : 0;
-      const allM38 = Object.keys(ST).every(k => ST[k] && ST[k].m38 === 1);
+      const allM38 = Object.keys(ST).every(k => ST[k] && ST[k].m38 === 2);
       naraOk = countAfter === countBefore && allM38 && doneBefore === 4 && doneAfter === 4 && (snapBefore <= 35 || snapAfter <= 35) && snapAfter < snapBefore;
     }
 
@@ -16864,6 +16894,398 @@ test('v40 Phase 1 & Bucket A regressions (merges, bug-2/3 guards, v3 cleanup, co
     }
   })()`);
   Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v40 Phase 1 regression failed: ' + k));
+});
+
+test('v40 Phase 2 Core: colorprep 6-tier queue, run clock pause/resume/expiry, zero leaked timers, SRS isolation, 32-key WORKOUT_REC & drill/srs/engine fixes', () => {
+  const env = createAppEnv();
+  const baseIvCount = env.intervals.length;
+  const res = env.eval(`(() => {
+    const origNow = Date.now;
+    let fakeT = new Date('2027-01-03T12:00:00Z').getTime();
+    Date.now = () => fakeT;
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    let vis = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => vis });
+    try {
+      const core = ALL.filter(isQueueLine);
+      const lW = core.find(l => l.side === 'w' && l.moves.length >= 6);
+      const lB = core.find(l => l.side === 'b' && l.moves.length >= 6);
+
+      // 1. Disjoint predicates & SHOW_FIRST_LAUNCH === true safe startRunClock
+      SHOW_FIRST_LAUNCH = true;
+      $('profileModal').style.display = 'flex';
+      const wq = buildColorPrepQueue('w', fakeT);
+      const bq = buildColorPrepQueue('b', fakeT);
+      const cpc = getColorPrepCounts(fakeT);
+      const queuePureOk = wq.length > 0 && wq.length <= 24 && bq.length > 0 && bq.length <= 24 &&
+        wq.every(c => c.line && c.line.side === 'w' && c.tag === 'colorprep' && c.needHits === 1 && !!c.prepBucket) &&
+        bq.every(c => c.line && c.line.side === 'b' && c.tag === 'colorprep' && c.needHits === 1 && !!c.prepBucket) &&
+        cpc.w === wq.length && cpc.b === bq.length;
+
+      // Seed 6 stores before running colorprep
+      ST = { [lW.id]: { state:'review', reps:4, ivl:8, S:8, D:5, lapses:0, due:fakeT - DAY, lastRev:fakeT - 9*DAY, seen:1, m38:2 } };
+      POS_M = { [lW.keys[0]]: { ok:3, S:8, last:fakeT - DAY, bad:0, mv:moveKeyOf(lW.moves[0]) } };
+      POS_ERR = { _migrated: 1 };
+      DAILY_STAT = { day: localDayKey(new Date(fakeT)), streak: 0, lastGoalDay: '', bypassDay: '', bonusDay: '', bonusNew: 0, avgSec: 50, snap: { v: 6, ids: [lW.id], revIds: [lW.id], newIds: [], newAllow: 2, rolled: 0, rolledRev: 0, rolledLearn: 0 } };
+      REVLOG = [];
+      PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+      const snap6 = () => JSON.stringify({ ST, POS_M, POS_ERR, DAILY_STAT, REVLOG, PATCHES });
+      const before6 = snap6();
+      WORKOUT_REC = sanitizeWorkoutRec({});
+
+      // Start while paused (SHOW_FIRST_LAUNCH = true) -> parks in runPausedRemMs
+      const startedPaused = startWorkout('colorprep', { side: 'w', durSec: 90 });
+      const wP = S.workout;
+      const disjointOk = startedPaused && isWorkoutClocked(wP) === false && isWorkoutRunClocked(wP) === true && formatWorkoutRunClock(wP) === '1:30';
+      if (!wP.runStarted) startRunClock(wP);
+      const parkedOnPauseOk = wP.runStarted === true && wP.runDeadlineAt === 0 && wP.runPausedRemMs === 90000 && wP.runTimerId === 0;
+
+      // Unpause -> resumeRunClock works even when !userTurn() (simulate opponent turn)
+      SHOW_FIRST_LAUNCH = false;
+      $('profileModal').style.display = 'none';
+      const origPly = S.ply;
+      S.ply = (wP.cur.line.side === 'w') ? 1 : 0; // force !userTurn()
+      resumeRunClock(wP);
+      const resumedWhileOppOk = wP.runTimerId !== 0 && wP.runDeadlineAt === fakeT + 90000;
+      S.ply = origPly;
+      // Pause after 20s, verify remMs = 70s, zero results expiry does NOT bump WORKOUT_REC
+      fakeT += 20000;
+      pauseRunClock(wP);
+      const pausedRemOk = wP.runPausedRemMs === 70000 && wP.runTimerId === 0;
+      resumeRunClock(wP);
+      handleRunClockExpiry(wP);
+      const overHidesUiOk = wP.over === true && $('drillBtns').style.display === 'none' && $('learnBtns').style.display === 'none' && $('dailyBar').style.display === 'none';
+      const zeroResNoBumpOk = WORKOUT_REC.totalRuns === 0 && WORKOUT_REC.totalCleared === 0 && wP.runTimerId === 0;
+      exitWorkout(true);
+
+      // Play 1 card cleanly, then expire -> bumps ONLY totalRuns/totalCleared/lastDay, exact 32 keys, 6-store byte-identical
+      startWorkout('colorprep', { side: 'w', durSec: 60 });
+      const w2 = S.workout;
+      let g = 0;
+      while (!userTurn() && g++ < 10 && S.ply < S.line.moves.length) play(S.line.moves[S.ply], false);
+      if (userTurn() && S.line && S.line.moves[S.ply]) {
+        const mv = S.line.moves[S.ply];
+        attemptWorkoutMove(mv.from, mv.to, mv.promo);
+      }
+      const hadResult = w2.results.length >= 1;
+      const clearedBefore = w2.cleared;
+      handleRunClockExpiry(w2);
+      const recKeys = Object.keys(WORKOUT_REC);
+      const rec32OnlyBumpedOk = recKeys.length === 32 && WORKOUT_REC.totalRuns === 1 && WORKOUT_REC.totalCleared === clearedBefore && WORKOUT_REC.lastDay === localDayKey(new Date(fakeT)) && WORKOUT_REC.prBlitzBest === 0 && WORKOUT_REC.crRuns === 0;
+      const srsIsoOk = snap6() === before6;
+      exitWorkout(true);
+
+      // Cancel Blitz timer check
+      S.mode = 'blitz';
+      startBlitzRun(60);
+      cancelBlitzRun();
+      const blitzClearedOk = !S.blitz.active;
+
+      // 2. bp2-bug-2 #3: mergePosMInto 4 commutativity cases + 36500 clamp
+      const mA = { pk: { ok: 0, S: 0, last: 1000, bad: 2000 } };
+      const mB = { pk: { ok: 3, S: 8, last: 2000, bad: 0, mv: '12-28' } };
+      const mX = { pk: { ok: 3, S: 10, last: 1000, bad: 0, mv: '12-28' } };
+      const mY = { pk: { ok: 3, S: 6, last: 2000, bad: 0, mv: '12-28' } };
+      const mHi = { pk: { ok: 3, S: 999999, last: 2000, bad: 0, mv: '12-28' } };
+      const mCF = { pk: { ok: 2, S: 3, last: 2000, bad: 2000, mv: '12-28' } };
+      const mOC = { pk: { ok: 1, S: 1, last: 1000, bad: 0, mv: '12-20' } };
+      const mMv1 = { pk: { ok: 2, S: 4, last: 1000, bad: 0, mv: '12-28' } };
+      const mMv2 = { pk: { ok: 2, S: 4, last: 1000, bad: 0, mv: '12-20' } };
+      const posM4Ok =
+        JSON.stringify(mergePosMInto(mA, mB).pk) === JSON.stringify(mergePosMInto(mB, mA).pk) &&
+        mergePosMInto(mA, mB).pk.ok === 0 && !mergePosMInto(mA, mB).pk.mv &&
+        JSON.stringify(mergePosMInto(mX, mY).pk) === JSON.stringify(mergePosMInto(mY, mX).pk) &&
+        mergePosMInto(mX, mY).pk.S === 10 &&
+        mergePosMInto(mX, mHi).pk.S === 36500 && mergePosMInto(mHi, mX).pk.S === 36500 &&
+        JSON.stringify(mergePosMInto(mCF, mOC).pk) === JSON.stringify(mergePosMInto(mOC, mCF).pk) &&
+        mergePosMInto(mCF, mOC).pk.ok === 0 &&
+        mergePosMInto(mMv1, mMv2).pk.mv === '12-20' && mergePosMInto(mMv2, mMv1).pk.mv === '12-20';
+
+      // 3. bp2-bug-2 #4: migrateSt38 IEEE-754 (laps=4, s=1) idempotence
+      ST = { mig_ieee: { state: 'review', reps: 4, ivl: 6, S: 6, D: 7.0, lapses: 4, s: 1, prePartialD: 7.7, m38: 1, due: fakeT + DAY, lastRev: fakeT - DAY, seen: 1 } };
+      migrateSt38(fakeT);
+      const afterMig1 = ST.mig_ieee.m38 === 2 && ST.mig_ieee.prePartialD === 7.7;
+      DIRTY_STORE.delete('st');
+      migrateSt38(fakeT);
+      const migIeeeIdemOk = afterMig1 && !DIRTY_STORE.has('st');
+
+      // 4. bp2-bug-3 #5: stageIntroTs preserved on peekConfirm -> effectiveEndPly does not regress
+      const longCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 10) || lW;
+      ST[longCore.id] = { state:'review', reps:4, ivl:10, S:10, D:5, due:fakeT - DAY, lastRev:fakeT - 11*DAY, stageIntroTs:fakeT - 40*MIN, learnTs:fakeT - 30*MIN, peekTs:fakeT - 20*MIN, stageIntroFromPly:6, depthPly:8, seen:1, m38:2 };
+      const rSi = gradeAnki(longCore, 'good', { now: fakeT, totalUser: 5, acc: 1.0 });
+      S.mode = 'drill'; S.line = longCore; S.sandbox = false; S.spotDrill = false; S.workout = null; S.ungradedReplay = false; S.stageFullOverride = false;
+      const siPeekNoRegressOk = rSi.peekConfirm === true && ST[longCore.id].stageIntroTs === fakeT && effectiveEndPly(longCore, ST[longCore.id]) === 8;
+
+      // 5. bp2-bug-3 #6: enterSandbox !userTurn() sets inRunSandboxPeek & blocks miss-shield
+      ST[lB.id] = { state:'review', reps:4, ivl:20, S:20, D:5, due:fakeT - DAY, lastRev:fakeT - 21*DAY, seen:1, m38:2 };
+      S.mode = 'drill'; S.line = lB; S.ply = 0; S.pos = startPos(); S.done = false; S.graded = false;
+      S.intro = false; S.extIntro = false; S.stageIntro = false; S.spotDrill = false; S.ungradedReplay = false; S.workout = null; S.sandbox = false;
+      enterSandbox(false);
+      const sbPeekSet = S.inRunSandboxPeek === true;
+      exitSandbox(true);
+      const rSbAgain = gradeAnki(lB, 'again', { now: fakeT, inRunSandboxPeek: true, totalUser: 5, acc: 0.4 });
+      const sbAntiLapseOk = sbPeekSet && !rSbAgain.warmup && rSbAgain.state === 'relearning' && rSbAgain.lapses === 1;
+
+      // 6. bp2-bug-3 #8 & #9: Hint-2 collapse / Hint-1 non-collapse & early again / sameDayRepeat
+      const cH2 = computeCollapseMeta(new Set(), new Set([0, 2, 4, 6]), { 0: 2, 2: 2, 4: 2, 6: 2 }, 2, 6, lW.id, fakeT);
+      const cH1 = computeCollapseMeta(new Set([2, 4]), new Set([2, 4]), { 2: 1, 4: 1 }, 8, 10, lW.id, fakeT);
+      const b38Ok = cH2.isCollapse === true && cH2.fullBlanks === 4 && cH1.isCollapse === false && cH1.fullBlanks === 0;
+      S.retryQ = []; S.retryPly = {}; S.retryLeft = {}; S.spotOnly = new Set(); S.isFromRetry = false;
+      const b39Ok = applyPostMissRetryPolicy(lW, 'again', { state: 'learning', early: true }, [2], 1, false, false) === 'none' &&
+        applyPostMissRetryPolicy(lW, 'again', { state: 'review', sameDayRepeat: true, early: true }, [2], 1, false, false) === 'none' &&
+        S.retryQ.length === 0;
+
+      // 7. bp2-bug-5 #18: #trHereBtn gated on !sandbox/!workout/!blitz & #dbRescueBtn matches mineCramDeck('leech')
+      const lwTabIdx = TABS.findIndex(tb => tb && tb.gid === lW.gid);
+      if (lwTabIdx >= 0) S.tab = lwTabIdx;
+      S.line = lW; S.pos = startPos(); S.ply = 2; S.done = true; S.graded = true; S.sandbox = false; S.workout = null; S.mode = 'drill';
+      $('treePanel').style.display = 'block';
+      S.treePreviewPos = startPos(); S.treeView = 'tree'; S.treePath = [];
+      renderTreePanel();
+      const hereInDrill = $('treePanel').innerHTML.includes('id="trHereBtn"');
+      S.mode = 'blitz';
+      renderTreePanel();
+      const hereHiddenInBlitz = !$('treePanel').innerHTML.includes('id="trHereBtn"');
+      S.mode = 'drill'; S.sandbox = true;
+      renderTreePanel();
+      const hereHiddenInSb = !$('treePanel').innerHTML.includes('id="trHereBtn"');
+      S.sandbox = false; S.workout = { kind: 'colorprep', over: false };
+      renderTreePanel();
+      const hereHiddenInWo = !$('treePanel').innerHTML.includes('id="trHereBtn"');
+      S.workout = null; $('treePanel').style.display = 'none';
+      const trHereOk = hereInDrill && hereHiddenInBlitz && hereHiddenInSb && hereHiddenInWo;
+
+      ST = { [lW.id]: { state: 'review', reps: 5, ivl: 1, S: 1, D: 6, lapses: 4, leech: 0, due: fakeT + DAY, lastRev: fakeT - DAY, seen: 1, m38: 2 } };
+      REVLOG = [];
+      const leechDeck = mineCramDeck('leech', fakeT);
+      DAILY_STAT = { day: localDayKey(new Date(fakeT)), snap: { v: 6, ids: [lW.id], revIds: [lW.id], newIds: [], newAllow: 0, rolled: 0, rolledRev: 0, rolledLearn: 0 } };
+      ST[lW.id].due = fakeT + DAY; // done today so .db-done renders
+      S.tab = 0;
+      renderDailyBar();
+      const dbRescueOk = leechDeck.some(c => c.line && c.line.id === lW.id) && $('dailyBar').innerHTML.includes('id="dbRescueBtn"');
+
+      return {
+        queuePureOk, disjointOk, parkedOnPauseOk, resumedWhileOppOk, pausedRemOk,
+        overHidesUiOk, zeroResNoBumpOk, hadResult, rec32OnlyBumpedOk, srsIsoOk, blitzClearedOk,
+        posM4Ok, migIeeeIdemOk, siPeekNoRegressOk, sbAntiLapseOk, b38Ok, b39Ok, trHereOk, dbRescueOk
+      };
+    } finally {
+      if (origVisDesc) Object.defineProperty(document, 'visibilityState', origVisDesc);
+      Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v40 Phase 2 Core failed: ' + k));
+  assert.strictEqual(env.intervals.length, baseIvCount, 'bp2-bug-5 #13: leaked setInterval after colorprep/blitz exit');
+});
+
+test('v40 Phase 2 Integration: all P0s, day2b readiness, CP1-CP5, chess PGN/SAN, bounties, tier guard, rep customizer & slug collision', async () => {
+  const f2Path = path.join(__dirname, 'fixtures', 'progress-v37-day2a.json');
+  const f3Path = path.join(__dirname, 'fixtures', 'progress-v37-day2b.json');
+  const f2 = fs.readFileSync(f2Path, 'utf8');
+  const f3 = fs.readFileSync(f3Path, 'utf8');
+  const env = createAppEnv();
+  env.eval('window.__p2f2=' + JSON.stringify(f2) + '; window.__p2f3=' + JSON.stringify(f3) + ';');
+
+  const res = await env.eval(`(async () => {
+    const origNow = Date.now;
+    const origConfirm = window.confirm, origAlert = window.alert;
+    window.alert = () => {};
+    const t0 = new Date('2027-01-03T12:00:00Z').getTime();
+    Date.now = () => t0;
+    try {
+      const b2 = JSON.parse(window.__p2f2);
+      const b3 = JSON.parse(window.__p2f3);
+
+      // 1. bp2-create-1: computeColorReadiness on day2b (excludes inactive ST rows, White > Black, no NaN)
+      ST = JSON.parse(JSON.stringify(b3.st || {}));
+      POS_M = JSON.parse(JSON.stringify(b3.posM || {}));
+      POS_ERR = JSON.parse(JSON.stringify(b3.posErr || { _migrated: 1 }));
+      REVLOG = JSON.parse(JSON.stringify(b3.revlog || []));
+      const cr = computeColorReadiness(b3.ts || t0);
+      const crDay2bOk = Number.isInteger(cr.w.score) && Number.isInteger(cr.b.score) &&
+        !Number.isNaN(cr.w.score) && !Number.isNaN(cr.b.score) &&
+        cr.w.score > cr.b.score && cr.recommendedSide === 'b' &&
+        cr.w.totalCore > 0 && cr.b.totalCore > 0 &&
+        (cr.w.totalCore + cr.b.totalCore) === ALL.filter(isQueueLine).length;
+
+      // 2. P0 bp2-bug-2 #1: mergeMaps pre-v16 review <-> learning omits stale state/step/m16 & transient/staging
+      const mRev = mergeMaps(
+        { l1: { state: 'learning', ivl: 10/1440, m16: 1, depthPly: 12, partialTs: t0 - 1000, pendingS: 2, stageIntroFromPly: 6, modTs: t0 - 5000 } },
+        { l1: { reps: 4, ivl: 14, due: t0 + 14*DAY, lastRev: t0 } }
+      );
+      const mLrn = mergeMaps(
+        { l2: { state: 'review', ivl: 10, m16: 1, partialTs: t0 - 1000, peekTs: t0 - 500, stageIntroFromPly: 6, modTs: t0 - 5000 } },
+        { l2: { reps: 1, ivl: 0, lapses: 1, due: t0 + 10*MIN, lastRev: t0 } }
+      );
+      const p0MergePre16Ok = !('state' in mRev.l1) && !('m16' in mRev.l1) && !('depthPly' in mRev.l1) && !('partialTs' in mRev.l1) &&
+        !('state' in mLrn.l2) && !('m16' in mLrn.l2) && !('peekTs' in mLrn.l2) && !('stageIntroFromPly' in mLrn.l2);
+
+      // 3. P0 bp2-bug-2 #2: clearGameCache & resetAllSrsData call removeItem under QuotaExceededError
+      localStorage.setItem(pKey('gameCache'), '{"user":"u","games":[]}');
+      localStorage.setItem(pKey('ccSync'), '{"user":"u","bounties":[]}');
+      localStorage.setItem(pKey('rehearsal'), '[]');
+      localStorage.setItem(pKey('rivalRec'), '{}');
+      const origSet = localStorage.setItem.bind(localStorage);
+      localStorage.setItem = () => { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; };
+      clearGameCache();
+      const clearedGcQuota = localStorage.getItem(pKey('gameCache')) === null && localStorage.getItem(pKey('ccSync')) === null;
+      localStorage.setItem = origSet;
+      localStorage.setItem(pKey('ccSync'), '{"user":"u","bounties":[]}');
+      localStorage.setItem = () => { const e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; };
+      window.confirm = () => true;
+      resetAllSrsData();
+      const clearedResetQuota = localStorage.getItem(pKey('ccSync')) === null && localStorage.getItem(pKey('rehearsal')) === null && localStorage.getItem(pKey('rivalRec')) === null;
+      localStorage.setItem = origSet;
+
+      // 4. P0 bp2-bug-4 #1: XSS l.t rejected in sanitizePatchesObj and tierOf
+      const badPatch = sanitizePatchesObj({ groups: [], added: [{ id: 'xss_1', gid: 'sc', n: 'X', m: '1. e4 e5', t: 'core" onclick="alert(1)' }], updated: {}, removed: [] });
+      const badTierSan = badPatch.added[0] ? (badPatch.added[0].t === undefined || badPatch.added[0].t === 'core' || badPatch.added[0].t === 'trap') : true;
+      const badTierFn = tierOf({ id: 'xss_2', k: '', t: 'core" onclick="alert(1)' }) === 'core';
+      const p0XssTierOk = badTierSan && badTierFn;
+
+      // 5. P0 bp2-bug-1 #1: importRepertoirePack moving removed base line across groups creates zero duplicate IDs in ALL
+      const baseLine = DATA[0].lines[0];
+      const origGid = DATA[0].id;
+      const destG = DATA.find(g => g.side === DATA[0].side && g.id !== origGid);
+      PATCHES = { groups: [], added: [], updated: {}, removed: [baseLine.id] };
+      rebuildRepertoire();
+      window.confirm = () => true;
+      const packStr = JSON.stringify({
+        type: 'nara-repertoire-pack',
+        groups: [{ id: destG.id, name: destG.name, side: destG.side, lines: [{ id: baseLine.id, n: baseLine.n, m: baseLine.m }] }]
+      });
+      await importRepertoirePack(packStr);
+      const idCnt = ALL.filter(l => l && l.id === baseLine.id).length;
+      const p0PackMoveOk = idCnt === 1 && PATCHES.removed.includes(baseLine.id) && PATCHES.added.some(x => x.id === baseLine.id && x.gid === destG.id);
+      PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+      rebuildRepertoire();
+
+      // 6. bp2-bug-2 #6: day2a <-> day2b same-day avgSec commutativity
+      const enc = obj => 'REPS_V4:' + btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+      const tSave = b3.ts || Date.parse(b3.exported);
+      Date.now = () => tSave;
+      await applySavePayload(enc(b2));
+      await applySavePayload(enc(b3), { mode: 'merge' });
+      const avg23 = DAILY_STAT.avgSec;
+      await applySavePayload(enc(b3));
+      await applySavePayload(enc(b2), { mode: 'merge' });
+      const avg32 = DAILY_STAT.avgSec;
+      const avgCommOk = avg23 === avg32;
+
+      // 7. bp2-bug-2 #7: cross-profile REPS_V4 MERGE ignores foreign PATCHES
+      const origProf = PROFILE_ID;
+      PATCHES = { groups: [{ id: 'cust_y', name: 'CustY', side: 'w', lines: [] }], added: [], updated: {}, removed: [] };
+      const foreignBak = Object.assign({}, b3, { profile: { id: 'other_prof_xyz', name: 'Other' }, patches: { groups: [{ id: 'cust_foreign', name: 'F', side: 'w', lines: [] }], added: [], updated: {}, removed: [baseLine.id] } });
+      await applySavePayload(enc(foreignBak), { mode: 'merge' });
+      const crossPatchOk = !PATCHES.removed.includes(baseLine.id) && !PATCHES.groups.some(g => g.id === 'cust_foreign');
+      PATCHES = { groups: [], added: [], updated: {}, removed: [] };
+      rebuildRepertoire();
+      PROFILE_ID = origProf;
+      Date.now = () => t0;
+
+      // 8. bp2-bug-2 #8: sanitizeCcSync preserves 103-char bounty ID, src, gamePly & empty anchorLineId kill
+      const longId = '12345678-1234-1234-1234-123456789012|rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6';
+      const sanCc = sanitizeCcSync({
+        user: 'u',
+        processedIds: ['12345678-1234-1234-1234-123456789012'.padEnd(85, 'a')],
+        resolvedIds: [longId],
+        bounties: [{ id: longId, gameUuid: 'g1', pk: 'pk1', side: 'w', ply: 4, gamePly: 5, src: 'cc', anchorLineId: baseLine.id }],
+        kills: [{ id: 'k1', src: 'li', anchorLineId: '' }]
+      });
+      const cc103Ok = sanCc.bounties.length === 1 && sanCc.bounties[0].id === longId && sanCc.bounties[0].src === 'cc' &&
+        sanCc.bounties[0].gamePly === 5 && sanCc.processedIds.length === 1 && sanCc.kills.length === 1;
+
+      // 9. bp2-bug-1 #14/#15/#16: chess.js [%cal Ge4e4], [%c_effect], e.p., 1-ply trimOpp, diagonal pawn parseSAN
+      const ann = parseLichessAnnotations('[%cal Ge4e4,Gd2d4,Gd2d4] [%c_effect e4;square;e4] test');
+      const pgnAnnOk = ann.arrows.length === 1 && ann.arrows[0] === 'g:d2-d4' && !ann.cleanText.includes('[%c_effect');
+      const epToks = tokenizePgnBody('1. e4 a6 2. e5 d5 3. exd6 e.p. 1-0');
+      const epTokOk = !epToks.some(tk => /^e\\.p\\./i.test(tk.v || ''));
+      const stTrim = parsePgnStudy('1. e4 {[%cal Ge2e4]} e5 {[%cal Ge7e5]}', 'sc', { trimOpp: true });
+      const trimArr = stTrim && Array.isArray(stTrim.results) ? stTrim.results : [];
+      const trimOk = trimArr.length === 1 && trimArr[0].line && trimArr[0].line.m && trimArr[0].line.m.trim().split(/\\s+/).length <= 2 && (!trimArr[0].line.p || !trimArr[0].line.p.a || !String(trimArr[0].line.p.a).includes('g:e7-e5'));
+      const diagOk = parseSAN(startPos(), 'e4') !== null && parseSAN(parseFEN('k7/8/8/3p4/4P3/8/8/K7 w - - 0 1'), 'd5') === null;
+      const chessP1Ok = pgnAnnOk && epTokOk && trimOk && diagOk;
+
+      // 10. bp2-bug-1 #2, #3, #8, #9, #13 & CP2/CP5
+      const defPos = parseFEN('k7/8/8/8/4N3/3P4/8/K7 w - - 0 1');
+      const defOk = isSquareDefendedLegal(defPos, sqi('e4'), 'w') === true;
+      const trapL = ALL.find(l => l && l.k === 'p');
+      const prevTier = trapL ? tierOf(trapL) : '';
+      const trapBlockOk = !trapL || (setLineTier(trapL, 'core') === false && tierOf(trapL) === prevTier);
+      const extSans = extractOpeningSansFromPgn('1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 Nf6', 12);
+      const detSc = detectGroupFromSans(extSans);
+      const detOk = extSans.length >= 6 && !!detSc && !!detSc.gid && typeof detSc.groupName === 'string';
+      let synthOk = false;
+      for (const l of ALL.filter(isQueueLine)) {
+        const up = getUserTurnPlies(l);
+        for (const p of up) {
+          if (p < 1) continue;
+          const ct = buildSiblingContrast(l.keys[p - 1], l.side);
+          if (ct && [ct.a, ct.b].some(c => c && !c.plan && !!c.synthPlan)) { synthOk = true; break; }
+        }
+        if (synthOk) break;
+      }
+      // Berserk hesitation guard (bp2-bug-1 #8): move 1 (+incSec) skipped for li
+      const gsBers = analyzeGames([{ id: 'li1', src: 'li', side: 'w', speed: 'blitz', initSec: 180, incSec: 2, sans: ['e4','e5','Nf3','Nc6','d4','exd4'], clk: [180,180,88,175,85,170], ts: t0 }], 'u');
+      const bersOk = !gsBers.hesitations || ![...gsBers.hesitations.values()].some(h => h.k === 0);
+      // bp2-bug-1 #9: recomputeCcBountiesFromCache clears kills when cache empty & applies S.gmFilter
+      const origGc = GAME_CACHE, origCc = CC_SYNC, origGmF = S.gmFilter;
+      GAME_CACHE = { user: 'u', users: { li: 'u', cc: 'u' }, games: [], newestTs: 0 };
+      CC_SYNC = { user: 'u', processedIds: [], resolvedIds: [], bounties: [], kills: [{ id: 'stale_k', src: 'li', anchorLineId: '' }] };
+      recomputeCcBountiesFromCache();
+      const ccEmptyKillsOk = CC_SYNC.kills.length === 0;
+      GAME_CACHE = origGc; CC_SYNC = origCc; S.gmFilter = origGmF;
+
+      // 11. bp2-bug-4 #8: zero-arg closeRepCustomizer + finalizeRepCustomizer(true)
+      const repZeroArgOk = typeof closeRepCustomizer === 'function' && closeRepCustomizer.length === 0 && typeof finalizeRepCustomizer === 'function';
+
+      // 12. bp2-bug-1 #3: diagnoseConfusionSlip attaches sameGid on Priority 3 sister
+      let sameGidOk = false;
+      for (const l of ALL.filter(isQueueLine)) {
+        const up = getUserTurnPlies(l);
+        if (!ACTIVE_POS_INDEX || !ACTIVE_POS_INDEX[l.side]) continue;
+        for (const p of up) {
+          if (p < 1) continue;
+          const hub = l.keys[p - 1];
+          const ents = ACTIVE_POS_INDEX[l.side].get(hub) || [];
+          for (const oe of ents) {
+            if (!oe || oe.san === l.sans[p - 1] || !Array.isArray(oe.lines)) continue;
+            const other = oe.lines.find(x => x && x.l && x.l.id !== l.id && isActiveLine(x.l) && tierOf(x.l) !== 'off' && x.nextPly < x.l.sans.length && x.l.sans[x.nextPly] !== l.sans[p]);
+            if (other) {
+              const cf = diagnoseConfusionSlip(l, p, other.l.moves[other.nextPly], other.l.sans[other.nextPly]);
+              if (cf && cf.confusion && cf.confusion.kind === 'sister' && typeof cf.confusion.sameGid === 'boolean' && cf.confusion.hubPk) {
+                sameGidOk = true; break;
+              }
+            }
+          }
+          if (sameGidOk) break;
+        }
+        if (sameGidOk) break;
+      }
+
+      // 13. bp2-bug-4 #11: 16-char profile slug collision generates distinct ID
+      const origProfs = JSON.stringify(PROFILES);
+      const origPid = PROFILE_ID;
+      PROFILES.list = [{ id: 'abcdefghijklmnop', name: 'ABCDEFGHIJKLMNOP1', preset: 'yatta' }];
+      $('newProfName').value = 'ABCDEFGHIJKLMNOP2';
+      if ($('addProfBtn') && $('addProfBtn').onclick) $('addProfBtn').onclick();
+      const slugCollOk = PROFILES.list.length === 2 && PROFILES.list[0].id !== PROFILES.list[1].id;
+      PROFILES = JSON.parse(origProfs); PROFILE_ID = origPid;
+
+      return {
+        crDay2bOk, p0MergePre16Ok, clearedGcQuota, clearedResetQuota, p0XssTierOk, p0PackMoveOk,
+        avgCommOk, crossPatchOk, cc103Ok, chessP1Ok, defOk, trapBlockOk, detOk, synthOk, bersOk,
+        ccEmptyKillsOk, repZeroArgOk, sameGidOk, slugCollOk
+      };
+    } finally {
+      window.confirm = origConfirm; window.alert = origAlert; Date.now = origNow;
+    }
+  })()`);
+  Object.entries(res).forEach(([k, v]) => assert.strictEqual(v, true, 'v40 Phase 2 Integration failed: ' + k));
+  const uiSrc = fs.readFileSync(path.join(WWW, 'ui.js'), 'utf8');
+  const repSrc = fs.readFileSync(path.join(WWW, 'repertoire_mgr.js'), 'utf8');
+  assert(uiSrc.includes('pgn-batch-bar') && uiSrc.includes('syncPgnImportBtn') && uiSrc.includes('hasOwn(TIER_LBL'), 'CP1 batch bar or P0 ui.js TIER_LBL guard missing');
+  assert(repSrc.includes('VALID_TIERS') && repSrc.includes('hasOwn(TIER_LBL'), 'P0 repertoire_mgr.js l.t XSS guard missing');
 });
 
 Promise.all(pendingTests).then(() => {

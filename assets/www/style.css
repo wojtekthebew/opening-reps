@@ -240,6 +240,7 @@ select{flex:1;min-width:0;background:var(--card);color:var(--ink);border:1px sol
 #treePanel{background:var(--card2);border:1px solid #30363d;border-radius:10px;padding:8px;margin-top:6px;max-height:54vh;max-height:54dvh;overflow-y:auto;overscroll-behavior:contain;container-type:inline-size;container-name:tree}
 .tree-hd{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid #2d333b;font-size:12px;font-weight:700;color:var(--acc)}
 .tree-hd button{background:var(--card);border:1px solid #343b44;color:var(--ink);border-radius:6px;padding:3px 8px;min-width:30px;min-height:30px;font-size:11px;cursor:pointer;white-space:nowrap}
+.tree-hd > div{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
 .tree-node{margin-left:10px;border-left:1px solid #2d333b;padding-left:6px}
 .tree-root{margin-left:0;border-left:none;padding-left:0}
 .tree-row{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:6px;cursor:pointer;font-size:12px}
@@ -824,6 +825,55 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
 #woDuelInput{flex:1 1 170px;min-width:0;min-height:40px;background:#14171b;color:var(--ink);border:1px solid #3b424d;border-radius:8px;padding:7px 9px;font-size:12.5px}
 .wo-duel-row #woAcceptDuelBtn{flex:1 1 110px;width:auto}
 
+/* Pre-Game Match Readiness & Color-Prep + CP1-CP5 + Diff legend */
+.wo-sec-prep{border-color:rgba(77,163,255,.45)}
+.wo-btn.is-rec{border-color:rgba(227,168,87,.72);color:var(--acc)}
+.wo-run-clk{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:5px;background:#1b2027;border:1px solid rgba(47,191,113,.45);color:var(--ok);flex:none;white-space:nowrap}
+#stColorReadinessCard .st-cr-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+@media (min-width: 520px){
+  #stColorReadinessCard .st-cr-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.st-cr-col{background:var(--card2);border:1px solid #2a3038;border-radius:7px;padding:7px 9px;min-width:0;display:flex;flex-direction:column;gap:4px}
+.st-cr-col.is-rec{border-color:rgba(227,168,87,.65)}
+.st-cr-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.st-cr-side{font-size:12px;font-weight:700;color:var(--ink)}
+.st-cr-score{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+.st-cr-tier{font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;text-transform:uppercase;letter-spacing:.25px}
+.st-cr-tier.ready{background:rgba(47,191,113,.16);color:var(--ok)}
+.st-cr-tier.rusty{background:rgba(227,168,87,.16);color:var(--acc)}
+.st-cr-tier.leaking{background:rgba(224,82,82,.18);color:#ff9b9b}
+.st-cr-tier.unstarted{background:#262c35;color:var(--mute)}
+.st-cr-meta{font-size:10.5px;color:var(--mute);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.st-cr-leak{font-size:11px;color:var(--ink);line-height:1.3;overflow-wrap:anywhere}
+.st-prep-btn{margin-top:auto;background:#202733;color:#8ec5ff;border:1px solid #3d5270;border-radius:6px;padding:5px 9px;min-height:32px;font-size:11.5px;font-weight:600;cursor:pointer;text-align:center}
+.st-prep-btn:hover{border-color:var(--acc);color:var(--acc)}
+.st-prep-btn.is-rec{background:rgba(227,168,87,.18);color:var(--acc);border-color:rgba(227,168,87,.65)}
+.gm-prepbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;padding:6px 8px;background:rgba(77,163,255,.08);border:1px solid rgba(77,163,255,.35);border-radius:7px;min-width:0}
+.gm-prepbar button{flex:1 1 130px;min-width:0;background:var(--card);color:var(--ink);border:1px solid #3d5270;border-radius:6px;padding:6px 10px;min-height:34px;font-size:11.5px;font-weight:600;cursor:pointer;text-align:center}
+.gm-prepbar button:hover{border-color:var(--acc);color:var(--acc)}
+.gm-prepbar button.rec{background:rgba(227,168,87,.18);color:var(--acc);border-color:rgba(227,168,87,.65)}
+.gm-skip-restore{background:transparent;color:var(--mute);border:1px dashed #3b424d;border-radius:999px;padding:2px 8px;min-height:24px;font-size:10.5px;font-weight:600;cursor:pointer;text-transform:none;letter-spacing:0;white-space:nowrap}
+.gm-skip-restore:hover{color:var(--ink);border-color:var(--acc)}
+.pgn-det-info{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0;padding:5px 7px;border-radius:6px;background:rgba(77,163,255,.10);border:1px solid rgba(77,163,255,.35);font-size:11.5px;color:var(--ink)}
+#pgnSwitchGrpBtn{background:#202733;color:#8ec5ff;border:1px solid #3d5270;border-radius:6px;padding:3px 8px;min-height:28px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+#pgnSwitchGrpBtn:hover{border-color:var(--acc);color:var(--acc)}
+.pgn-batch-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin:6px 0;padding:5px 7px;background:var(--card);border:1px solid #2d333b;border-radius:6px}
+.pgn-sel-cnt{font-size:11px;color:var(--mute);font-variant-numeric:tabular-nums}
+.pgn-batch-btns{display:flex;flex-wrap:wrap;gap:4px}
+.pgn-batch-btn{background:var(--card2);color:var(--ink);border:1px solid #343b44;border-radius:6px;padding:3px 8px;min-height:28px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.pgn-batch-btn:hover{border-color:var(--acc);color:var(--acc)}
+.tr-cmp-synth{background:var(--card2);border-radius:6px;padding:5px 7px;margin-top:4px;font-size:11px;line-height:1.35;color:var(--ink);overflow-wrap:anywhere}
+.tr-cmp-act{margin-top:6px;display:flex;flex-wrap:wrap;gap:5px}
+.tr-cmp-learn{flex:1 1 auto;background:#202733;color:#8ec5ff;border:1px solid #3d5270;border-radius:6px;padding:4px 9px;min-height:30px;font-size:11.5px;font-weight:600;cursor:pointer;text-align:center}
+.tr-cmp-learn:hover{border-color:var(--acc);color:var(--acc)}
+.tr-diff-leg{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:5px;font-size:11px;color:var(--mute);align-items:center}
+.tr-diff-leg span{display:inline-flex;align-items:center;gap:4px}
+.tr-leg-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.tr-leg-dot.g{background:var(--ok)}
+.tr-leg-dot.b{background:var(--blu)}
+.tr-leg-dot.r{background:var(--bad)}
+.wo-prep-mix{font-size:11px;color:var(--mute);margin-bottom:8px;line-height:1.35;overflow-wrap:anywhere}
+
 /* Phone header status rule: keep single-row header unless showing an error */
 @media (max-width: 520px){
   #status:not(.err){display:none}
@@ -1029,18 +1079,18 @@ a.wo-btn.wo-lic-link{display:inline-flex;align-items:center;justify-content:cent
   }
 }
 
-.pv-chk{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;cursor:pointer}
+.drawer label.pv-chk{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;margin:0;cursor:pointer}
 
 /* Coarse touch devices (>=720px, incl. landscape phones >=720px): placed after landscape so targets stay >=44px */
 @media (min-width: 720px) and (pointer: coarse){
-  .iconBtn,.modal-hd .iconBtn,.prof-pill,.tab,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,.btns button,.tb-tabs button,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.drawer input[type=text],.drawer input[type=number],.drawer select,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go,.tr-sib-pill,.tr-prev-btn,#trCompareBackBtn,#trCompareBtn,.st-tab,.st-seg-btn,.st-btns button,.st-sel,.st-hz-cram,.set-row select,.set-row button,.rep-presets button,.rm-star,.rm-seg button,.rm-exp,.rm-ltier,.rm-lbar input,.rm-lbar button,#profCustomizeBtn,.prof-add input,.prof-add button,#filt button,#structSel,#q,.act-chip,.act-pre,.act-new input,.act-new select,.act-new button,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.fc-cta,.recall-box button,.tier-pill,.wo-btn,.wo-pq-opt,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,#woDuelInput,#woStartClashBtn,#reset,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.pv-chk,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button{min-height:44px}
-  .iconBtn,.modal-hd .iconBtn,.ctl-row .pillTog,#modeSeg button,.set-row button,.st-sel,.act-pre,.gm-chip,.gm-skip-btn,.wm-clr,.ai-out-btn,.tree-hd button,.pv-chk,.rm-star,.rm-seg button,.st-hz-cram,.wo-chip,#treeCloseBtn,#stCloseBtn,.st-btns button,.tr-crumb,.tr-sides button,.tr-sib-pill,.tr-prev-btn{min-width:44px}
+  .iconBtn,.modal-hd .iconBtn,.prof-pill,.tab,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,.btns button,.tb-tabs button,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.drawer input[type=text],.drawer input[type=number],.drawer select,.tree-hd button,.tr-crumb,.tr-sides button,.tr-item,.tree-go,.tr-sib-pill,.tr-prev-btn,#trCompareBackBtn,#trCompareBtn,.tr-cmp-learn,.st-tab,.st-seg-btn,.st-btns button,.st-sel,.st-hz-cram,#stColorReadinessCard .st-prep-btn,.set-row select,.set-row button,.rep-presets button,.rm-star,.rm-seg button,.rm-exp,.rm-ltier,.rm-lbar input,.rm-lbar button,#profCustomizeBtn,.prof-add input,.prof-add button,#filt button,#structSel,#q,.act-chip,.act-pre,.act-new input,.act-new select,.act-new button,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,.gm-prepbar button,.gm-skip-restore,#gmOut .drow button,#gmUser,.gm-bounty-item button,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.fc-cta,.recall-box button,.tier-pill,.wo-btn,.wo-pq-opt,.wo-fin-btns .wo-btn,.wo-chip,.wo-chk,.wo-sh-tog,#woDuelInput,#woStartClashBtn,.pgn-batch-btn,#pgnSwitchGrpBtn,#reset,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.drawer label.pv-chk,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button{min-height:44px}
+  .iconBtn,.modal-hd .iconBtn,.ctl-row .pillTog,#modeSeg button,.set-row button,.st-sel,.act-pre,.gm-chip,#gmOut .drow button.gm-skip-btn,.gm-skip-restore,.gm-prepbar button,#stColorReadinessCard .st-prep-btn,.pgn-batch-btn,#pgnSwitchGrpBtn,.tr-cmp-learn,.wm-clr,.ai-out-btn,.tree-hd button,.drawer label.pv-chk,.rm-star,.rm-seg button,.st-hz-cram,.wo-chip,#treeCloseBtn,#stCloseBtn,.st-btns button,.tr-crumb,.tr-sides button,.tr-sib-pill,.tr-prev-btn{min-width:44px}
   #reset{display:inline-flex;align-items:center;padding:0 6px}
 }
 
 /* Coarse touch devices on portrait phones & narrow viewports (<720px): full >=44px modal, panel & drawer targets */
 @media (max-width: 719px) and (pointer: coarse){
-  .tb-tabs button,#modeSeg button,#workoutSheet .iconBtn,#workoutSheet .wo-btn,.wo-pq-opt,#workoutSheet .wo-chip,#workoutSheet .wo-chk,#woDuelInput,#woStartClashBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#repModal .rm-exp,#repModal .rm-ltier,#repModal .rep-presets button,#repModal .rm-lbar input,#repModal .rm-lbar button,#profileModal .iconBtn,#profileModal #profCustomizeBtn,#profileModal .prof-add input,#profileModal .prof-add button,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-tab,#statsPanel .st-seg-btn,#statsPanel .st-sel,#statsPanel .st-hz-cram,#statsPanel .st-btns button,#statsPanel .set-row select,#statsPanel .set-row button,#treePanel .tree-hd button,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-item,#treePanel .tree-go,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,#treePanel #trCompareBackBtn,#treePanel #trCompareBtn,.drawer input[type=text],.drawer input[type=number],.drawer select,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,#gmOut .drow button,#gmUser,.gm-bounty-item button,.wo-sh-tog,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.pv-chk,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button,.wo-fin-btns .wo-btn,#reset,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.fc-cta,.recall-box button,.tier-pill,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,#filterPanel #filt button,#filterPanel #structSel,#filterPanel #q,#filterPanel .pillTog,#filterPanel .act-pre,#filterPanel .act-chip,#filterPanel .act-new input,#filterPanel .act-new select,#filterPanel .act-new button{min-height:44px}
-  #workoutSheet .iconBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#profileModal .iconBtn,#helpModal .iconBtn,#modeSeg button,#statsPanel .set-row button,#statsPanel .st-sel,#filterPanel .act-pre,.gm-chip,.gm-skip-btn,.wm-clr,.ai-out-btn,#treePanel .tree-hd button,.pv-chk,#statsPanel #stCloseBtn,#statsPanel .st-btns button,#statsPanel .st-hz-cram,#treePanel #treeCloseBtn,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,.wo-chip{min-width:44px}
+  .tb-tabs button,#modeSeg button,#workoutSheet .iconBtn,#workoutSheet .wo-btn,.wo-pq-opt,#workoutSheet .wo-chip,#workoutSheet .wo-chk,#woDuelInput,#woStartClashBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#repModal .rm-exp,#repModal .rm-ltier,#repModal .rep-presets button,#repModal .rm-lbar input,#repModal .rm-lbar button,#profileModal .iconBtn,#profileModal #profCustomizeBtn,#profileModal .prof-add input,#profileModal .prof-add button,#helpModal .iconBtn,#statsPanel #stCloseBtn,#statsPanel .st-tab,#statsPanel .st-seg-btn,#statsPanel .st-sel,#statsPanel .st-hz-cram,#statsPanel .st-btns button,#statsPanel .set-row select,#statsPanel .set-row button,#stColorReadinessCard .st-prep-btn,#treePanel .tree-hd button,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-item,#treePanel .tree-go,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,#treePanel #trCompareBackBtn,#treePanel #trCompareBtn,#treePanel .tr-cmp-learn,.drawer input[type=text],.drawer input[type=number],.drawer select,.drow button,#dr-games .gm-top-row #gmUser,#dr-games .gm-top-row button,#dr-games .drow button,.gm-chip,#gmFilterRow .gm-chip,.gm-chk-row label,.gm-spotbar button,.gm-spotbar label,.gm-prepbar button,.gm-skip-restore,#gmOut .drow button,#gmUser,.gm-bounty-item button,.pgn-batch-btn,#pgnSwitchGrpBtn,.wo-sh-tog,#startHintBar button,.wm-clr,.eng-best,.chk-row label,.drawer label.pv-chk,.missed-item button,.tog,.del-cust,.weak-pill,.bpill,.ai-out-btn,.ext-btn,.bak-btn,#altBranchBar button,.wo-fin-btns .wo-btn,#reset,.db-done button,#dbExitPipBtn,.duel-clip-bar button,.fc-ovr button,.fc-act,.fc-cta,.recall-box button,.tier-pill,.bh-ctl select,.bh-ctl button,#sbBar button,#sbDiff,#filterPanel #filt button,#filterPanel #structSel,#filterPanel #q,#filterPanel .pillTog,#filterPanel .act-pre,#filterPanel .act-chip,#filterPanel .act-new input,#filterPanel .act-new select,#filterPanel .act-new button{min-height:44px}
+  #workoutSheet .iconBtn,#repModal .iconBtn,#repModal .rm-star,#repModal .rm-seg button,#profileModal .iconBtn,#helpModal .iconBtn,#modeSeg button,#statsPanel .set-row button,#statsPanel .st-sel,#stColorReadinessCard .st-prep-btn,#filterPanel .act-pre,.gm-chip,#gmOut .drow button.gm-skip-btn,.gm-skip-restore,.gm-prepbar button,.pgn-batch-btn,#pgnSwitchGrpBtn,#treePanel .tr-cmp-learn,.wm-clr,.ai-out-btn,#treePanel .tree-hd button,.drawer label.pv-chk,#statsPanel #stCloseBtn,#statsPanel .st-btns button,#statsPanel .st-hz-cram,#treePanel #treeCloseBtn,#treePanel .tr-crumb,#treePanel .tr-sides button,#treePanel .tr-sib-pill,#treePanel .tr-prev-btn,.wo-chip{min-width:44px}
   #reset{display:inline-flex;align-items:center;padding:0 6px}
 }

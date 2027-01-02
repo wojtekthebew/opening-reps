@@ -10,10 +10,25 @@ function enterSandbox(sparMode, opts){
   if(!S.line) return; S.altBranch=null;
   if(typeof clearMisclickUndo === 'function') clearMisclickUndo(true);
   if(typeof disarmRestartConfirm === 'function') disarmRestartConfirm(true);
-  if(typeof clearRewindState === 'function') clearRewindState();
+  const hadSubRunner = !!(S.inRewindPhase || S.rewindTimer || S.ghostDuel || S.revengeBounty || S.lockIn);
+  if(S.inRewindPhase || S.rewindTimer){
+    if(typeof cancelRewindToFinish === 'function') cancelRewindToFinish();
+    else if(typeof clearRewindState === 'function') clearRewindState();
+  } else if(typeof clearRewindState === 'function'){
+    clearRewindState();
+  }
   if(typeof clearBoardComboFlash === 'function') clearBoardComboFlash();
+  if(S.ghostDuel && typeof exitGhostDuel === 'function') exitGhostDuel(true);
+  if(S.revengeBounty && typeof exitRevengeBounty === 'function') exitRevengeBounty(true);
+  if(S.lockIn){
+    const liPrevTab = (typeof S.lockIn.prevTab === 'number') ? S.lockIn.prevTab : null;
+    if(typeof exitFivePipLockIn === 'function') exitFivePipLockIn(true);
+    if(liPrevTab !== null && typeof TABS !== 'undefined' && Array.isArray(TABS) && TABS.length){
+      S.tab = Math.max(0, Math.min(TABS.length - 1, liPrevTab));
+    }
+  }
   if(S.mode==='blitz' && (S.blitz.active || S.blitz.over)) cancelBlitzRun();
-  if(!S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill && !S.ungradedReplay){
+  if(!hadSubRunner && !S.workout && !S.sandbox && S.mode === 'drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill && !S.ungradedReplay){
     const peekPly = (opts && typeof opts.ply === 'number') ? opts.ply : ((typeof userTurn === 'function' && userTurn()) ? S.ply : -1);
     if(peekPly >= 0 && peekPly < S.line.moves.length && ((peekPly % 2 === 0 ? 'w' : 'b') === S.line.side)){
       S.usedHint = true;
@@ -22,6 +37,7 @@ function enterSandbox(sparMode, opts){
       S.plyHintLevel[peekPly] = 2;
     } else {
       S.usedHint = true;
+      S.inRunSandboxPeek = true;
       const r = (typeof ST !== 'undefined' && ST && S.line) ? ST[S.line.id] : null;
       if(r){
         const nowSb = Date.now();
@@ -755,7 +771,10 @@ function sbSaveLine(){
     if(inAdd) inAdd.m = newM;
     else PATCHES.updated[id] = Object.assign({}, PATCHES.updated[id]||{}, {m:newM});
     const syncRes = syncSrsOnLineMoveChange(id, oldM, newM, false);
-    reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); persistRepertoireToDisk();
+    reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire();
+    if(typeof refreshDailySnap === 'function') refreshDailySnap();
+    if(typeof buildStructSel === 'function') buildStructSel();
+    persistRepertoireToDisk();
     const fresh = ALL.find(x=>x.id===id);
     if(fresh){
       S.line = fresh;

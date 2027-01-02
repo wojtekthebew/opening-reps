@@ -17,7 +17,10 @@ function cancelAutoNext(){
 function dismissPromoModal(){
   if(typeof document !== 'undefined' && document.getElementById){
     const pm = document.getElementById('promoModal');
-    if(pm){ pm.style.display = 'none'; pm.remove(); }
+    if(pm){
+      if(typeof closeDialogFocus === 'function') closeDialogFocus(pm);
+      pm.style.display = 'none'; pm.remove();
+    }
   }
 }
 function clearBoardComboFlash(){
@@ -189,6 +192,7 @@ function resolveBountyFromRun(b, nowMs){
   if(typeof CC_SYNC !== 'undefined' && CC_SYNC){
     if(!Array.isArray(CC_SYNC.resolvedIds)) CC_SYNC.resolvedIds = [];
     if(rk && !CC_SYNC.resolvedIds.includes(rk)) CC_SYNC.resolvedIds.push(rk);
+    if(CC_SYNC.resolvedIds.length > 200) CC_SYNC.resolvedIds = CC_SYNC.resolvedIds.slice(-200);
     if(Array.isArray(CC_SYNC.bounties)){
       CC_SYNC.bounties = CC_SYNC.bounties.filter(x => x && !sameBounty(x));
     }
@@ -309,7 +313,7 @@ function penalizeIfDirty(){
     let effQ = gr.q;
     if(recBefore.state === 'review' && effQ === 'partial' && remainingUserPlies > 1) effQ = 'again';
     const stageIntroMissOnly = !!(recBefore.stageIntroFromPly > 0 && touched.size > 0 && [...touched].every(p => p >= recBefore.stageIntroFromPly));
-    const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true, stageIntroMissOnly});
+    const r = gradeSRS(S.line, effQ, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, zone: gr.zone, acc, abandoned: true, stageIntroMissOnly, inRunSandboxPeek: !!S.inRunSandboxPeek});
     S.graded = true;
     S.runSeq = (S.runSeq || 0) + 1;
     S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
@@ -324,14 +328,19 @@ function penalizeIfDirty(){
 }
 function computeCollapseMeta(missedSet, hintedSet, plyHintLevel, cleanCnt, totalUser, lineId, nowMs){
   const mp = missedSet ? missedSet.size : 0;
+  const touched = new Set([...(missedSet || []), ...(hintedSet || [])]);
+  const tCnt = touched.size;
   const acc = totalUser > 0 ? (cleanCnt / totalUser) : 1;
   let fullBlanks = 0;
-  if(missedSet){
-    for(const p of missedSet){
-      if((plyHintLevel && plyHintLevel[p] >= 2) || (hintedSet && hintedSet.has(p))) fullBlanks++;
+  for(const p of touched){
+    const hasLvl = !!(plyHintLevel && Object.prototype.hasOwnProperty.call(plyHintLevel, p) && plyHintLevel[p] !== undefined);
+    if(hasLvl){
+      if(plyHintLevel[p] >= 2) fullBlanks++;
+    } else if(hintedSet && hintedSet.has(p)){
+      fullBlanks++;
     }
   }
-  const isCollapse = mp >= 4 || (mp >= 3 && acc < 0.75) || (totalUser >= 3 && acc <= 0.50) || (fullBlanks >= 2 && mp >= 2);
+  const isCollapse = tCnt >= 4 || (tCnt >= 3 && acc < 0.75) || (totalUser >= 3 && acc <= 0.50) || (fullBlanks >= 2 && tCnt >= 2);
   let priorAgainToday = 0;
   if(isCollapse && lineId && typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
     const t = nowMs || Date.now();
@@ -365,7 +374,7 @@ function applyPostMissRetryPolicy(line, q, r, touchedPlies, mp, usedHint, isColl
   const validTouched = Array.isArray(touchedPlies) ? touchedPlies.filter(p => typeof p === 'number' && p >= 0) : [];
   const firstTouch = validTouched.length ? Math.min(...validTouched) : -1;
   const futureKeptSched = !!(r.partialConfirm || r.tailGrad || r.provGrad || (q === 'partial' && r.early));
-  const shortKeptSched = !!(r.stageIntroRetry || ((q === 'partial' || q === 'again') && r.warmup));
+  const shortKeptSched = !!(r.stageIntroRetry || r.sameDayRepeat || (q === 'again' && r.early) || ((q === 'partial' || q === 'again') && r.warmup));
   if(shortKeptSched){
     clearRetryMeta();
     return 'none';
@@ -539,6 +548,7 @@ function resetDrillTransientState(opts){
   S.flash = -1;
   S.hint = 0;
   S.usedHint = false;
+  S.inRunSandboxPeek = false;
   S.mistakes = 0;
   S.plyMissed = new Set();
   S.plyHinted = new Set();
@@ -586,7 +596,7 @@ function needsRestartConfirm(){
 function requestRestartLine(forceFull){
   if(!S.line || S.sandbox) return;
   if(S.workout){ restartWorkoutCard(); return; }
-  if(S.ghostDuel && S.ghostDuel.active){
+  if(S.ghostDuel){
     if(S.ghostDuel.clash){
       const cl = S.ghostDuel.clash;
       startHubClash(cl.isFreshCreate ? null : {
@@ -600,6 +610,34 @@ function requestRestartLine(forceFull){
       startGhostDuel(S.ghostDuel);
     }
     return;
+  }
+  if(!S.lockIn && S.lastFinish && S.lastFinish.mode === 'fivePip'){
+    const prevTab = (typeof S.lastFinish.prevTab === 'number') ? S.lastFinish.prevTab : null;
+    if(!startFivePipLockIn() && prevTab !== null && typeof TABS !== 'undefined' && Array.isArray(TABS) && TABS.length){
+      S.tab = Math.max(0, Math.min(TABS.length - 1, prevTab));
+      buildTabs(); buildSel(); startLine(true);
+    }
+    return;
+  }
+  if(S.lockIn && S.lockIn.active){
+    const actLi = Array.isArray(S.lockIn.queue) ? (S.lockIn.queue[S.lockIn.idx] || null) : null;
+    if(S.lockIn.timerId){ clearTimeout(S.lockIn.timerId); S.lockIn.timerId = 0; syncSubRunnerState(); }
+    if(actLi && !actLi.graded){
+      setMsg('', '');
+      startLockInPip();
+      setMsg('Restarted Lock-In pip.', 'info');
+      render();
+      return;
+    }
+    if(S.done){
+      if(forceFull) S.forceFullOnce = true;
+      S._keepUngradedReplay = true;
+      setMsg('', '');
+      startLine(false);
+      setMsg('Practice replay (pip grade kept).', 'info');
+      render();
+      return;
+    }
   }
   if(S.revengeBounty){ startRevengeBounty(S.revengeBounty); return; }
   if(S.inRewindPhase){ clearRewindState(); S._keepUngradedReplay = true; startLine(false); return; }
@@ -1745,7 +1783,7 @@ function startLine(fresh, opts){
     } else if(r.extFromPly > 0 && r.extFromPly < L.moves.length){
       S.extIntro=true; S.isFromRetry=false;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
-    } else if(!S.ungradedReplay && !S.isFromRetry && !S.forceFullOnce && r.state === 'review' && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !(siAnchor > (r.lastRev || 0))){
+    } else if(!S.ungradedReplay && !S.isFromRetry && !S.forceFullOnce && r.state === 'review' && r.stageIntroFromPly > 0 && r.stageIntroFromPly < effEndPre && (!r.due || r.due <= Date.now()) && !(((r.stageIntroTs || 0) > 0 && (r.stageIntroTs || 0) >= (r.lastRev || 0)) || siAnchor > (r.lastRev || 0))){
       S.stageIntro = true;
       delete S.retryPly[L.id]; delete S.retryLeft[L.id]; S.spotOnly.delete(L.id);
     }
@@ -1964,6 +2002,8 @@ function step(){
       const w = S.workout;
       const card = w.cur;
       w.cardStartMs = Date.now();
+      w.cardPausedMs = 0;
+      w.cardHiddenAt = isDrillUiPaused() ? w.cardStartMs : 0;
       updateShotClockUi();
       if(S.msgCls !== 'bad' && card){
         if(card.pqMode === 'struct'){
@@ -2010,8 +2050,17 @@ function step(){
       const card = w.cur;
       if(isWorkoutClocked(w)){
         startPressureClock();
+      } else if(isWorkoutRunClocked(w)){
+        w.cardStartMs = Date.now();
+        w.cardPausedMs = 0;
+        w.cardHiddenAt = isDrillUiPaused() ? w.cardStartMs : 0;
+        if(!w.runStarted) startRunClock(w);
+        else resumeRunClock(w);
+        updateShotClockUi();
       } else {
         w.cardStartMs = Date.now();
+        w.cardPausedMs = 0;
+        w.cardHiddenAt = isDrillUiPaused() ? w.cardStartMs : 0;
         updateShotClockUi();
       }
       if(S.msgCls !== 'bad'){
@@ -2033,6 +2082,10 @@ function step(){
           const sLbl = (card && card.stageLabel) ? card.stageLabel : 'Warmup';
           const oppSan = (card && card.stageKind === 'gauntlet' && S.last && S.ply > 0 && S.line.sans[S.ply - 1]) ? S.line.sans[S.ply - 1] : '';
           setMsg('Warmup · ' + sLbl + ' (' + (w.idx + 1) + '/' + w.queue.length + ')' + (oppSan ? (' · reply to ' + oppSan) : '') + ' - find your move', 'info');
+        } else if(w.kind === 'colorprep'){
+          const sideLbl = w.prepSide === 'b' ? 'Black Prep' : 'White Prep';
+          const bLbl = (card && card.prepBucket) ? (' · ' + card.prepBucket.toUpperCase()) : '';
+          setMsg(sideLbl + bLbl + ' · Card ' + (w.idx + 1) + '/' + w.queue.length + ' - find your move', 'info');
         }
       }
       render();
@@ -2485,7 +2538,7 @@ function finish(){
     if(S.sel === 'random' && isQueueLine(S.line) && S.line.id !== (S.newRot && S.newRot.lastLineId)) noteNewLineRotation(S.line);
     if(S.stageIntroEndPly > 0 && S.stageIntroEndPly < S.line.moves.length) r.depthPly = S.stageIntroEndPly;
     else delete r.depthPly;
-    r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.m38=1; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); r.dDay=localDayKey(new Date(now)); r.dDayBump=0; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
+    r.seen=1; r.m13=1; r.m15=1; r.m16=1; r.m17=1; r.m18=1; r.m23=1; r.m38=2; r.state='learning'; r.step=0; r.reps=Math.max(r.reps||0,1); r.D=fsrsInitD(3); r.dDay=localDayKey(new Date(now)); r.dDayBump=0; delete r.hardRun; r.partialRun=0; r.warmupPending=1; r.learnTs=now; r.modTs=now; r.ivl=cfg.learnSteps[0]/1440; r.due=now+cfg.learnSteps[0]*MIN; save();
     enqueueRetry(S.line.id);
     S.recentGids = [S.line.gid].concat((S.recentGids||[]).filter(g=>g!==S.line.gid)).slice(0,2);
     beep('ok'); haptic(20);
@@ -2624,9 +2677,10 @@ function finish(){
       const newlyAllAuto = !S.runPreAllAuto && nowAllAuto;
       const recBeforeStage = recOf(S.line);
       const stageIntroMissOnly = !!(recBeforeStage.stageIntroFromPly > 0 && fullTouched.size > 0 && [...fullTouched].every(p => p >= recBeforeStage.stageIntroFromPly));
+      const earliestSlipPly = fullTouched.size ? Math.min(...fullTouched) : -1;
       const firstSlipPly = (gr.primaryPly >= 0 ? gr.primaryPly : (missedSet.size ? Math.min(...missedSet) : -1));
-      const cmF = computeCollapseMeta(missedSet, S.plyHinted, S.plyHintLevel, cleanCnt, totalUser, S.line.id, nowFinish);
-      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly, isCollapse: cmF.isCollapse, repeatCollapseToday: cmF.repeatCollapseToday, firstSlipPly});
+      const cmF = computeCollapseMeta(missedSet, S.plyHinted, S.plyHintLevel, testedClean, testedDenom, S.line.id, nowFinish);
+      const r = gradeAnki(S.line, q, {fromRetry: S.isFromRetry, isHesitation: gr.isHesitation, autoEasy: !!gr.autoEasy, zone: gr.zone, acc, totalUser: userPlies.length, maxFail: gr.maxFail || 0, stageIntroMissOnly, isCollapse: cmF.isCollapse, repeatCollapseToday: cmF.repeatCollapseToday, firstSlipPly, earliestSlipPly, inRunSandboxPeek: !!S.inRunSandboxPeek});
       S.learnStreak = (r.before.state === 'learning' || !!r.before.extPending) ? ((S.learnStreak || 0) + 1) : 0;
       const revFlag = r.stageIntroRetry ? 'si' : (r.warmup ? 'w' : (r.retryCleared ? 'rc' : (r.peekConfirm ? 'pk' : (r.sameDayRepeat ? 'sd' : (r.early ? 'e' : '')))));
       const revlogIdx = pushRevlog({
@@ -2638,11 +2692,15 @@ function finish(){
         ...(revFlag ? {flag:revFlag} : {})
       });
       const missed=[...missedSet];
-      const preservedConfusion = (S.lastWrong && S.lastWrong.confusion) || (S.firstWrong && S.firstWrong.confusion) || null;
+      const preservedConfusion = (S.firstWrong && S.firstWrong.confusion && S.firstWrong.confusion.hubPk)
+        ? S.firstWrong.confusion
+        : ((S.lastWrong && S.lastWrong.confusion && S.lastWrong.confusion.hubPk)
+          ? S.lastWrong.confusion
+          : ((S.lastWrong && S.lastWrong.confusion) || (S.firstWrong && S.firstWrong.confusion) || null));
       S.lastFinish={
         mode:'drill', line:S.line, before:r.before, res:r, elapsedSec, cleanCnt, totalUser, q, usedHint:!!S.usedHint,
         gradeReason:gr.reason, gradeZone:gr.zone, isHesitation:gr.isHesitation, slowestMove, revlogIdx,
-        firstSlipPly:(gr.primaryPly>=0?gr.primaryPly:(missed.length?Math.min(...missed):-1)),
+        firstSlipPly:(earliestSlipPly >= 0 ? earliestSlipPly : (gr.primaryPly >= 0 ? gr.primaryPly : (missed.length ? Math.min(...missed) : -1))),
         lastWrong:S.lastWrong||S.firstWrong||null, confusion:preservedConfusion,
         isCollapse:cmF.isCollapse, stageRestaged:!!r.stageRestaged,
         highlights:S.lineHighlights.slice(), newAuto:S.lineNewAuto, overridden:null,
@@ -2700,7 +2758,9 @@ function finish(){
           setMsg((gr.reason || '2nd minor slip')+' — provisional '+nextWhen+' check'+(retryKind==='spot'?' + slip retry queued':''),'info');
         } else if(r.partialConfirm){
           setMsg((gr.reason || 'Minor slip')+' — FSRS kept ('+fmtInterval(r.ivl)+'), 1d confirm'+(retryKind==='spot'?' + slip retry queued':''),'info');
-        } else if(q==='partial' && r.early){
+        } else if(r.sameDayRepeat){
+          setMsg((gr.reason || 'Slip')+' — same-day practice (FSRS kept).','info');
+        } else if((q==='partial' || q==='again') && r.early){
           setMsg((gr.reason || 'Minor slip')+' — early practice (FSRS kept)'+(retryKind==='spot'?' + slip retry queued':''),'info');
         } else if(q==='partial'){
           setMsg((gr.reason || (mp?'One slip':'Hint used'))+(retryKind==='retry' ? (' — retry queued (next '+back+')') : (' — back in '+back)),'bad');
@@ -2806,8 +2866,12 @@ function recordMoveThinkTime(ply){
 function promptPromotionChoice(side, onPick){
   dismissPromoModal();
   const tk=S.token;
+  const PROMO_NAMES={Q:'Queen',N:'Knight',R:'Rook',B:'Bishop'};
   const wrap=document.createElement('div');
   wrap.id='promoModal';
+  wrap.setAttribute('role','dialog');
+  wrap.setAttribute('aria-modal','true');
+  wrap.setAttribute('aria-label','Choose promotion piece');
   wrap.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center';
   wrap.style.display='flex';
   const box=document.createElement('div');
@@ -2816,6 +2880,7 @@ function promptPromotionChoice(side, onPick){
     const b=document.createElement('button');
     b.type='button';
     b.textContent=GLYPH[code];
+    b.setAttribute('aria-label','Promote to '+(PROMO_NAMES[code]||code));
     b.className=side==='w'?'pw':'pb';
     b.style.cssText='font-size:32px;width:52px;height:52px;border-radius:10px;border:1px solid #3a424d;background:#16181c;cursor:pointer';
     b.onclick=()=>{
@@ -2831,6 +2896,7 @@ function promptPromotionChoice(side, onPick){
   wrap.onclick=e=>{ if(e.target===wrap && typeof document !== 'undefined' && document.getElementById && document.getElementById('promoModal') === wrap){ dismissPromoModal(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   wrap.appendChild(box);
   document.body.appendChild(wrap);
+  if(typeof openDialogFocus==='function') openDialogFocus(wrap);
   if(typeof syncDrillPauseState==='function') syncDrillPauseState(true);
 }
 
@@ -3025,13 +3091,15 @@ function attemptMove(fromSq, toSq, chosenPromo){
     S.mistakes++; S.altBranch=null;
     S.comboStreak = 0;
     if(S.plyMissed) S.plyMissed.add(S.ply);
-    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.stageIntro){
+    if(S.mode==='drill' && !S.intro && !S.extIntro && !S.stageIntro && !(S.ghostDuel && S.ghostDuel.active)){
       const confRes = (typeof diagnoseConfusionSlip === 'function')
         ? diagnoseConfusionSlip(S.line, S.ply, m, badSan)
         : { text: '', confusion: null };
       const wrongObj = { ply:S.ply, pos:clonePos(S.pos), move:m, badSan, expectedSan:S.line.sans[S.ply], confusion:confRes.confusion };
       S.lastWrong = wrongObj;
-      if(!S.firstWrong || (!S.firstWrong.confusion && confRes.confusion)) S.firstWrong = wrongObj;
+      const curHasHub = !!(S.firstWrong && S.firstWrong.confusion && S.firstWrong.confusion.hubPk);
+      const newHasHub = !!(confRes.confusion && confRes.confusion.hubPk);
+      if(!S.firstWrong || (newHasHub && !curHasHub) || (!S.firstWrong.confusion && confRes.confusion)) S.firstWrong = wrongObj;
       S.tacDiff = confRes.text || ((typeof diagnoseTacticalSlip === 'function')
         ? diagnoseTacticalSlip(S.pos, m, exp)
         : '');
@@ -3160,6 +3228,33 @@ function isWorkoutClocked(w){
     (w.kind === 'warmup' && w.cur && w.cur.clocked === true)
   ));
 }
+function isWorkoutRunClocked(w){
+  return !!(w && !w.over && w.kind === 'colorprep' && w.runDurMs > 0);
+}
+function getWorkoutRunRemMs(w){
+  if(!w || w.kind !== 'colorprep' || !(w.runDurMs > 0)) return 0;
+  if(w.over) return 0;
+  if(w.runDeadlineAt > 0) return Math.max(0, w.runDeadlineAt - Date.now());
+  if(w.runPausedRemMs > 0) return w.runPausedRemMs;
+  if(!w.runStarted) return w.runDurMs;
+  return 0;
+}
+function formatWorkoutRunClock(w){
+  const remMs = getWorkoutRunRemMs(w);
+  const totalSec = Math.max(0, Math.ceil(remMs / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+function runOrDeferWorkoutCb(w, tk, fn){
+  if(S.workout !== w || w.over || tk !== S.token) return;
+  if((typeof isDrillUiPaused === 'function' && isDrillUiPaused()) || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+    deferredAdvanceFn = () => { if(S.workout === w && !w.over && tk === S.token) fn(); };
+    deferredAdvanceToken = tk;
+    return;
+  }
+  fn();
+}
 function calcPressureTempoSec(sub, ply){
   const base = sub === 'bullet' ? 2.5 : (sub === 'rapid' ? 10 : 5);
   return base + (ply >= 16 ? 1 : 0);
@@ -3167,7 +3262,15 @@ function calcPressureTempoSec(sub, ply){
 function stopWorkoutIntervalOnly(w){
   if(w && w.timerId){ clearInterval(w.timerId); w.timerId = 0; }
 }
-function clearWorkoutTimer(){
+function clearWorkoutRunClock(w){
+  if(!w) return;
+  if(w.runTimerId){ clearInterval(w.runTimerId); w.runTimerId = 0; }
+  w.runDeadlineAt = 0;
+  w.runPausedRemMs = 0;
+  w._dispSec = -1;
+}
+function clearWorkoutTimer(opts){
+  const keepRun = !!(opts && opts.keepRunClock);
   const w = S.workout;
   if(w){
     if(w.timerId){ clearInterval(w.timerId); w.timerId = 0; }
@@ -3179,6 +3282,7 @@ function clearWorkoutTimer(){
     w.transposePlaying = false;
     w.deadlineAt = 0;
     w.pausedRemMs = 0;
+    if(!keepRun) clearWorkoutRunClock(w);
   }
   updateShotClockUi();
 }
@@ -3188,6 +3292,30 @@ function updateShotClockUi(remMsOpt){
   const fill = document.getElementById('shotClockFill');
   if(!track || !fill) return;
   const w = S.workout;
+  if(isWorkoutRunClocked(w)){
+    const totalMs = Math.max(100, w.runDurMs);
+    let remMs;
+    if(typeof remMsOpt === 'number' && Number.isFinite(remMsOpt)) remMs = Math.max(0, remMsOpt);
+    else if(w.runDeadlineAt > 0) remMs = Math.max(0, w.runDeadlineAt - Date.now());
+    else if(w.runPausedRemMs > 0) remMs = w.runPausedRemMs;
+    else if(!w.runStarted) remMs = totalMs;
+    else remMs = 0;
+    const frac = Math.max(0, Math.min(1, remMs / totalMs));
+    track.classList.add('on');
+    fill.style.opacity = frac > 0 ? '1' : '0';
+    fill.style.transform = 'scaleX(' + frac.toFixed(4) + ')';
+    fill.classList.toggle('amber', frac <= 0.25 && frac > 0.10);
+    fill.classList.toggle('red', frac <= 0.10);
+    const dispSec = Math.max(0, Math.ceil(remMs / 1000));
+    if(dispSec !== w._dispSec){
+      const clkEl = document.getElementById('woRunClock');
+      if(clkEl){
+        clkEl.textContent = Math.floor(dispSec / 60) + ':' + String(dispSec % 60).padStart(2, '0');
+        w._dispSec = dispSec;
+      }
+    }
+    return;
+  }
   if(!isWorkoutClocked(w) || !(w.tempoSec > 0)){
     track.classList.remove('on');
     fill.classList.remove('amber', 'red');
@@ -3207,6 +3335,78 @@ function updateShotClockUi(remMsOpt){
   fill.style.transform = 'scaleX(' + frac.toFixed(4) + ')';
   fill.classList.toggle('amber', frac <= 0.40 && frac > 0.20);
   fill.classList.toggle('red', frac <= 0.20);
+}
+function handleRunClockExpiry(w){
+  if(!w || w.over || S.workout !== w) return;
+  w.runExpired = true;
+  clearWorkoutRunClock(w);
+  if(w.msgTimerId){ clearTimeout(w.msgTimerId); w.msgTimerId = 0; }
+  updateShotClockUi(0);
+  completeWorkoutRun(false);
+}
+function startRunClockInterval(w){
+  if(!w || !isWorkoutRunClocked(w)) return;
+  if(w.runTimerId){ clearInterval(w.runTimerId); w.runTimerId = 0; }
+  w.runTimerId = setInterval(()=>{
+    if(S.workout !== w || !isWorkoutRunClocked(w)){
+      if(w.runTimerId){ clearInterval(w.runTimerId); w.runTimerId = 0; }
+      return;
+    }
+    if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+      pauseRunClock(w);
+      return;
+    }
+    if(!(w.runDeadlineAt > 0)){
+      if(w.runTimerId){ clearInterval(w.runTimerId); w.runTimerId = 0; }
+      return;
+    }
+    const remMs = w.runDeadlineAt - Date.now();
+    updateShotClockUi(remMs);
+    if(remMs <= 0){ handleRunClockExpiry(w); return; }
+    if(remMs <= 5000 && remMs > 0){
+      const sec = Math.ceil(remMs / 1000);
+      if(sec <= 5 && sec >= 1 && sec < w.runLastTickSec){
+        w.runLastTickSec = sec;
+        beep('tick');
+        haptic(12);
+      }
+    }
+  }, 250);
+}
+function startRunClock(w){
+  if(!w || !isWorkoutRunClocked(w) || w.runStarted) return;
+  w.runStarted = true;
+  w.runLastTickSec = 6;
+  w._dispSec = -1;
+  if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
+    w.runPausedRemMs = w.runDurMs;
+    w.runDeadlineAt = 0;
+    updateShotClockUi();
+    return;
+  }
+  w.runDeadlineAt = Date.now() + w.runDurMs;
+  w.runPausedRemMs = 0;
+  startRunClockInterval(w);
+  updateShotClockUi();
+}
+function pauseRunClock(w){
+  if(!w || !isWorkoutRunClocked(w)) return;
+  if(!w.runTimerId && !(w.runDeadlineAt > 0)) return;
+  const rawRem = w.runDeadlineAt > 0 ? (w.runDeadlineAt - Date.now()) : (w.runPausedRemMs || 0);
+  const rem = Math.max(0, rawRem);
+  if(w.runTimerId){ clearInterval(w.runTimerId); w.runTimerId = 0; }
+  w.runPausedRemMs = (w.runDeadlineAt > 0 && rawRem <= 0) ? 1 : rem;
+  w.runDeadlineAt = 0;
+  updateShotClockUi(rem);
+}
+function resumeRunClock(w){
+  if(!w || !isWorkoutRunClocked(w) || !w.runStarted) return;
+  if(w.runTimerId || w.msgTimerId || !(w.runPausedRemMs > 0)) return;
+  if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+  w.runDeadlineAt = Date.now() + w.runPausedRemMs;
+  w.runPausedRemMs = 0;
+  startRunClockInterval(w);
+  updateShotClockUi();
 }
 function handlePressureTimeout(){
   const w = S.workout;
@@ -3252,8 +3452,10 @@ function handlePressureTimeout(){
   w.msgTimerId = setTimeout(()=>{
     if(S.workout !== w || w.over || tk !== S.token) return;
     w.msgTimerId = 0;
-    S.flash = -1;
-    advanceWorkoutCard();
+    runOrDeferWorkoutCb(w, tk, ()=>{
+      S.flash = -1;
+      advanceWorkoutCard();
+    });
   }, 1100);
 }
 function startPressureInterval(){
@@ -3282,9 +3484,14 @@ function startPressureInterval(){
 }
 function pauseWorkoutClock(){
   const w = S.workout;
-  if(!w || !isWorkoutClocked(w)) return;
+  if(!w || w.over) return;
+  const now = Date.now();
+  if(w.wuStartMs > 0 && !w.wuHiddenAt) w.wuHiddenAt = now;
+  if(w.cardStartMs > 0 && !w.cardHiddenAt) w.cardHiddenAt = now;
+  if(isWorkoutRunClocked(w)){ pauseRunClock(w); return; }
+  if(!isWorkoutClocked(w)) return;
   if(!w.timerId && !(w.deadlineAt > 0)) return;
-  const rawRem = w.deadlineAt > 0 ? (w.deadlineAt - Date.now()) : (w.pausedRemMs || 0);
+  const rawRem = w.deadlineAt > 0 ? (w.deadlineAt - now) : (w.pausedRemMs || 0);
   const rem = Math.max(0, rawRem);
   stopWorkoutIntervalOnly(w);
   w.pausedRemMs = (w.deadlineAt > 0 && rawRem <= 0) ? 1 : rem;
@@ -3293,11 +3500,16 @@ function pauseWorkoutClock(){
 }
 function resumeWorkoutClock(){
   const w = S.workout;
-  if(!w || !isWorkoutClocked(w)) return;
-  if(w.timerId || w.msgTimerId || !(w.pausedRemMs > 0)) return;
+  if(!w || w.over) return;
   if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+  const now = Date.now();
+  if(w.wuHiddenAt){ w.wuPausedMs = (w.wuPausedMs || 0) + Math.max(0, now - w.wuHiddenAt); w.wuHiddenAt = 0; }
+  if(w.cardHiddenAt){ w.cardPausedMs = (w.cardPausedMs || 0) + Math.max(0, now - w.cardHiddenAt); w.cardHiddenAt = 0; }
+  if(isWorkoutRunClocked(w)){ resumeRunClock(w); return; }
+  if(!isWorkoutClocked(w)) return;
+  if(w.timerId || w.msgTimerId || !(w.pausedRemMs > 0)) return;
   if(!userTurn()) return;
-  w.deadlineAt = Date.now() + w.pausedRemMs;
+  w.deadlineAt = now + w.pausedRemMs;
   w.pausedRemMs = 0;
   startPressureInterval();
   updateShotClockUi();
@@ -3310,6 +3522,8 @@ function startPressureClock(){
   const totalMs = Math.round(w.tempoSec * 1000);
   w.lastTickSec = 3;
   w.cardStartMs = Date.now();
+  w.cardPausedMs = 0;
+  w.cardHiddenAt = isDrillUiPaused() ? w.cardStartMs : 0;
   if(isDrillUiPaused() || (typeof document !== 'undefined' && document.visibilityState === 'hidden')){
     w.pausedRemMs = totalMs;
     w.deadlineAt = 0;
@@ -3494,7 +3708,8 @@ function mineCramDeck(sub, nowOpt, opts){
     const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
     for(let i = 0; i < coreFirst.length; i++){
       const l = coreFirst[i];
-      const isLeech = !!(stMap && Object.prototype.hasOwnProperty.call(stMap, l.id) && stMap[l.id] && stMap[l.id].leech === 1);
+      const rLeech = (stMap && Object.prototype.hasOwnProperty.call(stMap, l.id)) ? stMap[l.id] : null;
+      const isLeech = !!(rLeech && (rLeech.leech === 1 || (rLeech.lapses || 0) >= 4));
       if(!isLeech && !revlogGf2Ids.has(l.id)) continue;
       const tp = pickKeyUserPly(l, t);
       if(tp < 0) continue;
@@ -3516,6 +3731,240 @@ function getCramDeckCounts(nowOpt, opts){
     traps: mineCramDeck('traps', t, opts).length,
     leech: mineCramDeck('leech', t, opts).length
   };
+}
+function buildColorPrepQueue(side, nowOpt, opts){
+  const s = side === 'b' ? 'b' : 'w';
+  const t = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const gidFilter = (typeof o.gid === 'string' && o.gid) ? o.gid : '';
+  const cap = Math.max(1, Math.min(24, (typeof o.limit === 'number' && Number.isFinite(o.limit) && o.limit > 0) ? Math.floor(o.limit) : 24));
+  const wantParity = s === 'b' ? 1 : 0;
+  const allLines = (typeof ALL !== 'undefined' && Array.isArray(ALL)) ? ALL : [];
+  const sideLines = allLines.filter(l => l && l.side === s && isActiveLine(l) && tierOf(l) !== 'off' && (!gidFilter || l.gid === gidFilter) && Array.isArray(l.moves) && l.moves.length > 0);
+  if(!sideLines.length) return [];
+
+  const byId = new Map();
+  const byPk = new Map();
+  for(let i = 0; i < sideLines.length; i++){
+    const l = sideLines[i];
+    byId.set(l.id, l);
+    if(!Array.isArray(l.keys)) continue;
+    for(let p = wantParity; p < l.keys.length && p < l.moves.length; p += 2){
+      const pk = l.keys[p];
+      if(!pk) continue;
+      if(!byPk.has(pk)) byPk.set(pk, { line: l, ply: p });
+    }
+  }
+
+  const out = [];
+  const seenLinePly = new Set();
+  const seenPks = new Set();
+  const pushCard = (line, startPly, targetPly, endPly, prepBucket) => {
+    if(out.length >= cap || !line || line.side !== s || !Array.isArray(line.moves) || !line.moves.length) return false;
+    if(!isActiveLine(line) || tierOf(line) === 'off' || (gidFilter && line.gid !== gidFilter)) return false;
+    const len = line.moves.length;
+    const tp = Math.max(0, Math.min(targetPly, len - 1));
+    const dk = line.id + ':' + tp;
+    if(seenLinePly.has(dk)) return false;
+    const pk = (line.keys && line.keys[tp]) || '';
+    if(pk && seenPks.has(pk)) return false;
+    const sp = Math.max(0, Math.min(startPly, tp));
+    const ep = Math.max(tp + 1, Math.min(endPly || (tp + 1), len));
+    const card = makeWorkoutCard(line, sp, tp, ep, { needHits: 1, tag: 'colorprep' });
+    card.prepBucket = prepBucket;
+    seenLinePly.add(dk);
+    if(pk) seenPks.add(pk);
+    out.push(card);
+    return true;
+  };
+  const spFor = (line, tp) => {
+    if(!line || tp <= 0) return 0;
+    return Math.max(0, tp - 1);
+  };
+  const lastUserOf = line => {
+    if(!line || !Array.isArray(line.moves) || !line.moves.length) return 0;
+    let lu = line.moves.length - 1;
+    if(lu > 0 && (lu % 2) !== wantParity) lu--;
+    return Math.max(0, lu);
+  };
+  const resolveLineForPk = (pk, preferredId, fallbackLine) => {
+    if(preferredId && byId.has(preferredId)){
+      const pl = byId.get(preferredId);
+      if(!pk || (Array.isArray(pl.keys) && pl.keys.includes(pk))) return pl;
+    }
+    if(fallbackLine && fallbackLine.id && byId.has(fallbackLine.id)){
+      const fl = byId.get(fallbackLine.id);
+      if(!pk || (Array.isArray(fl.keys) && fl.keys.includes(pk))) return fl;
+    }
+    if(pk && byPk.has(pk)) return byPk.get(pk).line;
+    return null;
+  };
+
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object' && !Array.isArray(GAME_SCAN)) ? GAME_SCAN : null;
+  const cc = (typeof CC_SYNC !== 'undefined' && CC_SYNC && typeof CC_SYNC === 'object' && !Array.isArray(CC_SYNC)) ? CC_SYNC : null;
+  const hasBountyFn = (typeof isBountyResolved === 'function');
+  const hasSpotResFn = (typeof isLiveSpotResolvedAfter === 'function');
+  const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
+  const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : null;
+
+  // Tier 1: OTB bounties & live lapses
+  const seenBountyIds = new Set();
+  const pushBountyArr = arr => {
+    if(!Array.isArray(arr)) return;
+    for(let i = 0; i < arr.length && out.length < cap; i++){
+      const b = arr[i];
+      if(!b || b.side !== s) continue;
+      const rk = b.id || ((b.gameUuid && b.pk) ? (b.gameUuid + '|' + b.pk) : ('__' + i));
+      if(seenBountyIds.has(rk)) continue;
+      seenBountyIds.add(rk);
+      if(hasBountyFn ? isBountyResolved(b) : (b.resolvedAt > 0)) continue;
+      const line = resolveLineForPk(b.pk, b.anchorLineId, null);
+      if(!line) continue;
+      const tp = resolveBountyStartPly(line, b.pk, b.ply, lastUserOf(line));
+      pushCard(line, spFor(line, tp), tp, tp + 1, 'otb');
+    }
+  };
+  if(gs) pushBountyArr(gs.bounties);
+  if(cc) pushBountyArr(cc.bounties);
+  if(gs && gs.lapses && typeof gs.lapses.forEach === 'function' && out.length < cap){
+    const lapseList = [];
+    gs.lapses.forEach(e => {
+      if(!e || e.side !== s) return;
+      const resolved = hasSpotResFn ? isLiveSpotResolvedAfter(e.pk, e.lastTs, e.lines, { allowStFallback: false }) : !!e.resolved;
+      if(!resolved) lapseList.push(e);
+    });
+    lapseList.sort((a, b) => ((b.count || 0) - (a.count || 0)) || ((b.lastTs || 0) - (a.lastTs || 0)));
+    for(let i = 0; i < lapseList.length && out.length < cap; i++){
+      const e = lapseList[i];
+      const line = resolveLineForPk(e.pk, e.line && e.line.id, e.line);
+      if(!line) continue;
+      const tp = resolveBountyStartPly(line, e.pk, e.k, lastUserOf(line));
+      pushCard(line, spFor(line, tp), tp, tp + 1, 'otb');
+    }
+  }
+
+  // Tier 2: OTB hesitations
+  if(gs && gs.hesitations && typeof gs.hesitations.forEach === 'function' && out.length < cap){
+    const hesList = [];
+    gs.hesitations.forEach(h => {
+      if(!h || h.side !== s) return;
+      const resolved = hasSpotResFn ? isLiveSpotResolvedAfter(h.pk, h.lastTs, h.line ? [h.line] : [], { allowStFallback: false }) : !!h.resolved;
+      if(!resolved) hesList.push(h);
+    });
+    hesList.sort((a, b) => ((b.count || 0) - (a.count || 0)) || ((b.avgThink || 0) - (a.avgThink || 0)));
+    for(let i = 0; i < hesList.length && out.length < cap; i++){
+      const h = hesList[i];
+      const line = resolveLineForPk(h.pk, h.line && h.line.id, h.line);
+      if(!line) continue;
+      const tp = resolveBountyStartPly(line, h.pk, h.k, lastUserOf(line));
+      pushCard(line, spFor(line, tp), tp, tp + 1, 'otb');
+    }
+  }
+
+  // Tier 3: Relearning lines & fresh POS_ERR spots ranked by spotPosFanout
+  if(out.length < cap){
+    const relearnLines = sideLines.filter(l => {
+      const r = (stMap && Object.prototype.hasOwnProperty.call(stMap, l.id)) ? stMap[l.id] : null;
+      return !!(r && r.state === 'relearning');
+    });
+    relearnLines.sort((a, b) => {
+      const ca = tierOf(a) === 'core' ? 0 : 1;
+      const cb = tierOf(b) === 'core' ? 0 : 1;
+      if(ca !== cb) return ca - cb;
+      const pa = (typeof reviewPriority === 'function') ? reviewPriority(a, t) : 0;
+      const pb = (typeof reviewPriority === 'function') ? reviewPriority(b, t) : 0;
+      return pb - pa;
+    });
+    for(let i = 0; i < relearnLines.length && out.length < cap; i++){
+      const l = relearnLines[i];
+      const tp = pickKeyUserPly(l, t);
+      if(tp >= 0) pushCard(l, spFor(l, tp), tp, tp + 1, 'weak');
+    }
+  }
+  if(peMap && typeof posErrStatus === 'function' && out.length < cap){
+    const freshSpots = [];
+    byPk.forEach((info, pk) => {
+      if(pk === '_migrated' || seenPks.has(pk) || !Object.prototype.hasOwnProperty.call(peMap, pk)) return;
+      const pe = peMap[pk];
+      const st = pe ? posErrStatus(pe, t) : null;
+      if(st && st.tier === 'fresh'){
+        const fan = (typeof spotPosFanout === 'function') ? spotPosFanout(s, pk) : 1;
+        freshSpots.push({ pk, line: info.line, ply: info.ply, fan, latest: st.latest || 0 });
+      }
+    });
+    freshSpots.sort((a, b) => (b.fan - a.fan) || (b.latest - a.latest));
+    for(let i = 0; i < freshSpots.length && out.length < cap; i++){
+      const spItem = freshSpots[i];
+      pushCard(spItem.line, spFor(spItem.line, spItem.ply), spItem.ply, spItem.ply + 1, 'weak');
+    }
+  }
+
+  // Tier 4: Horizon frontier
+  if(out.length < cap){
+    const hzCards = mineCramDeck('horizon', t, Object.assign({}, o, { limit: cap })).filter(c => c && c.line && c.line.side === s);
+    for(let i = 0; i < hzCards.length && out.length < cap; i++){
+      const c = hzCards[i];
+      pushCard(c.line, spFor(c.line, c.targetPly), c.targetPly, c.targetPly + 1, 'horizon');
+    }
+  }
+
+  // Tier 5: Expiring auto & due Core
+  if(out.length < cap){
+    const expCards = mineCramDeck('expiring', t, Object.assign({}, o, { limit: cap })).filter(c => c && c.line && c.line.side === s);
+    for(let i = 0; i < expCards.length && out.length < cap; i++){
+      const c = expCards[i];
+      pushCard(c.line, spFor(c.line, c.targetPly), c.targetPly, c.targetPly + 1, 'due');
+    }
+  }
+  if(out.length < cap){
+    const dueCore = sideLines.filter(l => tierOf(l) === 'core' && !isNew(l) && isDue(l, t));
+    dueCore.sort((a, b) => {
+      const pa = (typeof reviewPriority === 'function') ? reviewPriority(a, t) : 0;
+      const pb = (typeof reviewPriority === 'function') ? reviewPriority(b, t) : 0;
+      return pb - pa;
+    });
+    for(let i = 0; i < dueCore.length && out.length < cap; i++){
+      const l = dueCore[i];
+      const tp = pickKeyUserPly(l, t);
+      if(tp >= 0) pushCard(l, spFor(l, tp), tp, tp + 1, 'due');
+    }
+  }
+
+  // Tier 6: Trap & warmup fill (ensures full sprint even on fresh Starter profiles)
+  if(out.length < cap){
+    const trapCards = mineCramDeck('traps', t, Object.assign({}, o, { limit: cap })).filter(c => c && c.line && c.line.side === s);
+    for(let i = 0; i < trapCards.length && out.length < cap; i++){
+      const c = trapCards[i];
+      pushCard(c.line, spFor(c.line, c.targetPly), c.targetPly, c.targetPly + 1, 'core');
+    }
+  }
+  if(out.length < cap){
+    const coreSeen = sideLines.filter(l => tierOf(l) === 'core' && !isNew(l));
+    const coreNew = sideLines.filter(l => tierOf(l) === 'core' && isNew(l));
+    const nonCore = sideLines.filter(l => tierOf(l) !== 'core');
+    const fill = shuffleWorkoutArr(coreSeen).concat(shuffleWorkoutArr(coreNew), shuffleWorkoutArr(nonCore));
+    for(let i = 0; i < fill.length && out.length < cap; i++){
+      const l = fill[i];
+      const tp = pickKeyUserPly(l, t);
+      if(tp >= 0) pushCard(l, spFor(l, tp), tp, tp + 1, 'core');
+    }
+  }
+
+  return out;
+}
+function getColorPrepCounts(nowOpt){
+  const t = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const wQ = buildColorPrepQueue('w', t);
+  const bQ = buildColorPrepQueue('b', t);
+  const tally = q => {
+    const m = { otb: 0, weak: 0, horizon: 0, due: 0, core: 0 };
+    for(let i = 0; i < q.length; i++){
+      const bk = q[i] && q[i].prepBucket;
+      if(bk && Object.prototype.hasOwnProperty.call(m, bk)) m[bk]++;
+    }
+    return m;
+  };
+  return { w: wQ.length, b: bQ.length, wMix: tally(wQ), bMix: tally(bQ) };
 }
 function buildRepliesForGauntletHub(side, hubPk, gidFilter){
   const idxMap = (typeof ACTIVE_POS_INDEX !== 'undefined' && ACTIVE_POS_INDEX && ACTIVE_POS_INDEX[side]) ? ACTIVE_POS_INDEX[side] : null;
@@ -3831,7 +4280,9 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
   if(!w || w.over || w.msgTimerId || w.kind !== 'planquiz' || !w.cur || w.cur.pqMode !== 'arrow') return;
   const card = w.cur;
   const matched = matchPlanQuizInput(card, fromSq, toSq, isArrow);
-  const ms = Math.max(1, w.cardStartMs > 0 ? (Date.now() - w.cardStartMs) : 1);
+  const nowPq = Date.now();
+  const pqPause = (w.cardPausedMs || 0) + (w.cardHiddenAt ? Math.max(0, nowPq - w.cardHiddenAt) : 0);
+  const ms = Math.max(1, w.cardStartMs > 0 ? (nowPq - w.cardStartMs - pqPause) : 1);
   S.selSq = -1;
   if(matched){
     card.pqRevealed = true;
@@ -3849,7 +4300,7 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
     w.msgTimerId = setTimeout(()=>{
       if(S.workout !== w || w.over || tk !== S.token) return;
       w.msgTimerId = 0;
-      advanceWorkoutCard();
+      runOrDeferWorkoutCb(w, tk, ()=>{ advanceWorkoutCard(); });
     }, 900);
     return;
   }
@@ -3871,8 +4322,10 @@ function attemptPlanQuizInput(fromSq, toSq, isArrow){
     w.msgTimerId = setTimeout(()=>{
       if(S.workout !== w || w.over || tk !== S.token) return;
       w.msgTimerId = 0;
-      S.flash = -1;
-      advanceWorkoutCard();
+      runOrDeferWorkoutCb(w, tk, ()=>{
+        S.flash = -1;
+        advanceWorkoutCard();
+      });
     }, 1300);
   } else {
     setMsg('Not one of the marked ' + planQuizKindLabel(card.pqKind) + 's. Try again!', 'bad');
@@ -3888,7 +4341,9 @@ function attemptPlanQuizStruct(choiceIdx){
   if(!Array.isArray(card.pqChoices) || choiceIdx < 0 || choiceIdx >= card.pqChoices.length) return;
   const pick = card.pqChoices[choiceIdx];
   const ok = pick === card.pqCorrectSt;
-  const ms = Math.max(1, w.cardStartMs > 0 ? (Date.now() - w.cardStartMs) : 1);
+  const nowPq = Date.now();
+  const pqPause = (w.cardPausedMs || 0) + (w.cardHiddenAt ? Math.max(0, nowPq - w.cardHiddenAt) : 0);
+  const ms = Math.max(1, w.cardStartMs > 0 ? (nowPq - w.cardStartMs - pqPause) : 1);
   card.pqPickedIdx = choiceIdx;
   card.pqRevealed = true;
   if(ok){ w.cleared++; w.streak++; if(w.streak > w.bestStreak) w.bestStreak = w.streak; beep('ok'); haptic(16); setMsg('OK Structure: ' + card.pqCorrectSt, 'ok'); }
@@ -3900,7 +4355,7 @@ function attemptPlanQuizStruct(choiceIdx){
   w.msgTimerId = setTimeout(()=>{
     if(S.workout !== w || w.over || tk !== S.token) return;
     w.msgTimerId = 0;
-    advanceWorkoutCard();
+    runOrDeferWorkoutCb(w, tk, ()=>{ advanceWorkoutCard(); });
   }, ok ? 850 : 1200);
 }
 function buildShadowQueue(opts){
@@ -4491,8 +4946,10 @@ function loadWorkoutCard(){
   const w = S.workout;
   if(!w || w.over) return;
   if(w.idx >= w.queue.length){ completeWorkoutRun(); return; }
-  clearWorkoutTimer();
+  clearWorkoutTimer({ keepRunClock: isWorkoutRunClocked(w) });
+  if(isWorkoutRunClocked(w)) w._dispSec = -1;
   resetDrillTransientState({ clearRetries: false });
+  if(isWorkoutRunClocked(w) && w.runStarted) resumeRunClock(w);
   const card = w.queue[w.idx];
   card.pqRevealed = false;
   card.pqPickedIdx = -1;
@@ -4586,11 +5043,13 @@ function loadWorkoutCard(){
       w.coldTimerId = setTimeout(()=>{
         if(S.workout !== w || w.over || tk !== S.token) return;
         w.coldTimerId = 0;
-        w.coldFlashActive = false;
-        S.last = null;
-        const bw = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('boardWrap') : null;
-        if(bw && bw.classList) bw.classList.remove('wo-cold-flash');
-        if(typeof render === 'function' && !isDrillUiPaused()) render();
+        runOrDeferWorkoutCb(w, tk, ()=>{
+          w.coldFlashActive = false;
+          S.last = null;
+          const bw = (typeof document !== 'undefined' && document.getElementById) ? document.getElementById('boardWrap') : null;
+          if(bw && bw.classList) bw.classList.remove('wo-cold-flash');
+          if(typeof render === 'function') render();
+        });
       }, 1100);
       step();
       return;
@@ -4616,7 +5075,7 @@ function loadWorkoutCard(){
 }
 function startWorkout(kind, cfg){
   const k = String(kind || '');
-  if(k !== 'pressure' && k !== 'cram' && k !== 'gauntlet' && k !== 'transpose' && k !== 'planquiz' && k !== 'shadow' && k !== 'curveball' && k !== 'warmup'){
+  if(k !== 'pressure' && k !== 'cram' && k !== 'gauntlet' && k !== 'transpose' && k !== 'planquiz' && k !== 'shadow' && k !== 'curveball' && k !== 'warmup' && k !== 'colorprep'){
     setMsg('Unknown workout mode.', 'info');
     if(typeof render === 'function') render();
     return false;
@@ -4712,6 +5171,25 @@ function startWorkout(kind, cfg){
     handoff = wu.handoff;
     sub = 'circuit';
     c._wuStages = wu.stages;
+  } else if(k === 'colorprep'){
+    const recSide = (typeof computeColorReadiness === 'function') ? (computeColorReadiness(now).recommendedSide || 'w') : 'w';
+    sub = (c.side === 'b' || c.sub === 'b') ? 'b' : ((c.side === 'w' || c.sub === 'w') ? 'w' : recSide);
+    const rawDur = (typeof c.durSec === 'number' && Number.isFinite(c.durSec) && c.durSec > 0)
+      ? c.durSec
+      : ((typeof c.runDurSec === 'number' && Number.isFinite(c.runDurSec) && c.runDurSec > 0) ? c.runDurSec : 90);
+    c._runDurMs = Math.round(Math.max(30, Math.min(300, rawDur)) * 1000);
+    queue = buildColorPrepQueue(sub, now, c);
+    if(!queue.length){
+      setMsg('No active ' + (sub === 'b' ? 'Black' : 'White') + ' lines available for Color Prep yet.', 'info');
+      if(typeof render === 'function') render();
+      return false;
+    }
+    const pm = { otb: 0, weak: 0, horizon: 0, due: 0, core: 0 };
+    for(let i = 0; i < queue.length; i++){
+      const bk = queue[i] && queue[i].prepBucket;
+      if(bk && Object.prototype.hasOwnProperty.call(pm, bk)) pm[bk]++;
+    }
+    c._prepMix = pm;
   } else if(k === 'curveball'){
     const cand = buildCurveballCandidate(c);
     if(!cand){
@@ -4951,12 +5429,26 @@ function startWorkout(kind, cfg){
     prefixSans: handoff ? handoff.prefixSans.slice() : [],
     pbNew: false,
     cardStartMs: 0,
+    cardPausedMs: 0,
+    cardHiddenAt: 0,
     msgTimerId: 0,
     cbOppTimerId: 0,
     flashTimerId: 0,
     wuStartMs: k === 'warmup' ? Date.now() : 0,
+    wuPausedMs: 0,
+    wuHiddenAt: 0,
     wuElapsedSec: 0,
     wuStages: k === 'warmup' ? (c._wuStages || []) : [],
+    runDurMs: k === 'colorprep' ? (c._runDurMs || 90000) : 0,
+    runTimerId: 0,
+    runDeadlineAt: 0,
+    runPausedRemMs: 0,
+    runStarted: false,
+    runLastTickSec: 6,
+    runExpired: false,
+    prepSide: k === 'colorprep' ? sub : '',
+    prepMix: k === 'colorprep' ? (c._prepMix || null) : null,
+    _dispSec: -1,
     cb: null,
     prevLine: prevLine || null
   };
@@ -5001,7 +5493,7 @@ function exitWorkout(silent){
 }
 function restartWorkoutCard(){
   const w = S.workout;
-  if(!w || w.over || !w.cur || S.done || w.msgTimerId || w.kind === 'curveball' || isWorkoutClocked(w)) return;
+  if(!w || w.over || !w.cur || S.done || w.msgTimerId || w.kind === 'curveball' || isWorkoutClocked(w) || isWorkoutRunClocked(w)) return;
   loadWorkoutCard();
 }
 function advanceWorkoutCard(){
@@ -5045,7 +5537,9 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
       w._lastPlyMs = Math.max(1, Math.round((w.tempoSec * 1000) - remMs));
       updateShotClockUi(remMs);
     } else {
-      w._lastPlyMs = w.cardStartMs > 0 ? Math.max(1, Date.now() - w.cardStartMs) : 1;
+      const nowM = Date.now();
+      const cardPause = (w.cardPausedMs || 0) + (w.cardHiddenAt ? Math.max(0, nowM - w.cardHiddenAt) : 0);
+      w._lastPlyMs = w.cardStartMs > 0 ? Math.max(1, nowM - w.cardStartMs - cardPause) : 1;
     }
     S.lastWrong = null;
     S.tacDiff = '';
@@ -5063,7 +5557,12 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
     if(!S.firstWrong) S.firstWrong = wrongObj;
     const isClockedWo = isWorkoutClocked(w);
     const hideBlindHint = !!(w.kind === 'shadow' && w.fullBlind);
-    const confWo = (!isClockedWo && !hideBlindHint && typeof diagnoseConfusionSlip === 'function')
+    const skipConfWo = !!(
+      w.kind === 'transpose' ||
+      (w.kind === 'warmup' && w.cur && w.cur.stageKind === 'transpose') ||
+      (w.cfg && w.cfg.cold === true)
+    );
+    const confWo = (!isClockedWo && !hideBlindHint && !skipConfWo && typeof diagnoseConfusionSlip === 'function')
       ? diagnoseConfusionSlip(S.line, S.ply, m, badSan)
       : { text: '', confusion: null };
     S.tacDiff = (!isClockedWo && !hideBlindHint)
@@ -5084,10 +5583,14 @@ function attemptWorkoutMove(fromSq, toSq, chosenPromo){
 function finishWorkoutCard(){
   const w = S.workout;
   if(!w || w.over) return;
-  clearWorkoutTimer();
+  const keepRun = isWorkoutRunClocked(w);
+  if(keepRun) pauseRunClock(w);
+  clearWorkoutTimer({ keepRunClock: keepRun });
   const card = w.cur;
   const clean = !!(card && !card.missed && S.mistakes === 0);
-  const ms = Math.max(1, w._lastPlyMs || (w.cardStartMs > 0 ? Date.now() - w.cardStartMs : 1));
+  const nowFc = Date.now();
+  const cardPause = (w.cardPausedMs || 0) + (w.cardHiddenAt ? Math.max(0, nowFc - w.cardHiddenAt) : 0);
+  const ms = Math.max(1, w._lastPlyMs || (w.cardStartMs > 0 ? nowFc - w.cardStartMs - cardPause : 1));
   w._lastPlyMs = 0;
   w.results.push({
     lineId: S.line ? S.line.id : '',
@@ -5117,7 +5620,7 @@ function finishWorkoutCard(){
   } else {
     w.streak = 0;
     const nextRequeue = ((card && card.requeueCnt) || 0) + 1;
-    if((w.kind === 'pressure' || w.kind === 'cram') && card && nextRequeue <= 2){
+    if(((w.kind === 'pressure' || w.kind === 'cram') && card && nextRequeue <= 2) || (w.kind === 'colorprep' && card && nextRequeue <= 1)){
       w.queue.splice(Math.min(w.idx + 4, w.queue.length), 0, Object.assign({}, card, { hits: 0, missed: false, requeueCnt: nextRequeue, requeued: true }));
       msg = 'Missed — re-queued 3 ahead.';
     } else {
@@ -5137,7 +5640,7 @@ function finishWorkoutCard(){
   w.msgTimerId = setTimeout(()=>{
     if(S.workout !== w || w.over || tk !== S.token) return;
     w.msgTimerId = 0;
-    advanceWorkoutCard();
+    runOrDeferWorkoutCb(w, tk, ()=>{ advanceWorkoutCard(); });
   }, advDelay);
 }
 function completeWorkoutRun(skipBeep){
@@ -5150,7 +5653,14 @@ function completeWorkoutRun(skipBeep){
   updateShotClockUi();
   const deferCbRec = (w.kind === 'curveball' && w.cb && w.cb.waitingEval);
   if(w.total > 0 && !deferCbRec && typeof WORKOUT_REC !== 'undefined' && WORKOUT_REC){
-    if(w.kind === 'curveball' && w.cb){
+    if(w.kind === 'colorprep'){
+      if(w.results.length > 0){
+        WORKOUT_REC.totalRuns = (WORKOUT_REC.totalRuns || 0) + 1;
+        WORKOUT_REC.totalCleared = (WORKOUT_REC.totalCleared || 0) + w.cleared;
+        if(typeof localDayKey === 'function') WORKOUT_REC.lastDay = localDayKey();
+        if(typeof saveWorkoutRec === 'function') saveWorkoutRec();
+      }
+    } else if(w.kind === 'curveball' && w.cb){
       commitCurveballRec(w);
     } else {
       let pbNew = false;
@@ -5192,7 +5702,9 @@ function completeWorkoutRun(skipBeep){
         }
         if(w.fullBlindRun && w.cleared > (WORKOUT_REC.shBlindBest || 0)){ WORKOUT_REC.shBlindBest = w.cleared; pbNew = true; }
       } else if(w.kind === 'warmup'){
-        const elapsedSec = Math.max(1, Math.round((Date.now() - (w.wuStartMs || Date.now())) / 1000));
+        const nowWu = Date.now();
+        const wuPause = (w.wuPausedMs || 0) + (w.wuHiddenAt ? Math.max(0, nowWu - w.wuHiddenAt) : 0);
+        const elapsedSec = Math.max(1, Math.round((nowWu - (w.wuStartMs || nowWu) - wuPause) / 1000));
         w.wuElapsedSec = elapsedSec;
         WORKOUT_REC.wuRuns = (WORKOUT_REC.wuRuns || 0) + 1;
         if(w.total > 0 && w.cleared === w.total && (!(WORKOUT_REC.wuBestSec > 0) || elapsedSec < WORKOUT_REC.wuBestSec)){
@@ -5222,7 +5734,11 @@ function completeWorkoutRun(skipBeep){
       beep('ok'); haptic(20);
     }
   }
-  setMsg('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!', 'ok');
+  if(w.kind === 'colorprep'){
+    setMsg(w.runExpired ? ('🏁 Time! ' + w.cleared + ' cleared (' + w.results.length + ' played).') : ('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!'), 'ok');
+  } else {
+    setMsg('🏁 Workout complete: ' + w.cleared + '/' + w.total + ' cleared!', 'ok');
+  }
   if(typeof render === 'function') render();
 }
 

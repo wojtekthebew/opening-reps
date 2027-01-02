@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
     private static final String PREFS_CLIP = "or_clip_prefs";
     private static final String KEY_LAST_OWN_CLIP = "last_own_copied_text";
     private static final String KEY_LAST_SEEN_CLIP_TS = "last_seen_clip_ts";
+    private static final String KEY_LAST_LEGACY_CLIP_SIG = "last_legacy_clip_sig";
 
     private long lastSeenClipTimestamp = -1L;
     private String lastLegacyClipSig = "";
@@ -172,6 +173,7 @@ public class MainActivity extends Activity {
         SharedPreferences clipPrefs = getSharedPreferences(PREFS_CLIP, Context.MODE_PRIVATE);
         lastOwnCopiedText = clipPrefs.getString(KEY_LAST_OWN_CLIP, "");
         lastSeenClipTimestamp = clipPrefs.getLong(KEY_LAST_SEEN_CLIP_TS, -1L);
+        lastLegacyClipSig = clipPrefs.getString(KEY_LAST_LEGACY_CLIP_SIG, "");
 
         final boolean isColdStart = (savedInstanceState == null);
         if (savedInstanceState != null) {
@@ -223,7 +225,9 @@ public class MainActivity extends Activity {
             ws.setUserAgentString(ua + " OpeningReps/1.39");
         }
 
-        captureLaunchIntent(getIntent());
+        if (savedInstanceState == null) {
+            captureLaunchIntent(getIntent());
+        }
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -294,6 +298,7 @@ public class MainActivity extends Activity {
                     view.evaluateJavascript(DOWNLOAD_FALLBACK_SHIM_JS, null);
                     appPageLoaded = true;
                     flushPendingDeepLink();
+                    inspectClipboardIfReady();
                 }
             }
         });
@@ -346,6 +351,7 @@ public class MainActivity extends Activity {
 
     private void captureLaunchIntent(Intent intent) {
         if (intent == null) return;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String mode = intent.getStringExtra(StreakWidgetProvider.EXTRA_LAUNCH_MODE);
         if (StreakWidgetProvider.MODE_FIVE_PIP_RUN.equals(mode)) {
             pendingFivePipLaunch = true;
@@ -386,6 +392,7 @@ public class MainActivity extends Activity {
                 .edit()
                 .putString(KEY_LAST_OWN_CLIP, lastOwnCopiedText != null ? lastOwnCopiedText : "")
                 .putLong(KEY_LAST_SEEN_CLIP_TS, lastSeenClipTimestamp)
+                .putString(KEY_LAST_LEGACY_CLIP_SIG, lastLegacyClipSig != null ? lastLegacyClipSig : "")
                 .apply();
         } catch (Exception ignored) {
         }
@@ -417,10 +424,8 @@ public class MainActivity extends Activity {
         return (labelStr != null ? labelStr : "") + "|" + textPart.length() + "|" + textPart.hashCode();
     }
 
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus || !appPageLoaded || originMigrationInProgress || webView == null) return;
+    private void inspectClipboardIfReady() {
+        if (!hasWindowFocus() || !appPageLoaded || originMigrationInProgress || webView == null) return;
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null || !cm.hasPrimaryClip()) return;
@@ -456,6 +461,10 @@ public class MainActivity extends Activity {
                     persistClipPrefs();
                     return;
                 }
+                if (lastSeenClipTimestamp == -1L) {
+                    lastSeenClipTimestamp = 0L;
+                }
+                persistClipPrefs();
             }
 
             if (isOwnDuelLabel) {
@@ -464,7 +473,7 @@ public class MainActivity extends Activity {
                     CharSequence text = clip.getItemAt(0).getText();
                     String trimmed = (text != null) ? text.toString().trim() : "";
                     if (!trimmed.isEmpty() && !trimmed.equals(lastOwnCopiedText)) {
-                        String quoted = JSONObject.quote(trimmed);
+                        String quoted = JSONObject.quote(trimmed).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
                         webView.evaluateJavascript(
                             "if(window.onGhostClipDetected)window.onGhostClipDetected(" + quoted + ");",
                             null
@@ -478,6 +487,14 @@ public class MainActivity extends Activity {
                 );
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            inspectClipboardIfReady();
         }
     }
 
@@ -1769,11 +1786,8 @@ public class MainActivity extends Activity {
                                 }
                                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                                intent.setType((mime != null && !mime.isEmpty()) ? mime : "text/plain");
-                                intent.putExtra(
-                                    Intent.EXTRA_TITLE,
-                                    (filename != null && !filename.isEmpty()) ? filename : "export.txt"
-                                );
+                                intent.setType(sanitizeCreateDocMime(mime));
+                                intent.putExtra(Intent.EXTRA_TITLE, sanitizeCreateDocTitle(filename));
                                 try {
                                     startActivityForResult(intent, reqCode);
                                 } catch (Exception e) {
@@ -1803,6 +1817,29 @@ public class MainActivity extends Activity {
                 notifySaveResult(safeCb, false);
             }
         }
+    }
+
+    static String sanitizeCreateDocMime(String raw) {
+        if (raw == null) return "text/plain";
+        String s = raw.trim().toLowerCase(Locale.US);
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi).trim();
+        if (s.isEmpty() || s.indexOf('*') >= 0 || !MIME_TYPE_RE.matcher(s).matches()) {
+            return "text/plain";
+        }
+        return s;
+    }
+
+    static String sanitizeCreateDocTitle(String raw) {
+        if (raw == null) return "export.txt";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') continue;
+            sb.append(c);
+        }
+        String s = sb.toString().trim();
+        return s.isEmpty() ? "export.txt" : s;
     }
 
     private void notifySaveResult(final String cbId, final boolean ok) {
@@ -1865,6 +1902,8 @@ public class MainActivity extends Activity {
                                     os.write(buf, 0, n);
                                 }
                                 os.flush();
+                                os.close();
+                                os = null;
                                 ok = true;
                             }
                         } catch (Exception ignored) {
@@ -1922,7 +1961,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         isResumed = false;
-        lastLegacyClipSig = "";
         if (webView != null) {
             mainHandler.postDelayed(deferredWebViewPause, 160);
             webView.evaluateJavascript(

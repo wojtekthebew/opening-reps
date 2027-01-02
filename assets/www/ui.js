@@ -10,6 +10,89 @@ let GM_FETCH_ID = 0, GM_FETCH_AC = null;
 function abortGameFetch(){
   GM_FETCH_ID++;
   if(GM_FETCH_AC){ try{ GM_FETCH_AC.abort(); }catch(e){} GM_FETCH_AC = null; }
+  if(typeof $ === 'function'){
+    const fb = $('gmFetchBtn');
+    if(fb){
+      fb.disabled = false;
+      if(typeof syncGamesDrawerUI !== 'function') fb.textContent = '🌐 Fetch Lichess';
+    }
+    const cb = $('gmChessComBtn');
+    if(cb){
+      cb.disabled = false;
+      cb.textContent = '♟️ Sync Chess.com (Revenge & Book Kills)';
+    }
+    if(fb && typeof syncGamesDrawerUI === 'function') syncGamesDrawerUI();
+  }
+}
+function prefersReducedMotion(){
+  try{
+    return !!(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }catch(e){ return false; }
+}
+const DIALOG_IDS = ['promoModal', 'workoutSheet', 'repModal', 'profileModal', 'helpModal'];
+const DIALOG_TRIGGERS = {};
+function isDialogVisible(el){
+  return !!(el && el.style && el.style.display !== 'none');
+}
+function topVisibleDialog(){
+  if(typeof $ !== 'function') return null;
+  for(let i = 0; i < DIALOG_IDS.length; i++){
+    const el = $(DIALOG_IDS[i]);
+    if(isDialogVisible(el)) return el;
+  }
+  return null;
+}
+function getDialogFocusables(el){
+  if(!el || typeof el.querySelectorAll !== 'function') return [];
+  const sel = 'button:not([disabled]), [href], input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const nodes = Array.from(el.querySelectorAll(sel));
+  return nodes.filter(n => {
+    if(!n || n.disabled) return false;
+    if(typeof getComputedStyle === 'function'){
+      try{
+        const cs = getComputedStyle(n);
+        if(cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      }catch(e){}
+    } else if(n.style && n.style.display === 'none'){
+      return false;
+    }
+    return true;
+  });
+}
+function openDialogFocus(el){
+  if(!el || typeof document === 'undefined') return;
+  const key = el.id || '_';
+  const act = document.activeElement;
+  if(act && act !== document.body && !(typeof el.contains === 'function' && el.contains(act))){
+    DIALOG_TRIGGERS[key] = act;
+  }
+  const fList = getDialogFocusables(el);
+  const closeBtn = (typeof el.querySelector === 'function') ? el.querySelector('.modal-hd .iconBtn') : null;
+  const target = (closeBtn && fList.includes(closeBtn)) ? closeBtn : fList[0];
+  if(target && typeof target.focus === 'function'){
+    try{ target.focus({ preventScroll: true }); }catch(e){ try{ target.focus(); }catch(e2){} }
+  }
+}
+function closeDialogFocus(el, skipRestore){
+  if(!el) return;
+  const key = el.id || '_';
+  const trig = DIALOG_TRIGGERS[key];
+  delete DIALOG_TRIGGERS[key];
+  if(skipRestore || !trig || typeof trig.focus !== 'function') return;
+  if(typeof document !== 'undefined' && document.body && typeof document.body.contains === 'function' && !document.body.contains(trig)) return;
+  try{ trig.focus({ preventScroll: true }); }catch(e){ try{ trig.focus(); }catch(e2){} }
+}
+function trapDialogTab(e, dialogEl){
+  const fList = getDialogFocusables(dialogEl);
+  if(!fList.length){ e.preventDefault(); return; }
+  const first = fList[0], last = fList[fList.length - 1];
+  const act = (typeof document !== 'undefined') ? document.activeElement : null;
+  const inside = !!(act && typeof dialogEl.contains === 'function' && dialogEl.contains(act));
+  if(e.shiftKey){
+    if(!inside || act === first){ e.preventDefault(); try{ last.focus(); }catch(err){} }
+  } else {
+    if(!inside || act === last){ e.preventDefault(); try{ first.focus(); }catch(err){} }
+  }
 }
 function clearTreePreviewState(){
   S.treePreviewPos = null;
@@ -18,10 +101,19 @@ function clearTreePreviewState(){
   S.treePreviewArrows = null;
 }
 function closeOverlayPanelsForPlay(opts){
+  const skipRender = !!(opts && opts.skipRender);
+  const skipResume = !!(opts && opts.skipResume);
   const tp = (typeof $ === 'function') ? $('treePanel') : null;
   if(tp && tp.style && tp.style.display !== 'none'){
-    if(typeof window !== 'undefined' && typeof window.__closeTree === 'function') window.__closeTree();
-    else { tp.style.display = 'none'; clearTreePreviewState(); const tb = $('treeTogBtn'); if(tb) tb.classList.remove('on'); }
+    if(!skipRender && typeof window !== 'undefined' && typeof window.__closeTree === 'function'){
+      window.__closeTree();
+    } else {
+      tp.style.display = 'none';
+      if(typeof S !== 'undefined' && S){ S.treeView = 'tree'; S.treeContrast = null; }
+      clearTreePreviewState();
+      const tb = $('treeTogBtn');
+      if(tb) tb.classList.remove('on');
+    }
   }
   if(typeof $ === 'function' && $('statsPanel') && $('statsPanel').style.display !== 'none'){
     $('statsPanel').style.display = 'none';
@@ -35,7 +127,7 @@ function closeOverlayPanelsForPlay(opts){
     document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
     document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
   }
-  if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+  if(!skipRender && !skipResume && typeof syncDrillPauseState === 'function') syncDrillPauseState();
 }
 function renderPlanArrows(flip, overrideArrows){
   const svg=$('planSvg');
@@ -257,11 +349,14 @@ function resetAllSrsData(){
   if(typeof clearPendingStore==='function') clearPendingStore(PROFILE_ID, 'newDay');
   if(typeof pendingNewDayByProfile!=='undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
   try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
+  ['ccSync','rehearsal','rivalRec'].forEach(k=>{
+    if(typeof DIRTY_STORE!=='undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete(k);
+    if(typeof clearPendingStore==='function') clearPendingStore(PROFILE_ID, k);
+    try{ localStorage.removeItem(pKey(k)); }catch(e){}
+  });
+  if(typeof clearDirtyTimerIfIdle==='function') clearDirtyTimerIfIdle();
   save(); savePosM(); savePosErr(); saveRevlog(); saveDailyStat(); savePrefs();
   if(typeof saveWorkoutRec==='function') saveWorkoutRec();
-  if(typeof saveCcSync==='function') saveCcSync();
-  if(typeof saveRehearsal==='function') saveRehearsal();
-  if(typeof saveRivalRec==='function') saveRivalRec();
   if(typeof flushDirtyStorageNow==='function') flushDirtyStorageNow();
   if(typeof flushNativeMirrorNow==='function') flushNativeMirrorNow(true);
   if(typeof syncNativeStreakWidget==='function') syncNativeStreakWidget();
@@ -385,7 +480,7 @@ function render(){
   if($('autoNextBtn')){ $('autoNextBtn').classList.toggle('on', S.autoNext); $('autoNextBtn').textContent = 'Auto-Next: '+(S.autoNext?'ON':'OFF'); }
   renderDailyBar();
   let weakHtml = '';
-  if(S.line.keys && !(S.workout && !S.workout.over)){
+  if(S.line.keys && !S.workout){
     const now = Date.now();
     const wantTurn = S.line.side==='w' ? 0 : 1;
     let bestPly=-1, bestW=-1, bestSt=null, bestEntry=null;
@@ -415,7 +510,7 @@ function render(){
   if(mnBox && S.line){
     const cMap=S.line.c;
     let noteTxt='';
-    if(cMap && !S.sandbox && S.mode!=='blitz' && !(S.workout && !S.workout.over)){
+    if(cMap && !S.sandbox && S.mode!=='blitz' && !S.workout){
       if(S.mode==='learn') noteTxt = cMap[S.ply] || (S.ply>0 ? cMap[S.ply-1] : '') || '';
       else if(S.mode==='drill' && (S.intro || S.extIntro || S.stageIntro || (S.inRewindPhase && S.rewindGuided)) && !S.done && cMap[S.ply]) noteTxt = cMap[S.ply];
       else if(S.mode==='drill' && S.plyMissed && S.plyMissed.has(S.ply) && cMap[S.ply] && !isMisclickUndoActive()) noteTxt = cMap[S.ply];
@@ -428,7 +523,7 @@ function render(){
        !isMisclickUndoActive() && typeof synthesizeMovePurpose === 'function' && S.line.moves && S.ply < S.line.moves.length){
       noteTxt = synthesizeMovePurpose(S.pos, S.line.moves[S.ply], S.line, S.ply) || '';
     }
-    if(!noteTxt && !tacTxt && !S.sandbox && !(S.workout && !S.workout.over) && !(S.lesson && !S.lesson.revealed)){
+    if(!noteTxt && !tacTxt && !S.sandbox && !S.workout && !(S.lesson && !S.lesson.revealed)){
       if(S.mode === 'learn' && S.ply <= (S.line.bp || 2) && S.line.i){
         noteTxt = 'Line goal: ' + S.line.i;
       } else if(((S.mode === 'learn' && S.ply > (S.line.bp || 2)) || S.inRewindPhase) && typeof synthesizeMovePurpose === 'function' && S.line.moves && S.ply < S.line.moves.length){
@@ -507,8 +602,17 @@ function render(){
       const cleared = wo.cleared || 0;
       const total = wo.total || (Array.isArray(wo.queue) ? wo.queue.length : 0);
       const streak = wo.streak || 0;
-      const txt = wLbl + ' · ' + cleared + '/' + total + (streak > 0 ? (' · Streak ' + streak) : '');
-      shBar.innerHTML='<span class="sh-txt">'+escHtml(txt)+'</span><button id="shExitWorkoutBtn" type="button">Done</button>';
+      const isRunClk = (typeof isWorkoutRunClocked === 'function' && isWorkoutRunClocked(wo)) || wo.kind === 'colorprep';
+      if(isRunClk){
+        wo._dispSec = -1;
+        const clkTxt = (typeof formatWorkoutRunClock === 'function') ? formatWorkoutRunClock(wo) : '1:30';
+        const cntTxt = wo.kind === 'colorprep' ? (cleared + ' cleared') : (cleared + '/' + total);
+        const txt = wLbl + ' · ' + cntTxt + (streak > 0 ? (' · Streak ' + streak) : '');
+        shBar.innerHTML='<span class="sh-txt">'+escHtml(txt)+'</span><span id="woRunClock" class="wo-run-clk" aria-live="off">'+escHtml(clkTxt)+'</span><button id="shExitWorkoutBtn" type="button">Done</button>';
+      } else {
+        const txt = wLbl + ' · ' + cleared + '/' + total + (streak > 0 ? (' · Streak ' + streak) : '');
+        shBar.innerHTML='<span class="sh-txt">'+escHtml(txt)+'</span><button id="shExitWorkoutBtn" type="button">Done</button>';
+      }
       $('shExitWorkoutBtn').onclick=()=>{ if(typeof exitWorkout==='function') exitWorkout(); };
     } else if(!S.sandbox && S.ghostDuel && S.ghostDuel.active){
       const gd = S.ghostDuel;
@@ -525,7 +629,9 @@ function render(){
       $('shExitRevengeBtn').onclick=()=>{ if(typeof exitRevengeBounty==='function') exitRevengeBounty(); };
     } else if(!S.sandbox && S.inRewindPhase){
       shBar.style.display='flex'; shBar.className='workout';
-      shBar.innerHTML='<span class="sh-txt">🔒 Lock It In · 4-ply repair (Ungraded)</span>';
+      const rwTxt = S.rewindGuided ? '📖 Guided Walkthrough (Ungraded)' : '🔒 Lock It In · 4-ply repair (Ungraded)';
+      shBar.innerHTML='<span class="sh-txt">'+escHtml(rwTxt)+'</span><button id="shExitRewindBtn" type="button">Done</button>';
+      if($('shExitRewindBtn')) $('shExitRewindBtn').onclick=()=>{ if(typeof cancelRewindToFinish==='function') cancelRewindToFinish(); else if(typeof clearRewindState==='function') clearRewindState(); };
     } else if(!S.sandbox && S.mode==='drill' && !S.spotDrill && S.subtreeFilter){
       shBar.style.display='flex'; shBar.className='';
       const subCnt = tabLines(S.tab).length;
@@ -692,7 +798,7 @@ function render(){
       ab.style.display='none'; ab.innerHTML='';
     }
   }
-  $('drillBtns').style.display = ((S.mode==='blitz' && !S.workout) || S.sandbox) ? 'none' : 'flex';
+  $('drillBtns').style.display = ((S.mode==='blitz' && !S.workout) || S.sandbox || (S.workout && S.workout.over)) ? 'none' : 'flex';
   const woNoHint = !!(S.workout && (
     (typeof isWorkoutClocked === 'function' && isWorkoutClocked(S.workout)) ||
     S.workout.kind==='gauntlet' ||
@@ -702,7 +808,7 @@ function render(){
     (S.workout.kind==='planquiz' && (!S.workout.cur || S.workout.cur.pqMode==='struct' || !S.workout.cur.pqAcceptsArrows || S.hint>=1))
   ));
   if($('hintBtn')) $('hintBtn').disabled = !!(S.sandbox || (S.mode==='learn' && !S.workout) || S.done || S.graded || woNoHint || !userTurn());
-  $('learnBtns').style.display = (!S.sandbox && S.mode!=='blitz' && !(S.workout && !S.workout.over) && (S.mode==='learn'||S.done||S.graded)) ? 'flex' : 'none';
+  $('learnBtns').style.display = (!S.sandbox && S.mode!=='blitz' && !S.workout && (S.mode==='learn'||S.done||S.graded)) ? 'flex' : 'none';
   $('sbBtnsBelow').style.display = (S.sandbox && !treeOpenNow) ? 'flex' : 'none';
   $('prevPlyBtn').disabled=S.ply<=0;
   $('nextPlyBtn').disabled=S.ply>=S.line.moves.length;
@@ -773,10 +879,13 @@ function render(){
       ? buildLichessAnalysisUrl(fen, S.line.side)
       : ('https://lichess.org/analysis/standard/'+fen.replace(/ /g,'_')+'?color='+(S.line.side==='w'?'white':'black'));
     const curNote = NOTES[S.line.id] || '';
+    const _rawTier = tierOf(S.line);
+    const _hasTier = (typeof hasOwn === 'function') ? hasOwn(TIER_LBL, _rawTier) : Object.prototype.hasOwnProperty.call(TIER_LBL, _rawTier);
+    const _safeTier = _hasTier ? _rawTier : (S.line.k === 'p' ? 'trap' : 'core');
     const head = `<div class="idea-head">
       <div class="idea-tags">
         <span class="pill">${escHtml(KIND[S.line.k] || KIND[''] || '')}</span>
-        <button class="pill tier-pill t-${tierOf(S.line)}" id="tierBtn" title="Tap to change this line's tier for ${escHtml(currentProfile().name)}">${TIER_LBL[tierOf(S.line)]}</button>
+        <button class="pill tier-pill t-${escHtml(_safeTier)}" id="tierBtn" title="Tap to change this line's tier for ${escHtml(currentProfile().name)}">${escHtml(TIER_LBL[_safeTier])}</button>
         ${p?`<span class="pill st">📐 ${escHtml(p.st)}</span>`:''}
         ${S.line.custom?`<span class="pill" style="color:var(--acc)">★ Added</span>`:''}
       </div>
@@ -860,8 +969,9 @@ function render(){
     wireFinishCardHandlers(idea);
     $('togArrows').onclick=()=>{ S.showArrows=!S.showArrows; savePrefs(); render(); };
     if($('tierBtn')) $('tierBtn').onclick=()=>{
-      const cur=tierOf(S.line), order=['core','extra','trap','off'];
-      let nx = cur==='alt' ? 'core' : order[(order.indexOf(cur)+1)%order.length];
+      const cur=tierOf(S.line), order=S.line.k==='p'?['extra','trap','off']:['core','extra','trap','off'];
+      const idx=order.indexOf(cur);
+      const nx = idx<0 ? order[0] : order[(idx+1)%order.length];
       if(!setLineTier(S.line, nx) && nx==='core') setLineTier(S.line, 'extra');
       render();
     };
@@ -1136,7 +1246,7 @@ function renderDailyBar(){
     return;
   }
   const tb = TABS[S.tab];
-  if(!tb || S.sandbox || S.mode==='blitz' || (S.workout && !S.workout.over)){ bar.style.display='none'; return; }
+  if(!tb || S.sandbox || S.mode==='blitz' || S.workout){ bar.style.display='none'; return; }
   if(!tb.isDueTab){
     const localCap = tabLocalNewCap(S.tab);
     const showBoost = !S.workout && !S.spotDrill && S.mode==='drill' && S.sel==='random' && tabLines(S.tab).some(isNew) && getNewToday() >= localCap;
@@ -1173,27 +1283,59 @@ function renderDailyBar(){
     const txt = parts.length ? parts.join(' + ') : (p.rolled+' lower-priority line'+(p.rolled>1?'s':''));
     html += `<div class="db-note">${txt} wait${p.rolled>1?'':'s'} for later so today stays focused.</div>`;
   }
+  let dbPrepSide = '';
   if(DAILY_STAT.bypassDay !== dk){
     if(p.left === 0 || timeDone){
-      const stuckCnt = ALL.filter(l => isQueueLine(l) && (recOf(l).leech === 1 || (recOf(l).lapses || 0) >= 4)).length;
-      const rescueBtnHtml = stuckCnt >= 1 ? `<button id="dbRescueBtn" type="button">⚡ Rescue ${stuckCnt} stuck</button>` : '';
+      const leechDeck = (typeof mineCramDeck === 'function') ? mineCramDeck('leech', nowBar) : null;
+      const stuckCnt = Array.isArray(leechDeck)
+        ? leechDeck.length
+        : ALL.filter(l => isQueueLine(l) && (recOf(l).leech === 1 || (recOf(l).lapses || 0) >= 4)).length;
+      let actionBtnHtml = '';
+      if(stuckCnt >= 1){
+        actionBtnHtml = `<button id="dbRescueBtn" type="button">⚡ Rescue ${stuckCnt} stuck</button>`;
+      } else if(typeof computeColorReadiness === 'function'){
+        const rd = computeColorReadiness(nowBar);
+        if(rd && (rd.recommendedSide === 'w' || rd.recommendedSide === 'b')){
+          dbPrepSide = rd.recommendedSide;
+          actionBtnHtml = `<button id="dbPrepBtn" type="button">${dbPrepSide === 'b' ? '♟ Prep Black 90s' : '♙ Prep White 90s'}</button>`;
+        }
+      }
       if(p.left === 0){
         const rcpt = (typeof computeDailyReceipt === 'function')
           ? computeDailyReceipt(nowBar, p)
           : { text: '✓ Today\'s lines done!' };
-        html += `<div class="db-done"><span class="db-rcpt">${escHtml(rcpt.text)}</span>${rescueBtnHtml}<button id="dbKeepBtn">Keep Practicing</button></div>`;
+        html += `<div class="db-done"><span class="db-rcpt">${escHtml(rcpt.text)}</span>${actionBtnHtml}<button id="dbKeepBtn">Keep Practicing</button></div>`;
       } else {
-        html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span>${rescueBtnHtml}<button id="dbKeepBtn">Keep Going</button></div>`;
+        html += `<div class="db-done"><span>⏱ ${S.budgetMin} min done — extra reps are bonus!</span>${actionBtnHtml}<button id="dbKeepBtn">Keep Going</button></div>`;
       }
     }
   }
   bar.innerHTML = html;
   const rb = $('dbRescueBtn');
   if(rb) rb.onclick = () => {
-    penalizeIfDirty();
-    closeOverlayPanelsForPlay();
-    if(!(typeof startWorkout === 'function' && startWorkout('cram', { sub: 'leech' }))){
-      if(typeof toggleSpotDrill === 'function') toggleSpotDrill(true, 'all');
+    const launchedCram = (typeof startWorkout === 'function') && !!startWorkout('cram', { sub: 'leech' });
+    if(launchedCram){
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      return;
+    }
+    if(typeof toggleSpotDrill === 'function'){
+      toggleSpotDrill(true, 'all');
+      if(S.spotDrill){
+        closeOverlayPanelsForPlay({ skipRender: true });
+        if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      }
+    }
+  };
+  const pb = $('dbPrepBtn');
+  if(pb && dbPrepSide) pb.onclick = () => {
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('colorprep', { side: dbPrepSide });
+    if(ok){
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+    } else {
+      openWorkoutSheet('No active ' + (dbPrepSide === 'b' ? 'Black' : 'White') + ' lines available for Color Prep yet.');
     }
   };
   const kb = $('dbKeepBtn');
@@ -1242,6 +1384,10 @@ function renderActiveMixChips(){
     `</div>`;
   const applyChange = () => {
     penalizeIfDirty();
+    if(typeof cancelBlitzRun === 'function') cancelBlitzRun();
+    if(typeof exitSpotDrill === 'function') exitSpotDrill();
+    if(typeof exitWorkout === 'function') exitWorkout(true);
+    if(typeof exitRivalryAndLockInModes === 'function') exitRivalryAndLockInModes();
     S.retryQ = []; S.retryQueuedAt = {}; S.retryPly = {}; S.retryLeft = {}; S.spotOnly.clear(); S.treePath = []; S.subtreeFilter = null;
     S.treeView = 'tree'; S.treeContrast = null; S.lesson = null;
     if(typeof clearTreePreviewState === 'function') clearTreePreviewState();
@@ -1254,7 +1400,10 @@ function renderActiveMixChips(){
       if(window.__syncTreeBoard) window.__syncTreeBoard();
     }
     if($('gmOut') && $('gmOut').style.display !== 'none') refreshGameScanAfterChange();
-    if(TABS[S.tab] && TABS[S.tab].isDueTab) startLine(true); else render();
+    const tbNow = TABS[S.tab];
+    const isDueTab = !!(tbNow && tbNow.isDueTab);
+    const isMixTab = !!(tbNow && !tbNow.isDueTab && !tbNow.gid && S.tab === TABS.length - 1);
+    if(isDueTab || isMixTab || !S.line || !tabLines(S.tab).some(l => l.id === S.line.id)) startLine(true); else render();
   };
   const applyPreset = ids => {
     const valid = new Set(allG.map(g=>g.id));
@@ -1302,7 +1451,14 @@ function renderActiveMixChips(){
     if(!name){ setMsg('Enter an opening name first','bad'); render(); return; }
     penalizeIfDirty();
     const side = $('newGrpSide').value === 'b' ? 'b' : 'w';
-    const slug = 'c_' + name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16) + '_' + Math.floor(Math.random()*90+10);
+    const baseG = 'c_' + (name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16).replace(/_+$/,'') || Date.now().toString(36));
+    const usedGids = new Set(allGroups().map(g => g.id));
+    let slug = baseG;
+    let gn = 2;
+    while(usedGids.has(slug) || (typeof UNSAFE_MAP_KEYS !== 'undefined' && UNSAFE_MAP_KEYS.has(slug))){
+      slug = baseG + '_' + gn;
+      gn++;
+    }
     PATCHES.groups = PATCHES.groups || [];
     PATCHES.groups.push({id:slug, name, side, lines:[]});
     if(!S.activeGids.includes(slug)) S.activeGids.push(slug);
@@ -1361,7 +1517,6 @@ function writeGmUserForSrc(src, val){
   if(src === 'cc') obj.cc = clean;
   else obj.li = clean;
   try{ localStorage.setItem(pKey('gmUsers'), JSON.stringify(obj)); }catch(e){}
-  try{ localStorage.setItem(pKey('gmUser'), clean); }catch(e){}
 }
 
 function syncGamesDrawerUI(){
@@ -1684,6 +1839,14 @@ function renderGameScan(syncNote){
         : '') +
     '</div>';
   }
+  const gmRd = (typeof computeColorReadiness === 'function') ? computeColorReadiness(Date.now()) : null;
+  const gmRecSide = (gmRd && (gmRd.recommendedSide === 'w' || gmRd.recommendedSide === 'b')) ? gmRd.recommendedSide : '';
+  const gmWS = (gmRd && gmRd.w && typeof gmRd.w.score === 'number') ? (' (' + Math.round(gmRd.w.score) + ')') : '';
+  const gmBS = (gmRd && gmRd.b && typeof gmRd.b.score === 'number') ? (' (' + Math.round(gmRd.b.score) + ')') : '';
+  h += '<div class="gm-prepbar">' +
+    '<button type="button" id="gmPrepWBtn"' + (gmRecSide === 'w' ? ' class="rec"' : '') + '>♙ Prep White 90s' + gmWS + '</button>' +
+    '<button type="button" id="gmPrepBBtn"' + (gmRecSide === 'b' ? ' class="rec"' : '') + '>♟ Prep Black 90s' + gmBS + '</button>' +
+  '</div>';
 
   // 1. Live Recall Lapses (studied Core lines forgotten OTB)
   h += '<div class="gm-sec-hd"><span>❌ Live Recall Lapses (' + lapses.length + ')</span></div>';
@@ -1736,7 +1899,9 @@ function renderGameScan(syncNote){
   }
 
   // 3. True Opponent Sidelines (sorted by Pain Score desc)
-  h += '<div class="gm-sec-hd"><span>🆕 True Opponent Sidelines (' + gaps.length + ')</span></div>';
+  const skipCnt = (typeof GAP_SKIP !== 'undefined' && GAP_SKIP && typeof GAP_SKIP.size === 'number') ? GAP_SKIP.size : 0;
+  const skipRestoreHtml = skipCnt > 0 ? '<button type="button" id="gmRestoreSkipBtn" class="gm-skip-restore">Skipped (' + skipCnt + ') · Restore</button>' : '';
+  h += '<div class="gm-sec-hd"><span>🆕 True Opponent Sidelines (' + gaps.length + ')</span>' + skipRestoreHtml + '</div>';
   if(gaps.length){
     h += '<div class="gm-cards">' + gaps.map((g, i)=>{
       const devPly = (typeof g.dev === 'number') ? g.dev : Math.max(0, (g.gapPly||0) - 1);
@@ -1792,6 +1957,7 @@ function renderGameScan(syncNote){
         '<div class="drow">' +
           (t.line ? '<button type="button" data-tlearn="' + i + '">📖 Learn</button>' : '') +
           (tSubPrefix.length ? '<button type="button" data-tsub="' + i + '">⚡ Drill Subtree</button>' : '') +
+          '<button type="button" data-tdrill="' + i + '">🔀 Transpose Drill</button>' +
         '</div></div>';
     }).join('') + '</div>';
   }
@@ -1893,10 +2059,11 @@ function renderGameScan(syncNote){
   // Wire top-level Spot Drill Live Mistakes bar
   if($('gmSpotLiveBtn')){
     $('gmSpotLiveBtn').onclick = () => {
-      closeOverlayPanelsForPlay({ keepDrawers: true });
+      closeOverlayPanelsForPlay({ keepDrawers: true, skipRender: true });
       const effIncHes = !!getGmFilter().spotIncludeHes || unresLapses.length === 0;
       toggleSpotDrill(true, effIncHes ? 'live+hes' : 'live');
-      try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      try{ window.scrollTo({top:0, behavior: prefersReducedMotion() ? 'auto' : 'smooth'}); }catch(e){}
     };
   }
   if($('gmSpotHesChk')){
@@ -1906,6 +2073,28 @@ function renderGameScan(syncNote){
       renderGameScan();
     };
   }
+  const launchGmPrep = side => {
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('colorprep', { side });
+    if(ok){
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      try{ window.scrollTo({top:0, behavior: prefersReducedMotion() ? 'auto' : 'smooth'}); }catch(e){}
+    } else {
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      openWorkoutSheet('No active ' + (side === 'b' ? 'Black' : 'White') + ' lines available for Color Prep yet.');
+    }
+  };
+  if($('gmPrepWBtn')) $('gmPrepWBtn').onclick = () => launchGmPrep('w');
+  if($('gmPrepBBtn')) $('gmPrepBBtn').onclick = () => launchGmPrep('b');
+  if($('gmRestoreSkipBtn')) $('gmRestoreSkipBtn').onclick = () => {
+    if(typeof GAP_SKIP !== 'undefined' && GAP_SKIP && typeof GAP_SKIP.clear === 'function'){
+      GAP_SKIP.clear();
+      if(typeof saveGapSkip === 'function') saveGapSkip();
+      refreshGameScanAfterChange();
+    }
+  };
 
   // Wire Section 1: Lapses
   out.querySelectorAll('[data-llearn]').forEach(b=>b.onclick=()=>{
@@ -1940,12 +2129,9 @@ function renderGameScan(syncNote){
   out.querySelectorAll('[data-gexp]').forEach(b=>b.onclick=()=>{
     const g = gaps[+b.dataset.gexp];
     if(!g) return;
-    if(document.querySelectorAll){
-      document.querySelectorAll('.drawer.open').forEach(d=>d.classList.remove('open'));
-      document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb=>tb.classList.remove('on'));
-    }
-    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+    closeOverlayPanelsForPlay({ skipRender: true });
     exploreGap(g.prefix, g.side, g.gid);
+    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   });
   out.querySelectorAll('[data-gsub]').forEach(b=>b.onclick=()=>{
     const g = gaps[+b.dataset.gsub]; if(!g) return;
@@ -1973,6 +2159,21 @@ function renderGameScan(syncNote){
     const base = (t.line && t.line.sans) ? t.line.sans.slice(0, Math.max(1, rIdx > 0 ? rIdx : (t.returnPly || 1))) : (t.prefix||[]).slice(0, devPly);
     drillSubtreeFromPath(canonicalSubtreePrefix(base, t.line, t.returnPk, undefined, t.gid, t.side), t.side, t.gid);
   });
+  out.querySelectorAll('[data-tdrill]').forEach(b=>b.onclick=()=>{
+    const t = transpositions[+b.dataset.tdrill];
+    if(!t || typeof startWorkout !== 'function') return;
+    const ok = startWorkout('transpose', { hubPk: t.returnPk, side: t.side, gid: t.gid })
+      || startWorkout('transpose', { side: t.side, gid: t.gid });
+    if(ok){
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      try{ window.scrollTo({top:0, behavior: prefersReducedMotion() ? 'auto' : 'smooth'}); }catch(e){}
+    } else {
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      openWorkoutSheet('No transposition hubs available for that line right now.');
+    }
+  });
 
   // Wire Section 5: In-Book Hesitations
   out.querySelectorAll('[data-hlearn]').forEach(b=>b.onclick=()=>{
@@ -1986,17 +2187,14 @@ function renderGameScan(syncNote){
   out.querySelectorAll('[data-hpress]').forEach(b=>b.onclick=()=>{
     const x = hesitations[+b.dataset.hpress];
     if(!x) return;
-    if(document.querySelectorAll){
-      document.querySelectorAll('.drawer.open').forEach(d=>d.classList.remove('open'));
-      document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb=>tb.classList.remove('on'));
-    }
-    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
     if(typeof unlockAudioCtx==='function') unlockAudioCtx();
     if(typeof startWorkout==='function'){
       const focusLine = (x.line && isActiveLine(x.line) && tierOf(x.line) !== 'off') ? x.line : null;
       const ok = startWorkout('pressure', { sub:'blitz', focusLine, focusPk: focusLine ? x.pk : '' });
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       if(!ok) openWorkoutSheet('No active positions available for Pressure yet.');
-      else try{ window.scrollTo({top:0, behavior:'smooth'}); }catch(e){}
+      else try{ window.scrollTo({top:0, behavior: prefersReducedMotion() ? 'auto' : 'smooth'}); }catch(e){}
     }
   });
 
@@ -2111,6 +2309,7 @@ function renderProfileModal(welcome){
       if(ok !== false){
         $('profileModal').style.display='none';
         SHOW_FIRST_LAUNCH=false;
+        if(typeof closeDialogFocus==='function') closeDialogFocus($('profileModal'));
         if(typeof syncNativeStreakWidget==='function') syncNativeStreakWidget();
         if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
       }
@@ -2233,8 +2432,9 @@ function switchProfile(pid){
   }
   if($('repModal')) $('repModal').style.display='none';
   if(typeof REP_UI !== 'undefined' && REP_UI){ REP_UI.open = false; REP_UI.isNewProfile = false; }
-  if($('helpModal')) $('helpModal').style.display='none';
-  if($('workoutSheet')) $('workoutSheet').style.display='none';
+  if($('helpModal')){ $('helpModal').style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus($('helpModal'), true); }
+  if($('workoutSheet')){ $('workoutSheet').style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus($('workoutSheet'), true); }
+  if(typeof closeDialogFocus==='function'){ closeDialogFocus($('repModal'), true); closeDialogFocus($('profileModal'), true); }
   if(typeof dismissPromoModal==='function') dismissPromoModal();
   else if($('promoModal') && $('promoModal').remove) $('promoModal').remove();
   if(document.querySelectorAll){
@@ -2468,7 +2668,7 @@ function buildFinishCardHtml(){
   const nowFc = Date.now();
   const inLockInFc = !!(S.lockIn && S.lockIn.active);
   let againToday = 0;
-  if(lf.q === 'again' && !inLockInFc && S.line && typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
+  if(lf.overridden !== 'easy' && effQ === 'again' && !inLockInFc && S.line && typeof REVLOG !== 'undefined' && Array.isArray(REVLOG)){
     const d0 = studyDayStart(nowFc), d1 = nextStudyDayStart(nowFc);
     for(let i = 0; i < REVLOG.length; i++){
       const e = REVLOG[i];
@@ -2478,7 +2678,8 @@ function buildFinishCardHtml(){
     }
   }
   if(againToday >= 2){
-    his.push('<span class="leech">2nd miss today · try Learn</span>');
+    const ord = againToday === 2 ? '2nd' : (againToday === 3 ? '3rd' : (againToday + 'th'));
+    his.push('<span class="leech">'+ord+' miss today · try Learn</span>');
     his.push('<button id="fcLearnSlipBtn" type="button" class="fc-act">📖 Step in Learn</button>');
   }
   if(!inLockInFc && lf.overridden !== 'easy'){
@@ -2491,16 +2692,16 @@ function buildFinishCardHtml(){
       his.push('<button id="fcRepairBtn" type="button" class="fc-act">🔒 Repair 2 moves</button>');
     }
   }
-  if(lf.lastWrong){
+  if(lf.lastWrong && !inLockInFc){
     his.push('<button id="fcCheckWrongBtn" type="button" class="fc-act fc-act-acc">Check '+escHtml(lf.lastWrong.badSan)+'</button>');
   }
   if(lf.confusion && lf.confusion.hubPk && !inLockInFc){
     his.push('<button id="fcCompareBtn" type="button" class="fc-act">⇄ Compare vs '+escHtml(lf.confusion.sisOpp || 'sister')+'</button>');
   }
-  if(isStubborn && S.line && S.line.keys){
+  if(isStubborn && !inLockInFc && S.line && S.line.keys){
     his.push('<button id="fcFixWeakBtn" type="button" class="fc-act fc-act-bad">⚡ Fix weak move</button>');
   }
-  if(((r.lapses || 0) >= 4 || r.leech === 1) && S.line && typeof tierOf === 'function' && tierOf(S.line) === 'core'){
+  if(!inLockInFc && ((r.lapses || 0) >= 4 || r.leech === 1) && S.line && typeof tierOf === 'function' && tierOf(S.line) === 'core'){
     his.push('<button id="fcParkBtn" type="button" class="fc-act">Park to Sideline</button>');
   }
   if(typeof encodeOr1GhostCode === 'function'){
@@ -2568,18 +2769,22 @@ function wireFinishCardHandlers(idea){
     }
     S.lastFinish = null;
     S.sel = 'random';
+    closeOverlayPanelsForPlay({ skipRender: true });
     buildTabs(); buildStructSel(); buildSel();
     setMsg('', '');
     startLine(true);
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcFivePipPinBtn')) $('fcFivePipPinBtn').onclick = () => triggerPinStreakWidget();
   if($('fcDrillBtn')) $('fcDrillBtn').onclick = () => {
     const l = S.line; if(!l) return;
+    closeOverlayPanelsForPlay({ skipRender: true });
     S.line = l; S.mode = 'drill';
     if(S._learnPinnedSel){ S.sel = 'random'; S._learnPinnedSel = false; }
     else { S.sel = l.id; }
     document.querySelectorAll('#modeSeg button').forEach(x=>{ x.classList.toggle('on', x.dataset.mode==='drill'); x.classList.remove('blitz-on'); });
     buildTabs(); buildSel(); startLine(false);
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcCopyReplyDuelBtn')) $('fcCopyReplyDuelBtn').onclick = async () => {
     const lf = S.lastFinish;
@@ -2594,6 +2799,7 @@ function wireFinishCardHandlers(idea){
   if($('fcRematchDuelBtn')) $('fcRematchDuelBtn').onclick = () => {
     const lf = S.lastFinish;
     if(!lf || !lf.duel) return;
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(lf.isClash && lf.clash && typeof startHubClash === 'function'){
       startHubClash(lf.clash.isFreshCreate ? null : {
         matchedLines: lf.clash.lines,
@@ -2605,6 +2811,7 @@ function wireFinishCardHandlers(idea){
     } else if(typeof startGhostDuel === 'function'){
       startGhostDuel(lf.duel);
     }
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcDuelBtn')) $('fcDuelBtn').onclick = async () => {
     const lf = S.lastFinish;
@@ -2620,10 +2827,14 @@ function wireFinishCardHandlers(idea){
     if(ok) showToast('Copied OR1 Ghost Duel code');
   };
   if($('fcRepairBtn')) $('fcRepairBtn').onclick = () => {
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(typeof startRewindPhase === 'function') startRewindPhase({ guided: false });
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcWalkthroughBtn')) $('fcWalkthroughBtn').onclick = () => {
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(typeof startRewindPhase === 'function') startRewindPhase({ guided: true });
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcLearnSlipBtn')) $('fcLearnSlipBtn').onclick = () => {
     if(!S.line) return;
@@ -2642,6 +2853,7 @@ function wireFinishCardHandlers(idea){
       document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
       document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(tb => tb.classList.remove('on'));
     }
+    if(S) S.uiPauseOverride = false;
     S.treeSide = S.line.side;
     S.treePath = (hubPly >= 0 && Array.isArray(S.line.sans)) ? S.line.sans.slice(0, hubPly) : [];
     S.treeView = 'contrast';
@@ -2651,7 +2863,7 @@ function wireFinishCardHandlers(idea){
       moveKeyA: cf.moveKeyA || '',
       moveKeyB: cf.moveKeyB || '',
       previewKey: 'hub',
-      gid: S.line.gid || '',
+      gid: cf.sameGid ? (S.line.gid || '') : '',
       fromFinish: true
     };
     if($('treePanel')) $('treePanel').style.display = 'block';
@@ -2659,12 +2871,23 @@ function wireFinishCardHandlers(idea){
     if(typeof renderTreePanel === 'function') renderTreePanel();
     if(typeof window !== 'undefined' && typeof window.__syncTreeBoard === 'function') window.__syncTreeBoard();
     if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+    const tpEl = $('treePanel');
+    if(tpEl && typeof tpEl.scrollIntoView === 'function'){
+      try{ tpEl.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' }); }catch(e){}
+    }
   };
-  if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => { if(S.lastFinish && S.lastFinish.lastWrong) checkWrongMoveInSandbox(S.lastFinish.lastWrong); };
+  if($('fcCheckWrongBtn')) $('fcCheckWrongBtn').onclick = () => {
+    if(S.lastFinish && S.lastFinish.lastWrong){
+      closeOverlayPanelsForPlay({ skipRender: true });
+      checkWrongMoveInSandbox(S.lastFinish.lastWrong);
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+    }
+  };
   if($('fcEasyBtn')) $('fcEasyBtn').onclick = () => overrideLastGrade('easy');
   if($('fcShakyBtn')) $('fcShakyBtn').onclick = () => overrideLastGrade('shaky');
   if($('fcParkBtn')) $('fcParkBtn').onclick = () => {
     const l = S.line; if(!l) return;
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
     PROFILE_TIERS[l.id] = 'extra';
     saveProfileTiers();
@@ -2674,13 +2897,18 @@ function wireFinishCardHandlers(idea){
     if(S.spotOnly && typeof S.spotOnly.delete === 'function') S.spotOnly.delete(l.id);
     if(S.sel === l.id) S.sel = 'random';
     if(typeof rebuildRepertoire === 'function') rebuildRepertoire();
+    if(typeof seedPosM === 'function') seedPosM();
     refreshDailySnap();
-    buildTabs(); buildSel();
+    buildTabs(); buildStructSel(); buildSel();
+    if($('gmOut') && $('gmOut').style.display !== 'none' && typeof refreshGameScanAfterChange === 'function') refreshGameScanAfterChange();
+    if($('treePanel') && $('treePanel').style.display !== 'none' && typeof renderTreePanel === 'function'){ renderTreePanel(); if(window.__syncTreeBoard) window.__syncTreeBoard(); }
     showToast('Parked to Sideline: ' + l.n);
     startLine(true);
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('fcFixWeakBtn')) $('fcFixWeakBtn').onclick = () => {
     const l = S.line; if(!l || !l.keys) return;
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
     const now = Date.now(), want = l.side==='w'?0:1;
     let best = null;
@@ -2700,6 +2928,7 @@ function wireFinishCardHandlers(idea){
     S.spotDrill = true; S.spotQueue = [best]; S.spotTotal = 1; S.spotCleared = 0; S.spotCur = null;
     S.spotAvail = 1; S.spotScopeLabel = 'Weak Move';
     startLine(true);
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
 }
 
@@ -2748,6 +2977,10 @@ function formatWorkoutBadge(wo){
   }
   if(kind === 'curveball') return 'Curveball';
   if(kind === 'warmup') return '5-Min Warmup';
+  if(kind === 'colorprep'){
+    const sd = (wo.prepSide || (wo.cfg && wo.cfg.side) || sub) === 'b' ? 'Black' : 'White';
+    return 'Color Prep · ' + sd;
+  }
   return wo.label || kind || 'Workout';
 }
 
@@ -2793,18 +3026,28 @@ function workoutFinishCard(){
     }
   } else if(kind === 'warmup'){
     pbTxt = ((rec.wuBestSec || 0) > 0 ? (rec.wuBestSec + 's') : '--') + ' · streak ' + (rec.wuStreak || 0) + 'd';
+  } else if(kind === 'colorprep'){
+    pbTxt = (rec.totalRuns || 0) + ' total runs';
   }
-  const clearedCls = (total > 0 && cleared >= total) ? ' ok' : '';
+  const clearedCls = (kind === 'colorprep' ? cleared > 0 : (total > 0 && cleared >= total)) ? ' ok' : '';
+  const clearedVal = (kind === 'colorprep') ? String(cleared) : (cleared + '/' + total);
   const failsCls = fails > 0 ? ' bad' : '';
   const ho = (wo.handoff && typeof wo.handoff === 'object') ? wo.handoff : null;
   const prefix = (ho && Array.isArray(ho.prefixSans) && ho.prefixSans.length) ? ho.prefixSans
     : ((wo.cfg && Array.isArray(wo.cfg.prefixSans) && wo.cfg.prefixSans.length) ? wo.cfg.prefixSans
       : (Array.isArray(wo.prefixSans) && wo.prefixSans.length ? wo.prefixSans : []));
-  const handoffHtml = (kind === 'gauntlet')
-    ? (prefix.length ? '<button type="button" class="wo-btn" id="woFinSubBtn">Drill Subtree</button>' : '') +
+  let handoffHtml = '';
+  if(kind === 'gauntlet'){
+    handoffHtml = (prefix.length ? '<button type="button" class="wo-btn" id="woFinSubBtn">Drill Subtree</button>' : '') +
       '<button type="button" class="wo-btn" id="woFinSpotBtn">Spot Drill</button>' +
-      '<button type="button" class="wo-btn" id="woFinLearnBtn">Learn</button>'
-    : '';
+      '<button type="button" class="wo-btn" id="woFinLearnBtn">Learn</button>';
+  } else if(kind === 'colorprep'){
+    const curSide = (wo.prepSide || (wo.cfg && wo.cfg.side) || sub) === 'b' ? 'b' : 'w';
+    const flipLbl = curSide === 'w' ? '♟ Prep Black 90s' : '♙ Prep White 90s';
+    const hasMissed = fails > 0 || (Array.isArray(wo.queue) && wo.queue.some(c => c && c.missed)) || (Array.isArray(wo.results) && wo.results.some(r => r && r.missed));
+    handoffHtml = (hasMissed ? '<button type="button" class="wo-btn" id="woFinSpotBtn">Spot Missed</button>' : '') +
+      '<button type="button" class="wo-btn" id="woFinFlipColorBtn">' + escHtml(flipLbl) + '</button>';
+  }
   let extraHtml = '';
   let licHtml = '';
   if(kind === 'curveball' && wo.cb){
@@ -2835,6 +3078,22 @@ function workoutFinishCard(){
     const sParts = wo.wuStages.map(st => st.label + ' ' + st.actual + (st.substituted > 0 ? ' (' + st.substituted + ' sub)' : ''));
     const durTxt = wo.wuElapsedSec > 0 ? (' · ' + wo.wuElapsedSec + 's') : '';
     extraHtml = '<div class="wo-wu-stages">' + escHtml(sParts.join(' · ') + durTxt) + '</div>';
+  } else if(kind === 'colorprep'){
+    const mix = (wo.prepMix && typeof wo.prepMix === 'object') ? wo.prepMix : null;
+    const mParts = [];
+    if(mix){
+      if(mix.otb > 0) mParts.push('OTB ' + mix.otb);
+      if(mix.weak > 0) mParts.push('Weak ' + mix.weak);
+      if(mix.horizon > 0) mParts.push('Horizon ' + mix.horizon);
+      if(mix.due > 0) mParts.push('Due ' + mix.due);
+      if(mix.core > 0) mParts.push('Core ' + mix.core);
+    }
+    const endTxt = wo.runExpired ? 'Time up (90s sprint)' : 'Deck swept';
+    const curSide = (wo.prepSide || (wo.cfg && wo.cfg.side) || sub) === 'b' ? 'b' : 'w';
+    const rdNow = (typeof computeColorReadiness === 'function') ? computeColorReadiness(Date.now()) : null;
+    const sideRd = rdNow && rdNow[curSide] ? rdNow[curSide] : null;
+    const leakTxt = (sideRd && sideRd.topLeak) ? (' · ' + sideRd.topLeak) : '';
+    extraHtml = '<div class="wo-prep-mix">' + escHtml(endTxt + (mParts.length ? (' · ' + mParts.join(' · ')) : '') + leakTxt) + '</div>';
   }
   return '<div class="wo-fin-card">' +
     '<div class="wo-fin-hd">' +
@@ -2842,10 +3101,10 @@ function workoutFinishCard(){
       '<span class="wo-fin-note">Zero SRS impact</span>' +
     '</div>' +
     '<div class="wo-fin-grid">' +
-      '<div class="wo-fin-stat"><div class="k">Cleared</div><div class="v' + clearedCls + '">' + escHtml(cleared + '/' + total) + '</div></div>' +
+      '<div class="wo-fin-stat"><div class="k">Cleared</div><div class="v' + clearedCls + '">' + escHtml(clearedVal) + '</div></div>' +
       '<div class="wo-fin-stat"><div class="k">Misses</div><div class="v' + failsCls + '">' + escHtml(String(fails)) + '</div></div>' +
       '<div class="wo-fin-stat"><div class="k">Best Streak</div><div class="v">' + escHtml(String(streak)) + '</div></div>' +
-      '<div class="wo-fin-stat"><div class="k">Personal Best</div><div class="v">' + escHtml(pbTxt) + '</div></div>' +
+      '<div class="wo-fin-stat"><div class="k">' + (kind === 'colorprep' ? 'Studio Runs' : 'Personal Best') + '</div><div class="v">' + escHtml(pbTxt) + '</div></div>' +
     '</div>' +
     extraHtml +
     (wo.pbNew ? '<div class="wo-fin-pb">New Personal Best!</div>' : '') +
@@ -2869,14 +3128,20 @@ function wireWorkoutFinishHandlers(idea){
     const side = (ho && ho.side) || (w && w.cfg && w.cfg.side) || (w && w.side) || (S.line && S.line.side) || 'w';
     const gid = (ho && ho.gid) || (w && w.cfg && w.cfg.gid) || (w && w.gid) || '';
     if(typeof exitWorkout === 'function') exitWorkout(true);
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(prefix.length) drillSubtreeFromPath(prefix, side, gid);
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('woFinSpotBtn')) $('woFinSpotBtn').onclick = () => {
     const w = S.workout;
+    const isCp = !!(w && w.kind === 'colorprep');
+    const rawSrc = (w && Array.isArray(w.queue)) ? w.queue : [];
+    const missedSrc = isCp ? rawSrc.filter(c => c && c.missed) : [];
+    const src = (isCp && missedSrc.length) ? missedSrc : rawSrc;
     if(typeof exitWorkout === 'function') exitWorkout(true);
+    closeOverlayPanelsForPlay({ skipRender: true });
     const seen = new Set();
     const items = [];
-    const src = (w && Array.isArray(w.queue)) ? w.queue : [];
     src.forEach(card => {
       const ln = card && card.line;
       if(!ln || !Array.isArray(ln.keys) || !Array.isArray(ln.moves)) return;
@@ -2903,7 +3168,7 @@ function wireWorkoutFinishHandlers(idea){
       S.spotCleared = 0;
       S.spotCur = null;
       S.spotAvail = items.length;
-      S.spotScopeLabel = 'Gauntlet';
+      S.spotScopeLabel = isCp ? 'Color Prep' : 'Gauntlet';
       S.mode = 'drill';
       document.querySelectorAll('#modeSeg button').forEach(x=>{
         x.classList.toggle('on', x.dataset.mode === 'drill');
@@ -2914,6 +3179,28 @@ function wireWorkoutFinishHandlers(idea){
     } else if(typeof toggleSpotDrill === 'function'){
       toggleSpotDrill(true, 'all');
     }
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+  };
+  if($('woFinFlipColorBtn')) $('woFinFlipColorBtn').onclick = () => {
+    const w = S.workout;
+    if(!w) return;
+    const curSide = (w.prepSide || (w.cfg && w.cfg.side) || w.sub) === 'b' ? 'b' : 'w';
+    const flipSide = curSide === 'w' ? 'b' : 'w';
+    const origPrevLine = w.prevLine;
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    if(typeof exitWorkout === 'function') exitWorkout(true);
+    if(typeof startWorkout === 'function'){
+      const ok = startWorkout('colorprep', { side: flipSide });
+      if(!ok){
+        if(origPrevLine && ALL.includes(origPrevLine)){ S.line = origPrevLine; startLine(false); }
+        else startLine(true);
+        openWorkoutSheet('No active ' + (flipSide === 'b' ? 'Black' : 'White') + ' lines available for Color Prep yet.');
+      } else {
+        if(S.workout && origPrevLine && ALL.includes(origPrevLine)) S.workout.prevLine = origPrevLine;
+        closeOverlayPanelsForPlay({ skipRender: true });
+        if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+      }
+    }
   };
   if($('woFinLearnBtn')) $('woFinLearnBtn').onclick = () => {
     const w = S.workout;
@@ -2922,7 +3209,9 @@ function wireWorkoutFinishHandlers(idea){
     const pLen = (ho && Array.isArray(ho.prefixSans)) ? ho.prefixSans.length
       : ((w && w.cfg && Array.isArray(w.cfg.prefixSans)) ? w.cfg.prefixSans.length : ((w && Array.isArray(w.prefixSans)) ? w.prefixSans.length : 0));
     if(typeof exitWorkout === 'function') exitWorkout(true);
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(ln) openLineInLearn(ln, Math.min(pLen, ln.moves ? ln.moves.length : 0));
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('woFinAgainBtn')) $('woFinAgainBtn').onclick = () => {
     const w = S.workout;
@@ -2930,7 +3219,7 @@ function wireWorkoutFinishHandlers(idea){
     const kind = w.kind;
     const cfg = w.cfg ? Object.assign({}, w.cfg) : { sub: w.sub };
     const origPrevLine = w.prevLine;
-    const isClocked = kind === 'pressure' || kind === 'warmup' || (kind === 'cram' && !!(cfg && cfg.clock === true));
+    const isClocked = kind === 'pressure' || kind === 'warmup' || kind === 'colorprep' || (kind === 'cram' && !!(cfg && cfg.clock === true));
     if(isClocked && typeof unlockAudioCtx === 'function') unlockAudioCtx();
     if(typeof exitWorkout === 'function') exitWorkout(true);
     if(typeof startWorkout === 'function'){
@@ -2939,8 +3228,10 @@ function wireWorkoutFinishHandlers(idea){
         if(origPrevLine && ALL.includes(origPrevLine)){ S.line = origPrevLine; startLine(false); }
         else startLine(true);
         openWorkoutSheet('No matching positions available to restart this workout.');
-      } else if(S.workout && origPrevLine && ALL.includes(origPrevLine)){
-        S.workout.prevLine = origPrevLine;
+      } else {
+        if(S.workout && origPrevLine && ALL.includes(origPrevLine)) S.workout.prevLine = origPrevLine;
+        closeOverlayPanelsForPlay({ skipRender: true });
+        if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
       }
     }
   };
@@ -3126,7 +3417,7 @@ $('startModeBtn').addEventListener('click',()=>{
   if(S.mode==='drill'&&!S.spotDrill&&!S.done&&!S.graded&&S.mistakes===0&&!S.usedHint) startLine(false);
   else render();
 });
-$('spotDrillBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay(); toggleSpotDrill(); });
+$('spotDrillBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay({ skipRender: true }); toggleSpotDrill(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); });
 if($('learnBranchBtn')) $('learnBranchBtn').addEventListener('click',()=>{ if(S.line && S.line.bp>0) jumpToPly(S.line.bp); });
 if($('hideNameBtn')) $('hideNameBtn').addEventListener('click',()=>{ S.hideName=!S.hideName; savePrefs(); render(); });
 if($('autoNextBtn')) $('autoNextBtn').addEventListener('click',()=>{ S.autoNext=!S.autoNext; if(!S.autoNext) cancelAutoNext(); savePrefs(); render(); });
@@ -3137,7 +3428,7 @@ $('sandboxBtn').addEventListener('click',()=>{
     if(S.workout && S.workout.kind==='curveball') exitWorkout();
     else exitSandbox();
   } else {
-    closeOverlayPanelsForPlay();
+    closeOverlayPanelsForPlay({ skipRender: true });
     const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
     if(wasWorkout){
       exitWorkout();
@@ -3145,6 +3436,7 @@ $('sandboxBtn').addEventListener('click',()=>{
     }
     if(typeof exitRivalryAndLockInModes==='function') exitRivalryAndLockInModes();
     enterSandbox();
+    if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   }
 });
 $('sbUndoBtn2').addEventListener('click',sbUndo);
@@ -3152,7 +3444,7 @@ $('sbRedoBtn2').addEventListener('click',sbRedo);
 $('sbResetBtn2').addEventListener('click',sbReset);
 $('sbExitBtn2').addEventListener('click',()=>{ if(S.workout && S.workout.kind==='curveball') exitWorkout(); else exitSandbox(); });
 
-$('bhStartBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay(); startBlitzRun(); });
+$('bhStartBtn').addEventListener('click',()=>{ closeOverlayPanelsForPlay({ skipRender: true }); startBlitzRun(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); });
 $('hintBtn').addEventListener('click',()=>{
   if(!userTurn()||S.sandbox||(S.workout&&((typeof isWorkoutClocked==='function'&&isWorkoutClocked(S.workout))||S.workout.kind==='gauntlet'||S.workout.kind==='curveball'||(S.workout.kind==='shadow'&&S.workout.fullBlind)||(S.workout.kind==='warmup'&&S.workout.cur&&S.workout.cur.stageKind==='gauntlet')))) return;
   if(S.workout && S.workout.kind === 'planquiz'){
@@ -3218,7 +3510,7 @@ document.querySelectorAll('.tb-tabs button[data-dr]').forEach(btn=>{
     if(!isOpen){
       if(typeof syncDrillPauseState==='function') syncDrillPauseState(true);
       $(id).classList.add('open'); btn.classList.add('on');
-      const _tb=TABS[S.tab]; if(btn.dataset.dr==='pgn' && _tb && _tb.gid) $('pgnGrp').value=_tb.gid;
+      const _tb=TABS[S.tab]; if(btn.dataset.dr==='pgn'){ pgnGrpManual=false; if(_tb && _tb.gid) $('pgnGrp').value=_tb.gid; }
       if(btn.dataset.dr==='games'){
         syncGamesDrawerUI();
         if(GAME_SCAN && GAME_SCAN.source === 'raw'){
@@ -3519,15 +3811,37 @@ $('aiApplyBtn').addEventListener('click',async()=>{
 
 // PGN Study Importer handlers
 let PARSED_PGN=[];
+let pgnGrpManual=false;
+const syncPgnImportBtn=()=>{
+  const btn=$('pgnImportBtn');
+  const total=PARSED_PGN.length;
+  let sel=0, clean=0;
+  for(let i=0;i<total;i++){
+    const r=PARSED_PGN[i];
+    if(!r) continue;
+    if(r.checked) sel++;
+    if(!r.conflict) clean++;
+  }
+  const cf=total-clean;
+  const cntEl=$('pgnSelCount');
+  if(cntEl){
+    cntEl.textContent=sel+'/'+total+' selected · '+clean+' clean'+(cf?(' · '+cf+' conflict'+(cf===1?'':'s')):'');
+  }
+  if(btn){
+    btn.disabled=(sel===0);
+    btn.textContent=sel>0?('➕ Import Selected ('+sel+')'):'➕ Import Selected';
+  }
+};
 const invalidateParsedPgn=()=>{
   PARSED_PGN=[];
-  if($('pgnImportBtn')) $('pgnImportBtn').disabled=true;
+  if($('pgnImportBtn')){ $('pgnImportBtn').disabled=true; $('pgnImportBtn').textContent='➕ Import Selected'; }
   if($('pgnPreview') && $('pgnPreview').style.display!=='none'){
     $('pgnPreview').innerHTML='<div class="pv-warn">PGN or options changed — tap Parse &amp; Preview Lines again.</div>';
   }
 };
-if($('pgnText')) $('pgnText').addEventListener('input', invalidateParsedPgn);
-['pgnGrp','pgnOppOnly','pgnSkipBad','pgnTrimOpp','pgnMaxPly'].forEach(id=>{
+if($('pgnText')) $('pgnText').addEventListener('input', ()=>{ if(!$('pgnText').value.trim()) pgnGrpManual=false; invalidateParsedPgn(); });
+if($('pgnGrp')) $('pgnGrp').addEventListener('change', ()=>{ pgnGrpManual=true; invalidateParsedPgn(); });
+['pgnOppOnly','pgnSkipBad','pgnTrimOpp','pgnMaxPly'].forEach(id=>{
   if($(id)) $(id).addEventListener('change', invalidateParsedPgn);
 });
 if($('pgnMaxPly')) $('pgnMaxPly').addEventListener('input', invalidateParsedPgn);
@@ -3542,7 +3856,25 @@ $('pgnFile').addEventListener('change',e=>{
 $('pgnParseBtn').addEventListener('click',()=>{
   const raw=$('pgnText').value.trim();
   const box=$('pgnPreview'); box.style.display='block';
-  if(!raw){ PARSED_PGN=[]; if($('pgnImportBtn')) $('pgnImportBtn').disabled=true; box.innerHTML='<div class="pv-err">Paste PGN text or load a .pgn file first.</div>'; return; }
+  if(!raw){ PARSED_PGN=[]; pgnGrpManual=false; syncPgnImportBtn(); box.innerHTML='<div class="pv-err">Paste PGN text or load a .pgn file first.</div>'; return; }
+  let pgnDet=null;
+  let pgnDetHtml='';
+  if(typeof detectGroupFromSans==='function' && typeof extractOpeningSansFromPgn==='function'){
+    const openingSans=extractOpeningSansFromPgn(raw, 24);
+    const grps=allGroups();
+    const curG=grps.find(x=>x.id===$('pgnGrp').value);
+    if(openingSans && openingSans.length){
+      pgnDet=detectGroupFromSans(openingSans, (pgnGrpManual && curG) ? { orientation: curG.side } : {});
+    }
+    if(pgnDet && pgnDet.gid && grps.some(x=>x.id===pgnDet.gid)){
+      if(!pgnGrpManual){
+        if($('pgnGrp').value!==pgnDet.gid) $('pgnGrp').value=pgnDet.gid;
+        pgnDetHtml=`<div class="pgn-det-info">Auto-detected: <b>${escHtml(pgnDet.groupName||pgnDet.gid)}</b>${pgnDet.matchedPly?(' ('+pgnDet.matchedPly+' plies)'):''}</div>`;
+      } else if(pgnDet.gid!==$('pgnGrp').value){
+        pgnDetHtml=`<div class="pgn-det-info">Looks like <b>${escHtml(pgnDet.groupName||pgnDet.gid)}</b> <button type="button" id="pgnSwitchGrpBtn">Switch &amp; Re-parse</button></div>`;
+      }
+    }
+  }
   const gid=$('pgnGrp').value;
   const opts={
     oppOnly:$('pgnOppOnly').checked,
@@ -3588,9 +3920,10 @@ $('pgnParseBtn').addEventListener('click',()=>{
     }
   });
   PARSED_PGN=results;
-  let h=`<div><b>Found ${results.length} new unique line${results.length===1?'':'s'}</b></div>`;
+  let h=`<div><b>Found ${results.length} new unique line${results.length===1?'':'s'}</b></div>${pgnDetHtml}`;
   warns.forEach(w=>{ h+=`<div class="pv-warn">⚠️ ${escHtml(w)}</div>`; });
   if(results.length){
+    h+=`<div class="pgn-batch-bar"><span id="pgnSelCount" class="pgn-sel-cnt"></span><div class="pgn-batch-btns"><button type="button" class="pgn-batch-btn" data-pgn-batch="all">All</button><button type="button" class="pgn-batch-btn" data-pgn-batch="none">None</button><button type="button" class="pgn-batch-btn" data-pgn-batch="clean">Clean only</button></div></div>`;
     h+=results.map((r,idx)=>{
       let cfHtml='';
       if(r.conflict){
@@ -3600,13 +3933,38 @@ $('pgnParseBtn').addEventListener('click',()=>{
         const optSwap = cnt>1 ? `Make new Core at ${mv}${escHtml(c.newSan)} (demote all ${cnt} Core lines → Alt)` : `Make new Core at ${mv}${escHtml(c.newSan)} (demote "${escHtml(c.lineName)}" → Alt)`;
         cfHtml=`<select data-pgn-res="${idx}" style="margin-top:4px;width:100%"><option value="alt" ${r.res==='alt'?'selected':''}>${optAlt}</option><option value="swap" ${r.res==='swap'?'selected':''}>${optSwap}</option></select>`;
       }
-      return `<div class="pv-item"><label class="pv-chk"><input type="checkbox" data-pi="${idx}" checked></label><div><div><b>${escHtml(r.line.n)}</b> (${r.plies} plies${r.line.p?' · 🎯 arrows':''})</div><div class="pv-mv">${escHtml(r.line.m)}</div>${cfHtml}</div></div>`;
+      return `<div class="pv-item"><label class="pv-chk"><input type="checkbox" data-pi="${idx}" aria-label="Import ${escHtml(r.line.n)}"${r.checked?' checked':''}></label><div><div><b>${escHtml(r.line.n)}</b> (${r.plies} plies${r.line.p?' · 🎯 arrows':''})</div><div class="pv-mv">${escHtml(r.line.m)}</div>${cfHtml}</div></div>`;
     }).join('');
   }
   box.innerHTML=h;
-  box.querySelectorAll('input[data-pi]').forEach(cb=>{ cb.onchange=()=>{ PARSED_PGN[+cb.dataset.pi].checked=cb.checked; }; });
+  if($('pgnSwitchGrpBtn') && pgnDet && pgnDet.gid){
+    $('pgnSwitchGrpBtn').onclick=()=>{
+      $('pgnGrp').value=pgnDet.gid;
+      pgnGrpManual=true;
+      $('pgnParseBtn').click();
+    };
+  }
+  box.querySelectorAll('input[data-pi]').forEach(cb=>{
+    cb.onchange=()=>{
+      PARSED_PGN[+cb.dataset.pi].checked=cb.checked;
+      syncPgnImportBtn();
+    };
+  });
+  box.querySelectorAll('[data-pgn-batch]').forEach(b=>{
+    b.onclick=()=>{
+      const mode=b.dataset.pgnBatch;
+      PARSED_PGN.forEach((r,idx)=>{
+        if(!r) return;
+        const next = mode==='all' ? true : (mode==='none' ? false : !r.conflict);
+        r.checked = next;
+        const cb = box.querySelector('input[data-pi="'+idx+'"]');
+        if(cb) cb.checked = next;
+      });
+      syncPgnImportBtn();
+    };
+  });
   box.querySelectorAll('select[data-pgn-res]').forEach(sel=>{ sel.onchange=()=>{ PARSED_PGN[+sel.dataset.pgnRes].res=sel.value; }; });
-  $('pgnImportBtn').disabled = results.length===0;
+  syncPgnImportBtn();
 });
 $('pgnImportBtn').addEventListener('click',async()=>{
   const chosenRecs=PARSED_PGN.filter(r=>r.checked);
@@ -3658,7 +4016,7 @@ $('pgnImportBtn').addEventListener('click',async()=>{
   reconcilePatchesAgainstData(); savePatches(); rebuildRepertoire(); refreshDailySnap();
   const savedDisk = await persistRepertoireToDisk();
   const gid=chosen[0].gid;
-  PARSED_PGN=[]; $('pgnImportBtn').disabled=true; $('pgnText').value=''; $('pgnPreview').style.display='none';
+  PARSED_PGN=[]; pgnGrpManual=false; $('pgnImportBtn').disabled=true; $('pgnImportBtn').textContent='➕ Import Selected'; $('pgnText').value=''; $('pgnPreview').style.display='none';
   S.tab=tabIndexForGid(gid);
   S._learnPinnedSel = (S.sel === 'random') || !!S._learnPinnedSel;
   S.sel=chosen[0].id;
@@ -3857,6 +4215,13 @@ $('clearPatchBtn').addEventListener('click',async()=>{
 
 // Desktop keyboard shortcuts
 document.addEventListener('keydown',e=>{
+  if(e.key==='Tab' && !e.ctrlKey && !e.metaKey && !e.altKey){
+    const top = (typeof topVisibleDialog === 'function') ? topVisibleDialog() : null;
+    if(top && typeof trapDialogTab === 'function'){
+      trapDialogTab(e, top);
+      return;
+    }
+  }
   if(e.ctrlKey || e.metaKey || e.altKey) return;
   if(e.key==='Escape' && typeof window.__handleAndroidBack==='function'){
     if(window.__handleAndroidBack()) e.preventDefault();
@@ -3876,9 +4241,9 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='m'||e.key==='M'){ $('muteBtn').click(); }
   else if(e.key==='t'||e.key==='T'){ $('themeBtn').click(); }
   else if(e.key==='f'||e.key==='F'){ if($('flipBtn')) $('flipBtn').click(); }
-  else if((e.key===' '||e.key==='Enter')&&(S.done||S.graded)&&S.mode!=='blitz'&&!S.sandbox){
+  else if((e.key===' '||e.key==='Enter')&&(S.done||S.graded)&&S.mode!=='blitz'&&!S.sandbox&&!S.workout){
     e.preventDefault();
-    if(!S.workout && S.recallMode && S.mode==='drill' && S.showPlans && !S.planRevealed){ S.planRevealed=true; render(); }
+    if(S.recallMode && S.mode==='drill' && S.showPlans && !S.planRevealed){ S.planRevealed=true; render(); }
     else advanceNextLine();
   }
 });
@@ -3907,6 +4272,7 @@ if($('quickBakBtn')) $('quickBakBtn').addEventListener('click',()=>{ $('exportJs
 
 const closeRepAndRefresh = () => {
   closeRepCustomizer();
+  if(typeof closeDialogFocus==='function') closeDialogFocus($('repModal'));
   if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
 };
@@ -3919,10 +4285,10 @@ window.__handleAndroidBack = function(){
   if($('workoutSheet') && $('workoutSheet').style.display!=='none'){ closeWorkoutSheet(); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
   if($('repModal') && $('repModal').style.display!=='none'){ closeRepAndRefresh(); return true; }
   if($('profileModal') && $('profileModal').style.display!=='none'){
-    if(!SHOW_FIRST_LAUNCH){ $('profileModal').style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); }
+    if(!SHOW_FIRST_LAUNCH){ $('profileModal').style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus($('profileModal')); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); }
     return true;
   }
-  if($('helpModal') && $('helpModal').style.display!=='none'){ $('helpModal').style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
+  if($('helpModal') && $('helpModal').style.display!=='none'){ $('helpModal').style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus($('helpModal')); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return true; }
   if($('treePanel') && $('treePanel').style.display!=='none'){
     if(S.treeView === 'contrast'){
       S.treeView = 'tree'; S.treeContrast = null; S.treePreviewArrows = null;
@@ -4011,19 +4377,21 @@ updateBackupStatus();
 (function(){
   const btn=$('helpBtn'), modal=$('helpModal'), closeBtn=$('helpCloseBtn');
   if(!btn || !modal) return;
-  btn.onclick = () => { if(S) S.uiPauseOverride = false; modal.style.display = 'flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
-  if(closeBtn) closeBtn.onclick = () => { modal.style.display = 'none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
-  modal.onclick = (e) => { if(e.target === modal){ modal.style.display = 'none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
+  btn.onclick = () => { if(S) S.uiPauseOverride = false; modal.style.display = 'flex'; if(typeof openDialogFocus==='function') openDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if(closeBtn) closeBtn.onclick = () => { modal.style.display = 'none'; if(typeof closeDialogFocus==='function') closeDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  modal.onclick = (e) => { if(e.target === modal){ modal.style.display = 'none'; if(typeof closeDialogFocus==='function') closeDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
 })();
 
 // ======================= SPAR & BREADCRUMB OPENING TREE =======================
 if($('sparBtn2')) $('sparBtn2').addEventListener('click', ()=>{
+  closeOverlayPanelsForPlay({ skipRender: true });
   const wasWorkout = !!(S.workout && typeof exitWorkout==='function');
   if(wasWorkout){
     exitWorkout();
     if(S.mode==='drill' && S.line && !S.done && !S.graded && !S.intro && !S.extIntro && !S.stageIntro && !S.spotDrill) S.ungradedReplay = true;
   }
   enterSandbox(true);
+  if(typeof syncDrillPauseState==='function') syncDrillPauseState();
 });
 if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
   if(S.workout && S.workout.kind === 'curveball') return;
@@ -4094,7 +4462,9 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       if(node.children.has(k)){ node = node.children.get(k); validPath.push(node.san); }
       else break;
     }
-    S.treePath = validPath;
+    if(!(S.treeView === 'contrast' && S.treeContrast && S.treeContrast.fromFinish)){
+      S.treePath = validPath;
+    }
     const curSide = node.lines.length ? node.lines[0].side : 'w';
     S.treePreviewSide = (isMixed && S.treeSide !== 'all') ? S.treeSide : curSide;
     const reOv = (typeof OVERLAY_RE !== 'undefined') ? OVERLAY_RE : /^([gbr]:(?!([a-h][1-8])-\2$)[a-h][1-8]-[a-h][1-8]|r:[a-h][1-8])$/;
@@ -4108,6 +4478,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       if(!ct){
         S.treeView = 'tree';
         S.treeContrast = null;
+        S.treePath = validPath;
       } else {
         tc.moveKeyA = ct.a.mk;
         tc.moveKeyB = ct.b.mk;
@@ -4156,6 +4527,15 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
           const replyBadge = ct.replyDiffers ? '<span class="tr-cmp-badge' + (isA ? '' : ' diff-b') + '">Diff reply</span>' : '';
           const stTxt = s.st || (s.plan && s.plan.st) || 'No structure';
           const stBadge = ct.structDiffers ? '<span class="tr-cmp-badge' + (isA ? '' : ' diff-b') + '">Diff struct</span>' : '';
+          const sp = (!s.plan && s.synthPlan && typeof s.synthPlan === 'object') ? s.synthPlan : null;
+          const synthHtml = sp
+            ? '<div class="tr-cmp-synth">' +
+                (sp.g ? '<div><b>Goal:</b> ' + escHtml(sp.g) + '</div>' : '') +
+                (sp.b ? '<div><b>Break:</b> ' + escHtml(sp.b) + '</div>' : '') +
+                (sp.r ? '<div><b>Route:</b> ' + escHtml(sp.r) + '</div>' : '') +
+                (sp.w ? '<div><b>Watch:</b> ' + escHtml(sp.w) + '</div>' : '') +
+              '</div>'
+            : '';
           const bpHtml = (s.plan && typeof s.plan === 'object')
             ? '<div class="tr-cmp-bp">' +
                 '<div class="tr-cmp-box"><span class="bp-lbl goal">Goal</span>' + escHtml(s.plan.g || '-') + '</div>' +
@@ -4163,14 +4543,17 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
                 '<div class="tr-cmp-box"><span class="bp-lbl rte">Route</span>' + escHtml(s.plan.r || '-') + '</div>' +
                 '<div class="tr-cmp-box"><span class="bp-lbl wat">Watch</span>' + escHtml(s.plan.w || '-') + '</div>' +
               '</div>'
-            : '<div class="tr-cmp-fallback">' + escHtml(s.fallbackNote || 'No blueprint plan recorded for this line.') + '</div>';
+            : '<div class="tr-cmp-fallback">' + escHtml(s.fallbackNote || 'No blueprint plan recorded for this line.') + '</div>' + synthHtml;
           const noteHtml = hasMoveNote ? '<div class="tr-cmp-note" id="' + (isA ? 'trCmpNoteA' : 'trCmpNoteB') + '"></div>' : '';
+          const learnBtnHtml = s.line
+            ? '<div class="tr-cmp-act"><button type="button" class="tr-cmp-learn" data-cmp-learn="' + slot + '">📖 Learn ' + (isA ? 'X' : 'Y') + '</button></div>'
+            : '';
           const lineMeta = (s.lineCount || 0) + ' line' + ((s.lineCount || 0) === 1 ? '' : 's') + (s.coreCount ? (' · ' + s.coreCount + ' core') : '');
           return '<div class="tr-cmp-card ' + (isA ? 'is-a' : 'is-b') + '">' +
             '<div class="tr-cmp-hd"><span class="tr-cmp-lbl">' + lbl + '</span><span class="tr-meta">' + escHtml(lineMeta) + '</span></div>' +
             '<div class="tr-cmp-moves"><span>' + escHtml(oppTxt) + '</span><span class="tr-sep">→</span><span>' + escHtml(userTxt) + '</span>' + replyBadge + '</div>' +
             '<div class="tr-cmp-st"><span class="tr-cmp-chip">' + escHtml(stTxt) + '</span>' + stBadge + '</div>' +
-            bpHtml + noteHtml +
+            bpHtml + noteHtml + learnBtnHtml +
           '</div>';
         };
 
@@ -4184,11 +4567,14 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
         const prevNoteTxt = contrastUnansDrill
           ? 'Arrows hidden during active drill.'
           : (S.workout ? 'Arrows hidden during workout.' : (!S.showArrows ? 'Turn on Plan Arrows to preview overlays.' : ''));
+        const diffLegHtml = (pKey === 'diff')
+          ? '<div class="tr-diff-leg"><span><i class="tr-leg-dot g"></i>X reply</span><span><i class="tr-leg-dot b"></i>Y reply</span><span><i class="tr-leg-dot r"></i>Opponent fork</span></div>'
+          : '';
         const prevBarHtml = '<div class="tr-prev-bar" role="group" aria-label="Arrow preview">' +
           prevBtns.map(pb =>
             '<button type="button" class="tr-prev-btn' + (pKey === pb.k ? ' on' : '') + '" data-cmp-prev="' + pb.k + '" aria-pressed="' + (pKey === pb.k ? 'true' : 'false') + '"' + (pb.dis ? ' disabled' : '') + '>' + pb.lbl + '</button>'
           ).join('') +
-          '</div>' + (prevNoteTxt ? '<div class="tr-prev-note">' + escHtml(prevNoteTxt) + '</div>' : '');
+          '</div>' + diffLegHtml + (prevNoteTxt ? '<div class="tr-prev-note">' + escHtml(prevNoteTxt) + '</div>' : '');
 
         panel.innerHTML = '<div class="tree-hd"><span>⇄ Compare · ' + escHtml(t ? t.name : '') + '</span><div><button type="button" id="trCompareBackBtn">◀ Tree</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
           pillsHtml +
@@ -4230,6 +4616,15 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
             if(pb.disabled || !S.treeContrast) return;
             S.treeContrast.previewKey = pb.dataset.cmpPrev || 'hub';
             renderTreePanel(); syncTreeBoard(S.treePath);
+          };
+        });
+        panel.querySelectorAll('[data-cmp-learn]').forEach(lb=>{
+          lb.onclick = ()=>{
+            const slot = lb.dataset.cmpLearn;
+            const sideCard = slot === 'a' ? ct.a : ct.b;
+            if(!sideCard || !sideCard.line) return;
+            const mvLen = Array.isArray(sideCard.line.moves) ? sideCard.line.moves.length : 0;
+            openLineInLearn(sideCard.line, Math.min(basePly + 2, mvLen));
           };
         });
         return;
@@ -4319,7 +4714,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
       : '';
     const filtNote = fellBackAll ? ' · filter empty, showing all' : '';
     const clrSubBtn = S.subtreeFilter ? '<button type="button" id="trClearSubBtn">✕ Subtree</button> ' : '';
-    const canJumpHere = !!(S.line && S.ply > 0 && !sameUnansDrill && (S.mode === 'learn' || S.done || S.graded) && lines.some(l => l.id === S.line.id));
+    const canJumpHere = !!(S.line && S.ply > 0 && !sameUnansDrill && !S.sandbox && !S.workout && S.mode !== 'blitz' && (S.mode === 'learn' || S.done || S.graded) && lines.some(l => l.id === S.line.id));
     const hereBtn = canJumpHere ? '<button type="button" id="trHereBtn" title="Jump tree to current board position">📍 Here</button> ' : '';
     panel.innerHTML = '<div class="tree-hd"><span>🌳 Tree · '+escHtml(t?t.name:'')+' ('+lines.length+filtNote+')</span><div>'+hereBtn+clrSubBtn+'<button type="button" id="treeBackBtn"'+(validPath.length?'':' disabled')+'>◀ Up</button> <button type="button" id="treeCloseBtn" aria-label="Close">✕</button></div></div>' +
       sideBar + crumbs + plyNoteHtml + listHtml + openBtn;
@@ -4362,9 +4757,7 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
         label: fmtSubtreeLabel(validPath),
         side: (isMixed && S.treeSide !== 'all') ? S.treeSide : null
       };
-      panel.style.display='none'; btn.classList.remove('on');
-      S.treeView = 'tree'; S.treeContrast = null;
-      clearTreePreviewState();
+      closeOverlayPanelsForPlay({ skipRender: true });
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       S.mode='drill'; S.sel='random'; S._learnPinnedSel=false;
       document.querySelectorAll('#modeSeg button').forEach(x=>{
@@ -4379,21 +4772,22 @@ if($('sbSparBtn')) $('sbSparBtn').addEventListener('click', ()=>{
     if($('trOpenBtn')) $('trOpenBtn').onclick = ()=>{
       const l = node.lines[0]; if(!l) return;
       const ply = validPath.length;
-      panel.style.display='none'; btn.classList.remove('on');
-      S.treeView = 'tree'; S.treeContrast = null;
-      clearTreePreviewState();
+      closeOverlayPanelsForPlay({ skipRender: true });
       if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       openLineInLearn(l, ply);
     };
     if($('trGauntletBtn')) $('trGauntletBtn').onclick = ()=>{
       if(!hubPk || hubReplies.length < 2) return;
-      panel.style.display='none'; btn.classList.remove('on');
-      S.treeView = 'tree'; S.treeContrast = null;
-      clearTreePreviewState();
-      if(typeof syncDrillPauseState==='function') syncDrillPauseState();
       if(typeof startWorkout==='function'){
         const ok = startWorkout('gauntlet', { hubPk, side: hubSide, prefixSans: validPath.slice(), gid: (!isMixed && t ? t.gid : '') });
-        if(!ok) openWorkoutSheet('Need a branching hub with at least 2 opponent replies.');
+        if(ok){
+          closeOverlayPanelsForPlay({ skipRender: true });
+          if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+        } else {
+          closeOverlayPanelsForPlay({ skipRender: true });
+          if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+          openWorkoutSheet('Need a branching hub with at least 2 opponent replies.');
+        }
       }
     };
     if($('trCompareBtn')) $('trCompareBtn').onclick = ()=>{
@@ -4804,6 +5198,42 @@ function buildStatsWorkoutPbHtml(){
   '</div>';
 }
 
+function buildStatsColorReadinessHtml(now){
+  if(typeof computeColorReadiness !== 'function') return '';
+  const rd = computeColorReadiness(now);
+  if(!rd || (!rd.w && !rd.b)) return '';
+  const validTiers = { ready: 'Ready', rusty: 'Rusty', leaking: 'Leaking', unstarted: 'Unstarted' };
+  const recSide = (rd.recommendedSide === 'w' || rd.recommendedSide === 'b') ? rd.recommendedSide : '';
+  const renderCol = side => {
+    const s = rd[side];
+    if(!s) return '';
+    const isRec = recSide === side;
+    const score = (typeof s.score === 'number' && Number.isFinite(s.score)) ? Math.round(s.score) : 0;
+    const tierKey = Object.prototype.hasOwnProperty.call(validTiers, s.tier) ? s.tier : 'unstarted';
+    const tierLbl = validTiers[tierKey];
+    const autoPct = (s.practicedPks > 0) ? Math.round((s.autoPks / s.practicedPks) * 100) + '% auto' : '0 auto';
+    const mParts = [autoPct];
+    if(s.relearnCnt > 0) mParts.push(s.relearnCnt + ' rel');
+    if(s.minSafeTo > 0) mParts.push('safe m' + s.minSafeTo);
+    const otb = (s.unresBounties || 0) + (s.unresLapses || 0);
+    if(otb > 0) mParts.push(otb + ' OTB');
+    if(!s.seen) mParts.push((s.totalCore || 0) + ' core');
+    const lbl = side === 'b' ? '♟ Black' : '♙ White';
+    const btnLbl = side === 'b' ? 'Prep Black 90s' : 'Prep White 90s';
+    return '<div class="st-cr-col' + (isRec ? ' is-rec' : '') + '">' +
+      '<div class="st-cr-hd"><span class="st-cr-side">' + lbl + '</span><span class="st-cr-score">' + score + '/100</span><span class="st-cr-tier ' + tierKey + '">' + tierLbl + '</span></div>' +
+      '<div class="st-cr-meta">' + escHtml(mParts.join(' · ')) + '</div>' +
+      (s.topLeak ? '<div class="st-cr-leak">' + escHtml(s.topLeak) + '</div>' : '') +
+      '<button type="button" class="st-prep-btn' + (isRec ? ' is-rec' : '') + '" data-st-prep="' + side + '">' + btnLbl + '</button>' +
+    '</div>';
+  };
+  const metaTxt = recSide ? ('Focus: ' + (recSide === 'b' ? 'Black' : 'White')) : 'Match readiness';
+  return '<div class="st-m2-card" id="stColorReadinessCard">' +
+    '<div class="st-m2-hd"><span class="st-m2-ttl">Match Readiness by Color</span><span class="st-m2-meta">' + escHtml(metaTxt) + '</span></div>' +
+    '<div class="st-cr-grid">' + renderCol('w') + renderCol('b') + '</div>' +
+  '</div>';
+}
+
 (function initStatsPanel(){
   const btn = $('statsTogBtn'), panel = $('statsPanel');
   if(!btn || !panel) return;
@@ -4932,7 +5362,7 @@ function buildStatsWorkoutPbHtml(){
       $('setHesNudge').onclick = ()=>{ if(!S.anki || typeof S.anki!=='object') S.anki={}; S.anki.hesitationNudge=!ankiCfg().hesitationNudge; savePrefs(); refocusSettings('setHesNudge'); };
       $('setLoadBalance').onclick = ()=>{ if(!S.anki || typeof S.anki!=='object') S.anki={}; S.anki.loadBalance=!ankiCfg().loadBalance; savePrefs(); refocusSettings('setLoadBalance'); };
       $('setHaptics').onclick = ()=>{ S.haptics=(S.haptics===false); savePrefs(); refocusSettings('setHaptics'); };
-      $('setCustomizeBtn').onclick = ()=>{ if(S) S.uiPauseOverride = false; panel.style.display='none'; btn.classList.remove('on'); openRepCustomizer(false); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+      $('setCustomizeBtn').onclick = ()=>{ if(S) S.uiPauseOverride = false; panel.style.display='none'; btn.classList.remove('on'); openRepCustomizer(false); if($('repModal') && typeof openDialogFocus==='function') openDialogFocus($('repModal')); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
       $('setAdvTools').onclick = ()=>{ S.advTools=!S.advTools; savePrefs(); applyAdvToolsUI(); refocusSettings('setAdvTools'); };
       return;
     }
@@ -4980,6 +5410,7 @@ function buildStatsWorkoutPbHtml(){
       '</div>' +
       buildStatsM2CardHtml(coreLines, now) +
       '<div class="st-m3-grid">' + buildStatsM3CardsHtml(now) + '</div>' +
+      buildStatsColorReadinessHtml(now) +
       buildStatsWorkoutPbHtml() +
       '<div class="st-lists-grid">' +
         '<div class="st-list-col">' +
@@ -5002,19 +5433,19 @@ function buildStatsWorkoutPbHtml(){
 
     $('stCloseBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
     panel.querySelectorAll('[data-stab]').forEach(b=>b.onclick=()=>{ subTab=b.dataset.stab; renderStatsPanel(); });
-    if($('stSpotAllBtn')) $('stSpotAllBtn').onclick = ()=>{ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); toggleSpotDrill(true, scope==='all'?'all':'tab'); };
+    if($('stSpotAllBtn')) $('stSpotAllBtn').onclick = ()=>{ closeOverlayPanelsForPlay({ skipRender: true }); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); toggleSpotDrill(true, scope==='all'?'all':'tab'); };
     $('stScopeBtn').onclick = ()=>{ scope=(scope==='all')?'tab':'all'; renderStatsPanel(); };
     $('stFixBtn').onclick = ()=>{ showFixed=!showFixed; renderStatsPanel(); };
     panel.querySelectorAll('[data-st-gview]').forEach(b=>b.onclick=()=>{ const v=b.dataset.stGview; if(v==='opening'||v==='struct'){ grpView=v; renderStatsPanel(); } });
     if($('stGrpTogBtn')) $('stGrpTogBtn').onclick = ()=>{ showAllGrp=!showAllGrp; renderStatsPanel(); };
     panel.querySelectorAll('button[data-st-learn]').forEach(b=>{
-      b.onclick = ()=>{ const m=mistakes[+b.dataset.stLearn]; if(m){ panel.style.display='none'; btn.classList.remove('on'); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); openLineInLearn(m.l, m.ply); } };
+      b.onclick = ()=>{ const m=mistakes[+b.dataset.stLearn]; if(m){ closeOverlayPanelsForPlay({ skipRender: true }); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); openLineInLearn(m.l, m.ply); } };
     });
     panel.querySelectorAll('button[data-st-drill]').forEach(b=>{
       b.onclick = ()=>{ const m=mistakes[+b.dataset.stDrill]; if(m){
         penalizeIfDirty();
         if(typeof exitActiveSubRunner === 'function') exitActiveSubRunner(true);
-        panel.style.display='none'; btn.classList.remove('on');
+        closeOverlayPanelsForPlay({ skipRender: true });
         if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         exitSandbox(true); cancelBlitzRun(); if(typeof exitWorkout==='function') exitWorkout(true);
         S.spotDrill=true; S.spotQueue=[{line:m.l, ply:m.ply, key:m.l.keys[m.ply], weight:m.st.weight}]; S.spotTotal=1; S.spotCleared=0;
@@ -5028,11 +5459,16 @@ function buildStatsWorkoutPbHtml(){
       b.onclick = e => {
         if(e && e.stopPropagation) e.stopPropagation();
         const gid = b.dataset.hzCram;
-        panel.style.display='none'; btn.classList.remove('on');
-        if(typeof syncDrillPauseState==='function') syncDrillPauseState();
         if(typeof startWorkout==='function'){
           const ok = startWorkout('cram', { sub:'horizon', gid });
-          if(!ok) openWorkoutSheet('No horizon-edge moves available for that opening yet.');
+          if(ok){
+            closeOverlayPanelsForPlay({ skipRender: true });
+            if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+          } else {
+            panel.style.display='none'; btn.classList.remove('on');
+            if(typeof syncDrillPauseState==='function') syncDrillPauseState();
+            openWorkoutSheet('No horizon-edge moves available for that opening yet.');
+          }
         }
       };
     });
@@ -5098,10 +5534,26 @@ function buildStatsWorkoutPbHtml(){
         S.sel = 'random';
         S._learnPinnedSel = false;
         panel.style.display = 'none'; btn.classList.remove('on');
+        if(typeof closeOverlayPanelsForPlay === 'function') closeOverlayPanelsForPlay({ skipRender: true });
         if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
         buildFilt(); buildTabs(); buildStructSel(); buildSel();
         if(window.__syncFilterBtn) window.__syncFilterBtn();
         startLine(true);
+      };
+    });
+    panel.querySelectorAll('[data-st-prep]').forEach(el=>{
+      el.onclick = () => {
+        const side = el.dataset.stPrep === 'b' ? 'b' : 'w';
+        if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+        const ok = (typeof startWorkout === 'function') && !!startWorkout('colorprep', { side });
+        if(ok){
+          closeOverlayPanelsForPlay({ skipRender: true });
+          if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+        } else {
+          panel.style.display = 'none'; btn.classList.remove('on');
+          if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+          openWorkoutSheet('No active ' + (side === 'b' ? 'Black' : 'White') + ' lines available for Color Prep yet.');
+        }
       };
     });
   }
@@ -5132,9 +5584,7 @@ renderActiveMixChips();
     user.value = gu.li || gu.cc || cacheLi || cacheUser || '';
   }catch(e){}
   user.addEventListener('change', ()=>{
-    const val = user.value.trim();
-    writeGmUserForSrc('li', val);
-    writeGmUserForSrc('cc', val);
+    // Platform handles are persisted per-source only on explicit Fetch Lichess / Sync Chess.com
   });
 
   const onFilterChanged = () => {
@@ -5286,6 +5736,7 @@ renderActiveMixChips();
       if(typeof mergeGamesIntoCache === 'function'){
         const merged = mergeGamesIntoCache(parsed, u, { src: 'li' });
         if(typeof recomputeGameScan === 'function') recomputeGameScan();
+        if(typeof saveCcSync === 'function') saveCcSync();
         const note = hasSameUserCache
           ? (merged.added + ' new game' + (merged.added===1?'':'s') + ', ' + merged.total + ' cached')
           : (merged.total + ' game' + (merged.total===1?'':'s') + ' cached');
@@ -5310,15 +5761,16 @@ renderActiveMixChips();
   $('gmLoadBtn').addEventListener('click', ()=>$('gmFile').click());
   $('gmFile').addEventListener('change', e=>{
     const f=e.target.files && e.target.files[0]; if(!f) return;
+    abortGameFetch();
     const rd=new FileReader();
     rd.onload=()=>{ $('gmText').value=String(rd.result||''); $('gmAnalyzeBtn').click(); };
     rd.onerror=()=>{ const o=$('gmOut'); if(o){ o.style.display='block'; o.innerHTML='<div class="pv-err">Could not read .pgn file.</div>'; } setMsg('❌ Could not read .pgn file.','bad'); render(); };
     rd.readAsText(f); e.target.value='';
   });
   $('gmAnalyzeBtn').addEventListener('click', ()=>{
+    abortGameFetch();
     const raw=($('gmText').value||'').trim();
     if(!raw){ const o=$('gmOut'); o.style.display='block'; o.innerHTML='<div class="pv-err">Load a .pgn file, fetch from Lichess, or paste games first.</div>'; return; }
-    writeGmUserForSrc('li', user.value.trim());
     GAME_SCAN=analyzeGames(raw, user.value.trim(), getGmFilter());
     renderGameScan();
   });
@@ -5337,8 +5789,8 @@ renderActiveMixChips();
 (function initProfileUI(){
   updateProfileBtn(); applyAdvToolsUI();
   const modal=$('profileModal');
-  if($('profileBtn')) $('profileBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; renderProfileModal(false); modal.style.display='flex'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
-  if($('profCloseBtn')) $('profCloseBtn').onclick=()=>{ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('profileBtn')) $('profileBtn').onclick=()=>{ if(S) S.uiPauseOverride = false; renderProfileModal(false); modal.style.display='flex'; if(typeof openDialogFocus==='function') openDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
+  if($('profCloseBtn')) $('profCloseBtn').onclick=()=>{ modal.style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); };
   if($('profCustomizeBtn')) $('profCustomizeBtn').onclick=()=>{
     if(SHOW_FIRST_LAUNCH){
       SHOW_FIRST_LAUNCH = false;
@@ -5349,22 +5801,32 @@ renderActiveMixChips();
     }
     if(S) S.uiPauseOverride = false;
     modal.style.display='none';
+    if(typeof closeDialogFocus==='function') closeDialogFocus(modal, true);
     openRepCustomizer(false);
+    if($('repModal') && typeof openDialogFocus==='function') openDialogFocus($('repModal'));
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   };
-  if(modal) modal.onclick=e=>{ if(e.target===modal && !SHOW_FIRST_LAUNCH){ modal.style.display='none'; if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
+  if(modal) modal.onclick=e=>{ if(e.target===modal && !SHOW_FIRST_LAUNCH){ modal.style.display='none'; if(typeof closeDialogFocus==='function') closeDialogFocus(modal); if(typeof syncDrillPauseState==='function') syncDrillPauseState(); } };
   if($('addProfBtn')) $('addProfBtn').onclick=()=>{
     const name=($('newProfName').value||'').trim();
     if(!name) return;
-    let slug=name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16)||('p'+Date.now().toString(36));
-    if(typeof UNSAFE_MAP_KEYS !== 'undefined' && UNSAFE_MAP_KEYS.has(slug)) slug = 'p_' + slug;
-    if(PROFILES.list.some(p=>p.id===slug)){
-      if(switchProfile(slug) === false) return;
+    const exactMatch = PROFILES.list.find(p => p && String(p.name || '').toLowerCase() === name.toLowerCase());
+    if(exactMatch){
+      if(switchProfile(exactMatch.id) === false) return;
       $('newProfName').value='';
       modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+      if(typeof closeDialogFocus==='function') closeDialogFocus(modal);
       if(typeof syncNativeStreakWidget==='function') syncNativeStreakWidget();
       if(typeof flushPendingFivePipLaunch==='function') flushPendingFivePipLaunch();
       if(typeof syncDrillPauseState==='function') syncDrillPauseState(); return;
+    }
+    let baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'').slice(0,16).replace(/_+$/,'') || ('p'+Date.now().toString(36));
+    if(typeof UNSAFE_MAP_KEYS !== 'undefined' && UNSAFE_MAP_KEYS.has(baseSlug)) baseSlug = 'p_' + baseSlug;
+    let slug = baseSlug;
+    let n = 2;
+    while(PROFILES.list.some(p=>p.id===slug) || (typeof UNSAFE_MAP_KEYS !== 'undefined' && UNSAFE_MAP_KEYS.has(slug))){
+      slug = baseSlug + '_' + n;
+      n++;
     }
     const prevList = PROFILES.list.slice();
     PROFILES.list.push({id:slug, name, icon:'♟', preset:'custom'});
@@ -5376,11 +5838,13 @@ renderActiveMixChips();
     }
     $('newProfName').value='';
     modal.style.display='none'; SHOW_FIRST_LAUNCH=false;
+    if(typeof closeDialogFocus==='function') closeDialogFocus(modal, true);
     if(S) S.uiPauseOverride = false;
     openRepCustomizer(true);
+    if($('repModal') && typeof openDialogFocus==='function') openDialogFocus($('repModal'));
     if(typeof syncDrillPauseState==='function') syncDrillPauseState();
   };
-  if(SHOW_FIRST_LAUNCH && modal){ if(S) S.uiPauseOverride = false; renderProfileModal(true); modal.style.display='flex'; }
+  if(SHOW_FIRST_LAUNCH && modal){ if(S) S.uiPauseOverride = false; renderProfileModal(true); modal.style.display='flex'; if(typeof openDialogFocus==='function') openDialogFocus(modal); }
 })();
 
 // ======================= TRAINING STUDIO WORKOUT LAUNCHER =======================
@@ -5446,6 +5910,42 @@ function refreshWorkoutSheet(){
       ' · Streak ' + (rv.seedStreak || 0) + 'd' +
       ' · Clash ' + (rv.clashW || 0) + '-' + (rv.clashL || 0) + '-' + (rv.clashD || 0);
   }
+  const cpInfo = $('woColorPrepInfo');
+  if(cpInfo){
+    const rd = (typeof computeColorReadiness === 'function') ? computeColorReadiness(now) : null;
+    const pc = (typeof getColorPrepCounts === 'function') ? getColorPrepCounts(now) : null;
+    const cntOf = side => {
+      if(!pc) return 0;
+      const v = pc[side];
+      return (typeof v === 'number' && Number.isFinite(v)) ? v : ((v && typeof v.total === 'number') ? v.total : 0);
+    };
+    const wCnt = cntOf('w'), bCnt = cntOf('b');
+    const wRd = (rd && rd.w) ? rd.w : null;
+    const bRd = (rd && rd.b) ? rd.b : null;
+    const recSide = (rd && (rd.recommendedSide === 'w' || rd.recommendedSide === 'b')) ? rd.recommendedSide : '';
+    const wBtn = $('woStartWhitePrepBtn'), bBtn = $('woStartBlackPrepBtn');
+    if(wBtn){
+      const ws = wRd && typeof wRd.score === 'number' ? (' · ' + Math.round(wRd.score)) : '';
+      wBtn.textContent = '♙ White 90s' + ws + (wCnt ? (' (' + wCnt + ')') : '');
+      wBtn.classList.toggle('is-rec', recSide === 'w');
+    }
+    if(bBtn){
+      const bs = bRd && typeof bRd.score === 'number' ? (' · ' + Math.round(bRd.score)) : '';
+      bBtn.textContent = '♟ Black 90s' + bs + (bCnt ? (' (' + bCnt + ')') : '');
+      bBtn.classList.toggle('is-rec', recSide === 'b');
+    }
+    if(wRd || bRd){
+      const parts = [];
+      if(wRd) parts.push('White ' + Math.round(wRd.score || 0) + '/100 (' + (wRd.tier || 'unstarted') + ')');
+      if(bRd) parts.push('Black ' + Math.round(bRd.score || 0) + '/100 (' + (bRd.tier || 'unstarted') + ')');
+      const leakTxt = (rd && rd.topLeak) ? (' · Top leak: ' + rd.topLeak) : '';
+      cpInfo.textContent = parts.join(' · ') + leakTxt;
+    } else if(wCnt || bCnt){
+      cpInfo.textContent = wCnt + ' White · ' + bCnt + ' Black sprint cards ready.';
+    } else {
+      cpInfo.textContent = 'Enable active openings to build your color-scoped 90s match sprint.';
+    }
+  }
 }
 
 function openWorkoutSheet(emptyMsg){
@@ -5464,12 +5964,15 @@ function openWorkoutSheet(emptyMsg){
     }
   }
   sheet.style.display = 'flex';
+  if(typeof openDialogFocus === 'function') openDialogFocus(sheet);
   if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
 }
 
-function closeWorkoutSheet(){
+function closeWorkoutSheet(skipFocusRestore){
   const sheet = $('workoutSheet');
+  const wasOpen = !!(sheet && sheet.style && sheet.style.display !== 'none');
   if(sheet) sheet.style.display = 'none';
+  if(wasOpen && !skipFocusRestore && typeof closeDialogFocus === 'function') closeDialogFocus(sheet);
   if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
 }
 
@@ -5479,6 +5982,15 @@ function closeWorkoutSheet(){
   let selTempo = 'blitz', selCram = 'horizon';
   let selPq = 'mix', selShadow = 2;
   let selCbSrc = 'auto', selCbPlies = 3;
+  const finishWoLaunch = (ok, failMsg) => {
+    if(ok){
+      closeWorkoutSheet(true);
+      closeOverlayPanelsForPlay({ skipRender: true });
+      if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
+    } else {
+      openWorkoutSheet(failMsg);
+    }
+  };
   btn.onclick = () => {
     if(S.workout){
       if(typeof exitWorkout === 'function') exitWorkout();
@@ -5508,39 +6020,35 @@ function closeWorkoutSheet(){
       });
     };
   });
+  if($('woStartWhitePrepBtn')) $('woStartWhitePrepBtn').onclick = () => {
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('colorprep', { side: 'w' });
+    finishWoLaunch(ok, 'No active White lines available for Color Prep yet. Enable a White opening in Core & Sidelines.');
+  };
+  if($('woStartBlackPrepBtn')) $('woStartBlackPrepBtn').onclick = () => {
+    if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('colorprep', { side: 'b' });
+    finishWoLaunch(ok, 'No active Black lines available for Color Prep yet. Enable a Black opening in Core & Sidelines.');
+  };
   if($('woStartPressureBtn')) $('woStartPressureBtn').onclick = () => {
     if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('pressure', { sub: selTempo });
-      if(!ok) openWorkoutSheet('No active positions available for Pressure yet. Enable an opening in Core & Sidelines.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('pressure', { sub: selTempo });
+    finishWoLaunch(ok, 'No active positions available for Pressure yet. Enable an opening in Core & Sidelines.');
   };
   if($('woStartCramBtn')) $('woStartCramBtn').onclick = () => {
     const useClock = !!($('woCramClock') && $('woCramClock').checked);
     if(useClock && typeof unlockAudioCtx === 'function') unlockAudioCtx();
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('cram', { sub: selCram, clock: useClock });
-      if(!ok){
-        const msg = selCram === 'expiring'
-          ? 'No Expiring Auto positions yet. Drill a few lines first, or try Horizon Edge or Traps & Slow today.'
-          : (selCram === 'leech'
-            ? 'No Leech positions right now. Try Horizon Edge or Traps & Slow.'
-            : 'No matching cards in this Cram deck right now. Try another deck or enable more openings.');
-        openWorkoutSheet(msg);
-      }
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('cram', { sub: selCram, clock: useClock });
+    const msg = selCram === 'expiring'
+      ? 'No Expiring Auto positions yet. Drill a few lines first, or try Horizon Edge or Traps & Slow today.'
+      : (selCram === 'leech'
+        ? 'No Leech positions right now. Try Horizon Edge or Traps & Slow.'
+        : 'No matching cards in this Cram deck right now. Try another deck or enable more openings.');
+    finishWoLaunch(ok, msg);
   };
   if($('woStartGauntletBtn')) $('woStartGauntletBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('gauntlet', {});
-      if(!ok) openWorkoutSheet('No branching hubs with 2+ opponent replies found in your active mix.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('gauntlet', {});
+    finishWoLaunch(ok, 'No branching hubs with 2+ opponent replies found in your active mix.');
   };
   sheet.querySelectorAll('[data-wo-pq]').forEach(ch => {
     ch.onclick = () => {
@@ -5565,29 +6073,17 @@ function closeWorkoutSheet(){
   });
   if($('woStartTransposeBtn')) $('woStartTransposeBtn').onclick = () => {
     const cold = !!($('woTransposeCold') && $('woTransposeCold').checked);
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('transpose', { cold });
-      if(!ok) openWorkoutSheet('No transposition hubs found in your active mix yet.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('transpose', { cold });
+    finishWoLaunch(ok, 'No transposition hubs found in your active mix yet.');
   };
   if($('woStartPlanQuizBtn')) $('woStartPlanQuizBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('planquiz', { pqKind: selPq });
-      if(!ok) openWorkoutSheet('No matching Plan Tap lines for that filter in your active mix.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('planquiz', { pqKind: selPq });
+    finishWoLaunch(ok, 'No matching Plan Tap lines for that filter in your active mix.');
   };
   if($('woStartShadowBtn')) $('woStartShadowBtn').onclick = () => {
     const fullBlind = !!($('woShadowBlind') && $('woShadowBlind').checked);
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('shadow', { blindPlies: selShadow, fullBlind });
-      if(!ok) openWorkoutSheet('No active lines long enough for Shadow ' + selShadow + '-Ply yet.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('shadow', { blindPlies: selShadow, fullBlind });
+    finishWoLaunch(ok, 'No active lines long enough for Shadow ' + selShadow + '-Ply yet.');
   };
   sheet.querySelectorAll('[data-wo-cbsrc]').forEach(ch => {
     ch.onclick = () => {
@@ -5611,27 +6107,16 @@ function closeWorkoutSheet(){
   });
   if($('woStartWarmupBtn')) $('woStartWarmupBtn').onclick = () => {
     if(typeof unlockAudioCtx === 'function') unlockAudioCtx();
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('warmup', {});
-      if(!ok) openWorkoutSheet('No active positions available for 5-Min Warmup yet.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('warmup', {});
+    finishWoLaunch(ok, 'No active positions available for 5-Min Warmup yet.');
   };
   if($('woStartCurveballBtn')) $('woStartCurveballBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startWorkout === 'function'){
-      const ok = startWorkout('curveball', { source: selCbSrc, targetPlies: selCbPlies });
-      if(!ok) openWorkoutSheet('No active lines available for Curveball yet.');
-    }
+    const ok = (typeof startWorkout === 'function') && !!startWorkout('curveball', { source: selCbSrc, targetPlies: selCbPlies });
+    finishWoLaunch(ok, 'No active lines available for Curveball yet.');
   };
   if($('woStartLockInBtn')) $('woStartLockInBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startFivePipLockIn === 'function' && !startFivePipLockIn()){
-      openWorkoutSheet('No lines available for 5-Pip Lock-In yet.');
-    }
+    const ok = (typeof startFivePipLockIn === 'function') && !!startFivePipLockIn();
+    finishWoLaunch(ok, 'No lines available for 5-Pip Lock-In yet.');
   };
   if($('woPinWidgetBtn')) $('woPinWidgetBtn').onclick = () => triggerPinStreakWidget();
   if($('woAcceptDuelBtn')) $('woAcceptDuelBtn').onclick = () => {
@@ -5651,16 +6136,14 @@ function closeWorkoutSheet(){
     }
   };
   if($('woDailyBlitzBtn')) $('woDailyBlitzBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
+    closeWorkoutSheet(true);
+    closeOverlayPanelsForPlay({ skipRender: true });
     if(typeof startDailySeedBlitz === 'function') startDailySeedBlitz();
+    if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   };
   if($('woStartClashBtn')) $('woStartClashBtn').onclick = () => {
-    closeWorkoutSheet();
-    closeOverlayPanelsForPlay();
-    if(typeof startHubClash === 'function' && !startHubClash(null)){
-      openWorkoutSheet('Need 3 shared hub lines for 3-Line Hub Clash.');
-    }
+    const ok = (typeof startHubClash === 'function') && !!startHubClash(null);
+    finishWoLaunch(ok, 'Need 3 shared hub lines for 3-Line Hub Clash.');
   };
   if($('bhChallengeBtn')) $('bhChallengeBtn').onclick = () => {
     openWorkoutSheet();
@@ -5741,24 +6224,44 @@ window.onNativeLaunchFivePipRun = function(){
     if(S) S._pendingFivePipLaunch = true;
     return false;
   }
+  if(typeof REP_UI !== 'undefined' && REP_UI && REP_UI.open && REP_UI.isNewProfile){
+    if(S) S._pendingFivePipLaunch = true;
+    return false;
+  }
   if(typeof dismissPromoModal === 'function') dismissPromoModal();
   hideDuelClipBar();
   closeWorkoutSheet();
-  if($('repModal')) $('repModal').style.display = 'none';
-  if(typeof REP_UI !== 'undefined' && REP_UI) REP_UI.open = false;
-  if($('profileModal')) $('profileModal').style.display = 'none';
-  if($('helpModal')) $('helpModal').style.display = 'none';
+  if(typeof REP_UI !== 'undefined' && REP_UI && REP_UI.open){
+    if(typeof penalizeIfDirty === 'function') penalizeIfDirty();
+    if(typeof finalizeRepCustomizer === 'function'){
+      finalizeRepCustomizer(true);
+    } else {
+      if($('repModal')) $('repModal').style.display = 'none';
+      REP_UI.open = false;
+    }
+    if(typeof closeDialogFocus === 'function') closeDialogFocus($('repModal'));
+  } else if($('repModal')){
+    $('repModal').style.display = 'none';
+  }
+  if($('profileModal')){ $('profileModal').style.display = 'none'; if(typeof closeDialogFocus === 'function') closeDialogFocus($('profileModal')); }
+  if($('helpModal')){ $('helpModal').style.display = 'none'; if(typeof closeDialogFocus === 'function') closeDialogFocus($('helpModal')); }
   if($('statsPanel')) $('statsPanel').style.display = 'none';
   if($('statsTogBtn')) $('statsTogBtn').classList.remove('on');
   if($('filterPanel')){
     $('filterPanel').style.display = 'none';
     if(window.__syncFilterBtn) window.__syncFilterBtn();
   }
-  if($('treePanel') && $('treePanel').style.display !== 'none' && window.__closeTree) window.__closeTree();
+  if($('treePanel') && $('treePanel').style.display !== 'none'){
+    $('treePanel').style.display = 'none';
+    S.treeView = 'tree'; S.treeContrast = null;
+    clearTreePreviewState();
+    if($('treeTogBtn')) $('treeTogBtn').classList.remove('on');
+  }
   if(document.querySelectorAll){
     document.querySelectorAll('.drawer.open').forEach(d => d.classList.remove('open'));
     document.querySelectorAll('.tb-tabs button[data-dr].on').forEach(x => x.classList.remove('on'));
   }
+  if(S) S.uiPauseOverride = false;
   if(typeof syncDrillPauseState === 'function') syncDrillPauseState();
   return (typeof startFivePipLockIn === 'function') ? !!startFivePipLockIn() : false;
 };

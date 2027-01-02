@@ -3865,7 +3865,7 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
             const bad = [];
             const sel = isWide
                 ? '.iconBtn,.pillTog,.ctl-row .pillTog,#modeSeg button,#lineSel,#drillBtns button,#workoutBtn,.prof-pill,.tab,.tb-tabs button'
-                : '#drillBtns button,.tb-tabs button';
+                : '#drillBtns button,#modeSeg button,.tb-tabs button';
             const minWSel = '.iconBtn,.ctl-row .pillTog';
             document.querySelectorAll(sel).forEach(el => {
                 const cs = getComputedStyle(el);
@@ -4158,6 +4158,84 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
         page.keyboard.press("Escape")
         page.wait_for_timeout(80)
 
+    extra_controls_bad = page.evaluate(
+        """() => {
+            const bad = [];
+            const checkEl = (el, tag, needW) => {
+                if (!el) return;
+                const cs = getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) return;
+                if (r.height < 43.5 || (needW && r.width < 43.5)) bad.push({ id: tag, w: r.width, h: r.height });
+            };
+            const now = Date.now();
+            // 1. #learnBtns button
+            const prevMode = S.mode, prevLine = S.line, prevPly = S.ply, prevDone = S.done, prevLf = S.lastFinish;
+            const prevTab = S.tab, prevBypass = DAILY_STAT.bypassDay, prevDay = DAILY_STAT.day, prevDoneCnt = DAILY_STAT.done, prevSnap = DAILY_STAT.snap;
+            const l0 = ALL.find(l => isQueueLine(l) && l.k !== 'p') || ALL.find(l => isActiveLine(l) && l.k !== 'p') || ALL[0];
+            if (l0) {
+                S.mode = 'learn'; S.line = l0; S.ply = Math.min(2, l0.moves.length); S.done = false; S.workout = null; S.sandbox = false;
+                render();
+                document.querySelectorAll('#learnBtns button').forEach((b, i) => checkEl(b, 'learnBtn:' + (b.id || i), false));
+                // 2. .fc-act
+                const prevSt = ST[l0.id];
+                ST[l0.id] = { state:'review', reps:4, ivl:5, S:5, D:7.0, lapses:4, leech:1, s:0, due:now - DAY, lastRev:now - 2*DAY, seen:1 };
+                S.mode = 'drill'; S.done = true; S.graded = true;
+                S.lastFinish = { mode:'drill', line:l0, before:{ state:'review', ivl:5, S:5, D:7.0, lapses:3, s:0, reps:3 }, res:{ ...ST[l0.id] }, elapsedSec:12, cleanCnt:2, totalUser:6, q:'again', highlights:[], newAuto:0, isCollapse:true, firstSlipPly:4 };
+                render();
+                document.querySelectorAll('#idea .fc-act').forEach((b, i) => checkEl(b, 'fc-act:' + (b.id || i), true));
+                // 3. #dbRescueBtn
+                S.tab = 0; S.done = false; S.graded = false; S.lastFinish = null;
+                DAILY_STAT.bypassDay = ''; DAILY_STAT.day = localDayKey(new Date(now)); DAILY_STAT.done = 99;
+                DAILY_STAT.snap = { v: 6, day: DAILY_STAT.day, ids: [], revIds: [], learnIds: [], newIds: [], doneIds: [], newAllow: 0 };
+                renderDailyBar();
+                const rb = document.getElementById('dbRescueBtn');
+                if (rb) checkEl(rb, 'dbRescueBtn', true);
+                else bad.push({ id: 'missing:dbRescueBtn', w: 0, h: 0 });
+                if (prevSt === undefined) delete ST[l0.id]; else ST[l0.id] = prevSt;
+            }
+            S.mode = prevMode; S.line = prevLine; S.ply = prevPly; S.done = prevDone; S.lastFinish = prevLf;
+            S.tab = prevTab; DAILY_STAT.bypassDay = prevBypass; DAILY_STAT.day = prevDay; DAILY_STAT.done = prevDoneCnt; DAILY_STAT.snap = prevSnap;
+            render();
+
+            // 4. .pv-chk inside #dr-pgn
+            const adv = document.getElementById('tbAdvBtn');
+            const pgnTab = document.querySelector('.tb-tabs button[data-dr="pgn"]');
+            if (adv && pgnTab && getComputedStyle(pgnTab).display === 'none') adv.click();
+            if (pgnTab) {
+                if (!document.getElementById('dr-pgn').classList.contains('open')) pgnTab.click();
+                const ta = document.getElementById('pgnText');
+                const pBtn = document.getElementById('pgnParseBtn');
+                if (ta && pBtn) {
+                    ta.value = '1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 g5 5. Nc3 h6 (5... a6 6. Be3 h6) 6. Be3';
+                    pBtn.click();
+                    const chk = document.querySelector('#pgnPreview .pv-chk');
+                    if (chk) checkEl(chk, 'pv-chk', true);
+                    document.querySelectorAll('#pgnPreview .pgn-batch-btn').forEach((b, i) => checkEl(b, 'pgn-batch:' + i, true));
+                }
+                pgnTab.click();
+            }
+
+            // 5. .gm-skip-btn & .gm-prepbar inside #dr-games
+            const gmBtn = document.querySelector('.tb-tabs button[data-dr="games"]');
+            if (gmBtn) {
+                if (!document.getElementById('dr-games').classList.contains('open')) gmBtn.click();
+                const gta = document.getElementById('gmText');
+                const gaBtn = document.getElementById('gmAnalyzeBtn');
+                if (gta && gaBtn) {
+                    gta.value = '[Event "G"][White "Nara"][Black "Opp"][Result "1-0"][TimeControl "180+0"]\\n1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 g5 5. Nc3 h6 1-0';
+                    gaBtn.click();
+                    const sb = document.querySelector('#gmOut .gm-skip-btn');
+                    if (sb) checkEl(sb, 'gm-skip-btn', true);
+                    document.querySelectorAll('#gmOut .gm-prepbar button').forEach((b, i) => checkEl(b, 'gm-prep:' + (b.id || i), true));
+                }
+                gmBtn.click();
+            }
+            return bad;
+        }"""
+    )
+
     ok_coarse = (
         res["coarse"]
         and not res["bad"]
@@ -4179,7 +4257,7 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
         and sh_coarse["togH"] >= 43.5
         and sh_coarse["sw"] <= sh_coarse["iw"] + 1
         and fin_btns_coarse["cnt"] >= 1
-        and (not is_wide_coarse or not fin_btns_coarse["badFin"])
+        and not fin_btns_coarse["badFin"]
         and hz_coarse["cnt"] >= 1
         and not hz_coarse["badHz"]
         and hz_coarse["pbExists"]
@@ -4198,6 +4276,7 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
         and gm_coarse["ovf"]
         and gm_coarse["sw"] <= gm_coarse["iw"] + 1
         and not modal_extra_bad
+        and not extra_controls_bad
         and not lichess_api_reqs
         and not errors
         and not bad_http
@@ -4205,7 +4284,7 @@ def run_coarse_tablet_check(browser, base_url, vp_w=820, vp_h=1180, failures=Non
         and not req_failed
     )
     if not ok_coarse:
-        msg = f"FAIL [coarse {vp_w}x{vp_h}]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, tr={tr_coarse}, rep={rep_coarse}, gm={gm_coarse}, extra={modal_extra_bad}, lichess_api={lichess_api_reqs}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
+        msg = f"FAIL [coarse {vp_w}x{vp_h}]: boot={res}, wo={wo_coarse}, sh={sh_coarse}, fin={fin_btns_coarse}, hz={hz_coarse}, tr={tr_coarse}, rep={rep_coarse}, gm={gm_coarse}, extra={modal_extra_bad}, ctrl={extra_controls_bad}, lichess_api={lichess_api_reqs}, errors={errors}, bad_http={bad_http}, console_errs={console_errs}, req_failed={req_failed}"
         if failures is not None:
             print(f"  {msg}")
             failures.append(msg)
@@ -4322,7 +4401,7 @@ def run_reps_v4_roundtrip_check(browser, base_url, failures=None):
     after = page.evaluate(
         """([l0Id, peekStamp]) => ({
             hasRec: !!(ST[l0Id] && ST[l0Id].reps === 5 && ST[l0Id].ivl === 14),
-            hasV40Fields: !!(ST[l0Id] && ST[l0Id].m38 === 1 && ST[l0Id].depthPly === 6 && ST[l0Id].stageIntroFromPly === 6 && ST[l0Id].partialConfirmRetry === 1 && ST[l0Id].peekTs === peekStamp),
+            hasV40Fields: !!(ST[l0Id] && ST[l0Id].m38 === 2 && ST[l0Id].depthPly === 6 && ST[l0Id].stageIntroFromPly === 6 && ST[l0Id].partialConfirmRetry === 1 && ST[l0Id].peekTs === peekStamp),
             newCapAfter: getDailyNewCap(),
             newTodayAfter: getNewToday(),
             hasGap: GAP_SKIP.has('w|syn_gap_key'),
@@ -5491,9 +5570,150 @@ def run_v40_phase1_e2e_check(browser, base_url, failures=None):
     check("#fcCompareBtn from Due tab opens contrast view with Diff button", fc_res["cmpOpened"] and fc_res["hasDiffBtn"], str(fc_res))
     check("#trHereBtn jumps tree path & .tree-hd buttons >=44px", fc_res["hereOk"] and not fc_res["treeHdBad"], str(fc_res))
     check("#treePanel auto-closes on Sandbox/overlay play launch", fc_res["closedOnSb"] and fc_res["closedOnBlitz"], str(fc_res))
+    check("v40 Phase 1 phone 0px horizontal overflow", fc_res["noOv"], str(fc_res))
+
+    # G. Real click checks: Diff legend, #fcRepairBtn/#fcWalkthroughBtn Done, #fcLearnSlipBtn, #fcParkBtn, Blitz/Workout real clicks, #dbRescueBtn, .pv-chk
+    real_clicks = page.evaluate("""() => {
+        const now = Date.now();
+        const core = ALL.filter(isQueueLine);
+        const longCore = core.find(l => l.k !== 'p' && tierOf(l) === 'core' && getUserTurnPlies(l).length >= 10) || core[0];
+        const tp = document.getElementById('treePanel');
+
+        // Real Blitz launch closes #treePanel
+        if (tp) tp.style.display = 'block';
+        const blitzTab = document.querySelector('#modeSeg [data-mode="blitz"]');
+        if (blitzTab) blitzTab.click();
+        const bhBtn = document.getElementById('bhStartBtn');
+        if (bhBtn) bhBtn.click();
+        const blitzClosedTree = !tp || tp.style.display === 'none';
+        if (typeof cancelBlitzRun === 'function') cancelBlitzRun();
+        const drillTab = document.querySelector('#modeSeg [data-mode="drill"]');
+        if (drillTab) drillTab.click();
+
+        // Real Workout launch closes #treePanel
+        if (tp) tp.style.display = 'block';
+        const woBtn = document.getElementById('workoutBtn');
+        if (woBtn) woBtn.click();
+        const prBtn = document.getElementById('woStartPressureBtn');
+        if (prBtn) prBtn.click();
+        const woClosedTree = !tp || tp.style.display === 'none';
+        if (typeof exitWorkout === 'function') exitWorkout(true);
+
+        // Diff legend check via real [data-cmp-prev="diff"] click
+        let diffLegOk = true;
+        const scTab = TABS.findIndex(t => t.gid === 'sc');
+        if (scTab >= 0) {
+            S.tab = scTab; S.filt = 'all'; S.struct = 'all'; S.treeView = 'tree'; S.treeContrast = null;
+            S.treePath = ['e4', 'e5', 'Nf3', 'Nc6', 'd4'];
+            S.mode = 'learn'; S.done = true; S.showArrows = true;
+            if (tp) tp.style.display = 'block';
+            renderTreePanel();
+            const cmpBtn = document.getElementById('trCompareBtn');
+            if (cmpBtn) {
+                cmpBtn.click();
+                const diffBtn = document.querySelector('[data-cmp-prev="diff"]');
+                if (diffBtn && !diffBtn.disabled) {
+                    diffBtn.click();
+                    diffLegOk = !!document.querySelector('.tr-diff-leg');
+                }
+            }
+            if (window.__closeTree) window.__closeTree();
+        }
+
+        // Real Finish Card CTA clicks (#fcRepairBtn, #fcWalkthroughBtn, #fcLearnSlipBtn, #fcParkBtn)
+        const setupFc = () => {
+            S.mode = 'drill'; S.line = longCore; S.done = true; S.graded = true; S.sandbox = false; S.workout = null;
+            ST[longCore.id] = { state:'review', reps:4, ivl:5, S:5, D:7.0, lapses:4, s:0, due:now - DAY, lastRev:now - 2*DAY, seen:1 };
+            REVLOG.push({ ts: now - 200, id: longCore.id, gid: longCore.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 3 });
+            REVLOG.push({ ts: now - 100, id: longCore.id, gid: longCore.gid, q: 'again', st: 'learning', ivl: 0, S: 0, D: 5, sec: 5, mp: 3 });
+            S.lastFinish = { mode:'drill', line:longCore, before:{ state:'review', ivl:5, S:5, D:7.0, lapses:3, s:0, reps:3 }, res:{ ...ST[longCore.id] }, elapsedSec:12, cleanCnt:2, totalUser:6, q:'again', highlights:[], newAuto:0, isCollapse:true, firstSlipPly:4 };
+            render();
+        };
+        setupFc();
+        let repairOk = false, walkOk = false, learnSlipOk = false, parkOk = false;
+        const repEl = document.getElementById('fcRepairBtn');
+        if (repEl) {
+            repEl.click();
+            const sh = document.getElementById('startHintBar');
+            repairOk = !!(sh && sh.textContent.includes('Lock It In') && document.getElementById('shExitRewindBtn'));
+            if (document.getElementById('shExitRewindBtn')) document.getElementById('shExitRewindBtn').click();
+        }
+        setupFc();
+        const wtEl = document.getElementById('fcWalkthroughBtn');
+        if (wtEl) {
+            wtEl.click();
+            const sh = document.getElementById('startHintBar');
+            walkOk = !!(sh && sh.textContent.includes('Guided Walkthrough') && document.getElementById('shExitRewindBtn'));
+            if (document.getElementById('shExitRewindBtn')) document.getElementById('shExitRewindBtn').click();
+        }
+        setupFc();
+        const lsEl = document.getElementById('fcLearnSlipBtn');
+        if (lsEl) {
+            lsEl.click();
+            learnSlipOk = S.mode === 'learn';
+        }
+        setupFc();
+        const pkEl = document.getElementById('fcParkBtn');
+        const parkLineId = longCore.id;
+        if (pkEl) {
+            pkEl.click();
+            parkOk = PROFILE_TIERS[parkLineId] === 'extra';
+            delete PROFILE_TIERS[parkLineId];
+            saveProfileTiers();
+            rebuildRepertoire();
+        }
+
+        // Real #dbRescueBtn click (aligned with mineCramDeck('leech'))
+        const leechTarget = ALL.find(l => isQueueLine(l) && l.k !== 'p');
+        let rescueOk = false;
+        if (leechTarget) {
+            ST[leechTarget.id] = { state:'relearning', reps:5, ivl:0, S:1.5, D:8.0, lapses:4, leech:1, due:now - DAY, lastRev:now - DAY, seen:1 };
+            S.tab = 0; S.mode = 'drill'; S.sandbox = false; S.workout = null;
+            DAILY_STAT.bypassDay = '';
+            DAILY_STAT.day = localDayKey(new Date(now));
+            DAILY_STAT.done = 99;
+            DAILY_STAT.snap = { v: 6, day: DAILY_STAT.day, ids: [], revIds: [], learnIds: [], newIds: [], doneIds: [], newAllow: 0 };
+            if (typeof renderDailyBar === 'function') renderDailyBar();
+            const rb = document.getElementById('dbRescueBtn');
+            if (rb) {
+                rb.click();
+                rescueOk = !!((S.workout && S.workout.kind === 'cram' && S.workout.sub === 'leech') || S.spotDrill);
+                if (typeof exitWorkout === 'function') exitWorkout(true);
+                if (typeof toggleSpotDrill === 'function' && S.spotDrill) toggleSpotDrill(false);
+            }
+        }
+
+        // Real .pv-chk toggle inside #dr-pgn disables #pgnImportBtn at 0 selected
+        let pvChkOk = false;
+        const adv = document.getElementById('tbAdvBtn');
+        const pgnTab = document.querySelector('.tb-tabs button[data-dr="pgn"]');
+        if (adv && pgnTab && getComputedStyle(pgnTab).display === 'none') adv.click();
+        if (pgnTab) {
+            pgnTab.click();
+            const ta = document.getElementById('pgnText');
+            const pBtn = document.getElementById('pgnParseBtn');
+            const iBtn = document.getElementById('pgnImportBtn');
+            if (ta && pBtn && iBtn) {
+                ta.value = '1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 g5 5. Nc3 h6 (5... a6 6. Be3) 6. Be3';
+                pBtn.click();
+                const chks = [...document.querySelectorAll('#pgnPreview input[data-pi]')];
+                if (chks.length >= 1) {
+                    chks.forEach(c => { if (c.checked) c.click(); });
+                    pvChkOk = iBtn.disabled === true;
+                }
+            }
+            pgnTab.click();
+        }
+        return { blitzClosedTree, woClosedTree, diffLegOk, repairOk, walkOk, learnSlipOk, parkOk, rescueOk, pvChkOk };
+    }""")
+    check("Real Blitz/Workout clicks close #treePanel", real_clicks["blitzClosedTree"] and real_clicks["woClosedTree"], str(real_clicks))
+    check("Contrast Diff button renders .tr-diff-leg", real_clicks["diffLegOk"], str(real_clicks))
+    check("Finish CTAs (#fcRepairBtn/#fcWalkthroughBtn/#fcLearnSlipBtn/#fcParkBtn) execute cleanly", real_clicks["repairOk"] and real_clicks["walkOk"] and real_clicks["learnSlipOk"] and real_clicks["parkOk"], str(real_clicks))
+    check("#dbRescueBtn launches leech rescue", real_clicks["rescueOk"], str(real_clicks))
+    check(".pv-chk toggles disable #pgnImportBtn at 0 selected", real_clicks["pvChkOk"], str(real_clicks))
     context.close()
 
-    # 2. Compact landscape 800x360 #learnBranchBtn unclipped & #drillBtns <= 360px
+    # 2. Compact landscape 800x360 #learnBranchBtn visible & unclipped, #drillBtns bottom <= innerHeight
     lctx = browser.new_context(viewport={"width": 800, "height": 360}, has_touch=True, is_mobile=True)
     lpage = lctx.new_page()
     attach_lichess_blocker(lpage, lichess_api_reqs)
@@ -5511,27 +5731,282 @@ def run_v40_phase1_e2e_check(browser, base_url, failures=None):
     lres = lpage.evaluate("""() => {
         const db = document.getElementById('drillBtns');
         const dbRect = db ? db.getBoundingClientRect() : null;
-        const dbOk = !dbRect || (dbRect.right <= window.innerWidth + 1 && dbRect.height <= 360 && db.scrollWidth <= db.clientWidth + 1);
+        const dbOk = !dbRect || (dbRect.right <= window.innerWidth + 1 && db.scrollWidth <= db.clientWidth + 1 && dbRect.height >= 44 && dbRect.height <= 96 && dbRect.bottom <= 440);
         S.mode = 'learn';
-        const l0 = ALL.find(isActiveLine) || ALL[0];
-        if (l0) { S.line = l0; S.ply = 2; }
+        const l0 = ALL.find(l => isActiveLine(l) && l.bp > 0) || ALL.find(isActiveLine) || ALL[0];
+        if (l0) { S.line = l0; S.ply = Math.min(2, l0.moves.length); }
         if (typeof render === 'function') render();
         const lb = document.getElementById('learnBtns');
         const br = document.getElementById('learnBranchBtn');
-        let lbOk = true;
+        let lbOk = false, brVisible = false;
         if (lb && br) {
+            const brCs = getComputedStyle(br);
+            brVisible = brCs.display !== 'none' && brCs.visibility !== 'hidden';
             const lr = lb.getBoundingClientRect(), brr = br.getBoundingClientRect();
-            lbOk = brr.right <= lr.right + 2 && lb.scrollWidth <= lb.clientWidth + 2;
+            lbOk = brVisible && brr.right <= lr.right + 2 && lb.scrollWidth <= lb.clientWidth + 2;
         }
-        return { dbOk, dbH: dbRect ? dbRect.height : 0, lbOk, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+        return { dbOk, dbH: dbRect ? dbRect.height : 0, dbBottom: dbRect ? dbRect.bottom : 0, ih: window.innerHeight, brVisible, lbOk, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
     }""")
-    check("800x360 #drillBtns <= 360px & #learnBranchBtn unclipped", lres["dbOk"] and lres["lbOk"] and lres["sw"] <= lres["iw"] + 1, str(lres))
+    check("800x360 coarse #drillBtns unclipped & >=44px + visible #learnBranchBtn unclipped", lres["dbOk"] and lres["lbOk"] and lres["sw"] <= lres["iw"] + 1, str(lres))
     lctx.close()
 
     check("v40 Phase 1 E2E zero pageerror", len(errors) == 0, str(errors))
     check("v40 Phase 1 E2E zero HTTP >=400", len(bad_http) == 0, str(bad_http))
     check("v40 Phase 1 E2E zero local requestfailed", len(req_failed) == 0, str(req_failed))
     check("v40 Phase 1 E2E zero console.error", len(console_errs) == 0, str(console_errs))
+
+
+def run_v40_phase2_colorprep_e2e_check(browser, base_url, backup_raw, failures=None):
+    print("\n=== Chrome E2E v40 Phase 2 (Color Readiness, colorprep 90s, .gm-prepbar, CP1-CP5, 360x800 Fold) ===")
+    errors = []
+    bad_http = []
+    console_errs = []
+    req_failed = []
+    lichess_api_reqs = []
+
+    def check(label, cond, detail=""):
+        if cond:
+            print(f"  PASS: {label}")
+        else:
+            msg = f"FAIL [v40 Phase 2]: {label} ({detail})"
+            print(f"  {msg}")
+            if failures is not None:
+                failures.append(msg)
+            else:
+                raise AssertionError(msg)
+
+    context = browser.new_context(viewport={"width": 360, "height": 800}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    attach_lichess_blocker(page, lichess_api_reqs)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+    page.on("response", lambda r: bad_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+    page.on("requestfailed", lambda r: req_failed.append(f"{r.url}: {r.failure}") if r.url.startswith(base_url) else None)
+    page.on("dialog", lambda d: d.accept())
+
+    page.goto(base_url + "/index.html", wait_until="domcontentloaded")
+    page.wait_for_selector("#board .sq", timeout=10000)
+    page.wait_for_timeout(300)
+    if page.evaluate("() => { const m = document.getElementById('profileModal'); return m && m.style.display !== 'none'; }"):
+        page.click('#profList [data-pid="nara"]')
+        page.wait_for_timeout(120)
+
+    # 1. Fresh-boot fold check: #moves.bottom <= 800 & 0 overflow (before day2b db-note + startHintBar)
+    boot_fold = page.evaluate("""() => {
+        const mv = document.getElementById('moves');
+        const r = mv ? mv.getBoundingClientRect() : null;
+        return { movesBottom: r ? r.bottom : 0, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+    }""")
+    check("360x800 boot #moves.bottom <= 800 & 0 overflow", boot_fold["movesBottom"] > 0 and boot_fold["movesBottom"] <= 800 and boot_fold["sw"] <= boot_fold["iw"] + 1, str(boot_fold))
+
+    # Load day2b backup fixture
+    imp_ok = page.evaluate("async (raw) => await applySavePayload(raw)", backup_raw)
+    page.wait_for_timeout(200)
+    check("Load day2b backup fixture in 360x800 context", bool(imp_ok), str(imp_ok))
+
+    # Confirm loaded backup wrapped submeta + db-note + startHintBar stays <= 980 with 0 overflow (0 vertical bloat from Phase 2)
+    fold_res = page.evaluate("""() => {
+        const mv = document.getElementById('moves');
+        const r = mv ? mv.getBoundingClientRect() : null;
+        return { movesBottom: r ? r.bottom : 0, sw: document.documentElement.scrollWidth, iw: window.innerWidth };
+    }""")
+    check("360x800 loaded backup #moves.bottom <= 980 & 0 overflow", fold_res["movesBottom"] > 0 and fold_res["movesBottom"] <= 980 and fold_res["sw"] <= fold_res["iw"] + 1, str(fold_res))
+
+    # 2. #stColorReadinessCard (White > Black on day2b) & #stWorkoutPbCard exact 8 tiles
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(150)
+    st_res = page.evaluate("""() => {
+        const cr = document.getElementById('stColorReadinessCard');
+        const pb = document.getElementById('stWorkoutPbCard');
+        const rd = (typeof computeColorReadiness === 'function') ? computeColorReadiness(Date.now()) : null;
+        const txt = cr ? (cr.textContent || '') : '';
+        const prepBtns = cr ? [...cr.querySelectorAll('[data-st-prep]')] : [];
+        const badPrep44 = prepBtns.filter(b => b.getBoundingClientRect().height < 43.5 || b.getBoundingClientRect().width < 43.5).length;
+        return {
+            hasCr: !!cr,
+            noBadTxt: !!cr && !txt.includes('NaN') && !txt.includes('undefined'),
+            wScore: rd && rd.w ? rd.w.score : -1,
+            bScore: rd && rd.b ? rd.b.score : -1,
+            recSide: rd ? rd.recommendedSide : '',
+            pbTiles: pb ? pb.querySelectorAll('.st-wo-tile').length : 0,
+            prepCnt: prepBtns.length,
+            badPrep44,
+            noOv: document.documentElement.scrollWidth <= window.innerWidth + 1
+        };
+    }""")
+    check(
+        "#stColorReadinessCard shows White > Black on day2b & #stWorkoutPbCard exact 8 tiles",
+        st_res["hasCr"] and st_res["noBadTxt"] and st_res["wScore"] > st_res["bScore"] and st_res["pbTiles"] == 8 and st_res["prepCnt"] == 2 and st_res["badPrep44"] == 0 and st_res["noOv"],
+        str(st_res),
+    )
+    page.click("#statsTogBtn")
+    page.wait_for_timeout(100)
+
+    # 3. #woColorPrepSec 90s sprint launch -> play 1 move -> #woRunClock -> finish -> #woFinFlipColorBtn
+    page.click("#workoutBtn")
+    page.wait_for_timeout(150)
+    wo_res = page.evaluate("""() => {
+        const sec = document.getElementById('woColorPrepSec');
+        const info = document.getElementById('woColorPrepInfo');
+        const wBtn = document.getElementById('woStartWhitePrepBtn');
+        const bBtn = document.getElementById('woStartBlackPrepBtn');
+        return { hasSec: !!sec, hasInfo: !!(info && info.textContent.trim()), hasBtns: !!(wBtn && bBtn) };
+    }""")
+    check("#woColorPrepSec populated in #workoutSheet", wo_res["hasSec"] and wo_res["hasInfo"] and wo_res["hasBtns"], str(wo_res))
+
+    st_before = page.evaluate("() => JSON.stringify(ST)")
+    page.click("#woStartWhitePrepBtn")
+    page.wait_for_timeout(220)
+    cp_play = page.evaluate("""() => {
+        const clk = document.getElementById('woRunClock');
+        const active = !!(S.workout && S.workout.kind === 'colorprep' && S.workout.prepSide === 'w' && !S.workout.over);
+        let mv = null;
+        if (active && S.workout.cur && S.workout.cur.line && S.ply < S.workout.cur.line.moves.length && userTurn()) {
+            const m = S.workout.cur.line.moves[S.ply];
+            if (m) mv = { from: m.from, to: m.to };
+        }
+        return { active, hasClk: !!(clk && /\\d+:\\d{2}/.test(clk.textContent || '')), clkTxt: clk ? clk.textContent : '', mv };
+    }""")
+    if cp_play["mv"]:
+        page.click(f'#board .sq[data-i="{cp_play["mv"]["from"]}"]')
+        page.click(f'#board .sq[data-i="{cp_play["mv"]["to"]}"]')
+        page.wait_for_timeout(200)
+    cp_fin = page.evaluate("""() => {
+        if (!S.workout) return { ok: false };
+        const stSame = JSON.stringify(ST);
+        if (typeof handleRunClockExpiry === 'function') handleRunClockExpiry(S.workout);
+        else if (typeof completeWorkoutRun === 'function') completeWorkoutRun();
+        const over = !!(S.workout && S.workout.over);
+        const hidden = (id) => { const el = document.getElementById(id); return !el || getComputedStyle(el).display === 'none'; };
+        const drillHidden = hidden('drillBtns');
+        const learnHidden = hidden('learnBtns');
+        const dailyHidden = hidden('dailyBar');
+        const flipBtn = document.getElementById('woFinFlipColorBtn');
+        let flippedToBlack = false;
+        if (flipBtn) {
+            flipBtn.click();
+            flippedToBlack = !!(S.workout && S.workout.kind === 'colorprep' && S.workout.prepSide === 'b' && !S.workout.over);
+            if (typeof exitWorkout === 'function') exitWorkout(true);
+        }
+        return { ok: true, over, drillHidden, learnHidden, dailyHidden, hasFlip: !!flipBtn, flippedToBlack, stAfter: stSame };
+    }""")
+    check("colorprep 90s launch renders #woRunClock", cp_play["active"] and cp_play["hasClk"], str(cp_play))
+    check("colorprep finish hides #drillBtns/#learnBtns/#dailyBar, zero SRS delta, #woFinFlipColorBtn flips to Black", cp_fin["ok"] and cp_fin["over"] and cp_fin["drillHidden"] and cp_fin["learnHidden"] and cp_fin["dailyHidden"] and cp_fin["hasFlip"] and cp_fin["flippedToBlack"] and cp_fin["stAfter"] == st_before, str({k: v for k, v in cp_fin.items() if k != "stAfter"}))
+
+    # 4. From Games: .gm-prepbar + CP4 #gmRestoreSkipBtn + CP3 [data-tdrill]
+    page.click('.tb-tabs button[data-dr="games"]')
+    page.wait_for_timeout(150)
+    gm_res = page.evaluate("""() => {
+        const ta = document.getElementById('gmText');
+        const aBtn = document.getElementById('gmAnalyzeBtn');
+        if (ta && aBtn) {
+            ta.value = [
+                '[Event "Sideline"][White "Nara"][Black "Opp"][Result "1-0"][TimeControl "180+0"]',
+                '1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 g5 5. Nc3 h6 1-0',
+                '',
+                '[Event "Transpos"][White "Nara"][Black "Opp"][Result "1-0"][TimeControl "180+0"]',
+                '1. e4 e5 2. d4 exd4 3. Nf3 Nc6 4. Nxd4 Bc5 5. Be3 Qf6 6. c3 1-0'
+            ].join('\\n');
+            aBtn.click();
+        }
+        const out = document.getElementById('gmOut');
+        const prepBar = out ? out.querySelector('.gm-prepbar') : null;
+        const prepW = document.getElementById('gmPrepWBtn');
+        const prepB = document.getElementById('gmPrepBBtn');
+        const topRow = document.querySelector('#dr-games .gm-top-row');
+        const prepPeer = !!(prepBar && prepBar.parentElement === out && (!topRow || !topRow.contains(prepBar)));
+        const headsDirect = !!(out && [...out.querySelectorAll('.gm-sec-hd')].every(h => h.parentElement === out));
+        let skipRestoreOk = false;
+        const skipBtn = out ? out.querySelector('[data-gskip]') : null;
+        if (skipBtn) {
+            skipBtn.click();
+            const restBtn = document.getElementById('gmRestoreSkipBtn');
+            if (restBtn && restBtn.closest('.gm-sec-hd') && restBtn.closest('.gm-sec-hd').parentElement === out) {
+                restBtn.click();
+                skipRestoreOk = GAP_SKIP.size === 0;
+            }
+        }
+        let tdrillOk = true;
+        const tdBtn = out ? out.querySelector('[data-tdrill]') : null;
+        if (tdBtn) {
+            tdBtn.click();
+            tdrillOk = !!(S.workout && S.workout.kind === 'transpose' && document.querySelectorAll('.drawer.open').length === 0);
+            if (typeof exitWorkout === 'function') exitWorkout(true);
+        }
+        return { prepPeer, hasPrepBtns: !!(prepW && prepB), headsDirect, hasSkipBtn: !!skipBtn, skipRestoreOk, hasTdrill: !!tdBtn, tdrillOk };
+    }""")
+    check("From Games .gm-prepbar peer + direct .gm-sec-hd + CP4 #gmRestoreSkipBtn + CP3 [data-tdrill]", gm_res["prepPeer"] and gm_res["hasPrepBtns"] and gm_res["headsDirect"] and (not gm_res["hasSkipBtn"] or gm_res["skipRestoreOk"]) and gm_res["tdrillOk"], str(gm_res))
+
+    # 5. CP1/CP2: #dr-pgn auto-detect, manual override #pgnSwitchGrpBtn, All|None|Clean only, disabled-at-0
+    pgn_res = page.evaluate("""() => {
+        const adv = document.getElementById('tbAdvBtn');
+        const pgnTab = document.querySelector('.tb-tabs button[data-dr="pgn"]');
+        if (adv && pgnTab && getComputedStyle(pgnTab).display === 'none') adv.click();
+        if (!pgnTab) return { ok: false, reason: 'no pgn tab' };
+        if (!document.getElementById('dr-pgn').classList.contains('open')) pgnTab.click();
+        const grpSel = document.getElementById('pgnGrp');
+        const ta = document.getElementById('pgnText');
+        const pBtn = document.getElementById('pgnParseBtn');
+        const iBtn = document.getElementById('pgnImportBtn');
+        ta.value = '1. e4 e5 2. Nf3 Nc6 3. d4 exd4 4. Nxd4 g5 5. Nc3 h6 (5... a6 6. Be3) 6. Be3';
+        pBtn.click();
+        const autoGid = grpSel.value;
+        const hasDet = !!document.querySelector('.pgn-det-info');
+        const hasBatch = !!document.querySelector('.pgn-batch-bar');
+        const noneBtn = document.querySelector('[data-pgn-batch="none"]');
+        const cleanBtn = document.querySelector('[data-pgn-batch="clean"]');
+        const allBtn = document.querySelector('[data-pgn-batch="all"]');
+        let disAtZero = false, allEnabled = false, cleanClicked = false;
+        if (noneBtn) { noneBtn.click(); disAtZero = iBtn.disabled === true; }
+        if (cleanBtn) { cleanBtn.click(); cleanClicked = true; }
+        if (allBtn) { allBtn.click(); allEnabled = iBtn.disabled === false; }
+        // Manual override -> #pgnSwitchGrpBtn
+        grpSel.value = 'dr';
+        grpSel.dispatchEvent(new Event('change'));
+        pBtn.click();
+        const hasSwitch = !!document.getElementById('pgnSwitchGrpBtn');
+        pgnTab.click();
+        return { ok: true, autoGid, hasDet, hasBatch, disAtZero, cleanClicked, allEnabled, hasSwitch };
+    }""")
+    check("CP1/CP2 PGN auto-detect + #pgnSwitchGrpBtn + batch bar + disable-at-0", pgn_res["ok"] and pgn_res["autoGid"] == "sc" and pgn_res["hasDet"] and pgn_res["hasBatch"] and pgn_res["disAtZero"] and pgn_res["cleanClicked"] and pgn_res["allEnabled"] and pgn_res["hasSwitch"], str(pgn_res))
+
+    # 6. CP5 Contrast Learn X + synthPlan + Diff legend
+    cp5_res = page.evaluate("""() => {
+        const scTab = TABS.findIndex(t => t.gid === 'sc');
+        if (scTab < 0) return { ok: false };
+        S.tab = scTab; S.filt = 'all'; S.struct = 'all'; S.treeView = 'tree'; S.treeContrast = null;
+        S.treePath = ['e4', 'e5', 'Nf3', 'Nc6', 'd4'];
+        S.mode = 'learn'; S.done = true; S.showArrows = true;
+        const tp = document.getElementById('treePanel');
+        if (tp) tp.style.display = 'block';
+        renderTreePanel();
+        const cmpBtn = document.getElementById('trCompareBtn');
+        if (!cmpBtn) return { ok: false, reason: 'no cmpBtn' };
+        cmpBtn.click();
+        const learnBtns = [...document.querySelectorAll('.tr-cmp-learn')];
+        const fallbackCnt = document.querySelectorAll('.tr-cmp-fallback').length;
+        const synthCnt = document.querySelectorAll('.tr-cmp-synth').length;
+        const diffBtn = document.querySelector('[data-cmp-prev="diff"]');
+        let diffLeg = true;
+        if (diffBtn && !diffBtn.disabled) {
+            diffBtn.click();
+            diffLeg = !!document.querySelector('.tr-diff-leg');
+        }
+        let learnClosed = false;
+        const lx = document.querySelector('[data-cmp-learn="a"]');
+        if (lx) {
+            lx.click();
+            learnClosed = S.mode === 'learn' && (!tp || tp.style.display === 'none');
+        }
+        return { ok: true, learnCnt: learnBtns.length, fallbackCnt, synthCnt, synthOk: fallbackCnt === 0 || synthCnt >= 1, diffLeg, learnClosed, noOv: document.documentElement.scrollWidth <= window.innerWidth + 1 };
+    }""")
+    check("CP5 Contrast Learn X/Y + synthPlan + Diff legend + 0 overflow", cp5_res["ok"] and cp5_res["learnCnt"] >= 2 and cp5_res["synthOk"] and cp5_res["diffLeg"] and cp5_res["learnClosed"] and cp5_res["noOv"], str(cp5_res))
+
+    check("v40 Phase 2 E2E zero pageerror", len(errors) == 0, str(errors))
+    check("v40 Phase 2 E2E zero HTTP >=400", len(bad_http) == 0, str(bad_http))
+    check("v40 Phase 2 E2E zero local requestfailed", len(req_failed) == 0, str(req_failed))
+    check("v40 Phase 2 E2E zero console.error", len(console_errs) == 0, str(console_errs))
+    context.close()
 
 
 def main():
@@ -5570,6 +6045,7 @@ def main():
                 run_yatta_coldstart_and_cross_profile_check(browser, base_url, failures)
                 run_phase3_rivalry_check(browser, base_url, failures)
                 run_v40_phase1_e2e_check(browser, base_url, failures)
+                run_v40_phase2_colorprep_e2e_check(browser, base_url, backup_raw, failures)
             finally:
                 browser.close()
     finally:

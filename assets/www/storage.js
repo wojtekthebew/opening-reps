@@ -453,7 +453,7 @@ function sanitizeCcSync(raw){
   out.user = (typeof raw.user === 'string') ? raw.user.trim().slice(0, 64) : '';
   out.lastSyncTs = (typeof raw.lastSyncTs === 'number' && Number.isFinite(raw.lastSyncTs) && raw.lastSyncTs > 0) ? Math.floor(raw.lastSyncTs) : 0;
   if(Array.isArray(raw.processedIds)){
-    out.processedIds = raw.processedIds.filter(x => typeof x === 'string' && x && x.length <= 80).slice(-600);
+    out.processedIds = raw.processedIds.filter(x => typeof x === 'string' && x && x.length <= 100).slice(-600);
   }
   if(Array.isArray(raw.resolvedIds)){
     out.resolvedIds = raw.resolvedIds.filter(x => typeof x === 'string' && x && x.length <= 160).slice(-200);
@@ -461,11 +461,13 @@ function sanitizeCcSync(raw){
   if(Array.isArray(raw.bounties)){
     out.bounties = raw.bounties.filter(b => isPlainObj(b) && typeof b.anchorLineId === 'string' && isSafeMapKey(b.anchorLineId)).slice(0, 5).map(b => ({
       type: 'BOOK_LAPSE',
-      id: typeof b.id === 'string' ? b.id.slice(0, 100) : '',
+      id: typeof b.id === 'string' ? b.id.slice(0, 160) : '',
       gameUuid: typeof b.gameUuid === 'string' ? b.gameUuid.slice(0, 100) : '',
       endTimeSec: (typeof b.endTimeSec === 'number' && Number.isFinite(b.endTimeSec) && b.endTimeSec > 0) ? Math.floor(b.endTimeSec) : 0,
       side: b.side === 'b' ? 'b' : 'w',
+      src: (b.src === 'li' || b.src === 'cc' || b.src === 'raw') ? b.src : 'cc',
       ply: (typeof b.ply === 'number' && Number.isFinite(b.ply) && b.ply >= 0) ? Math.floor(b.ply) : 0,
+      gamePly: (typeof b.gamePly === 'number' && Number.isFinite(b.gamePly) && b.gamePly >= 0) ? Math.floor(b.gamePly) : ((typeof b.ply === 'number' && Number.isFinite(b.ply) && b.ply >= 0) ? Math.floor(b.ply) : 0),
       moveNumber: (typeof b.moveNumber === 'number' && Number.isFinite(b.moveNumber) && b.moveNumber > 0) ? Math.floor(b.moveNumber) : 1,
       playedSan: typeof b.playedSan === 'string' ? b.playedSan.slice(0, 16) : '',
       expectedSan: typeof b.expectedSan === 'string' ? b.expectedSan.slice(0, 16) : '',
@@ -480,15 +482,16 @@ function sanitizeCcSync(raw){
     }));
   }
   if(Array.isArray(raw.kills)){
-    out.kills = raw.kills.filter(k => isPlainObj(k) && typeof k.anchorLineId === 'string' && isSafeMapKey(k.anchorLineId)).slice(0, 20).map(k => ({
+    out.kills = raw.kills.filter(k => isPlainObj(k) && (k.anchorLineId === '' || k.anchorLineId === undefined || (typeof k.anchorLineId === 'string' && isSafeMapKey(k.anchorLineId)))).slice(0, 20).map(k => ({
       type: 'BOOK_KILL',
       id: typeof k.id === 'string' ? k.id.slice(0, 100) : '',
       gameUuid: typeof k.gameUuid === 'string' ? k.gameUuid.slice(0, 100) : '',
       endTimeSec: (typeof k.endTimeSec === 'number' && Number.isFinite(k.endTimeSec) && k.endTimeSec > 0) ? Math.floor(k.endTimeSec) : 0,
       side: k.side === 'b' ? 'b' : 'w',
+      src: (k.src === 'li' || k.src === 'cc' || k.src === 'raw') ? k.src : 'cc',
       cleanUserBookMoves: (typeof k.cleanUserBookMoves === 'number' && Number.isFinite(k.cleanUserBookMoves) && k.cleanUserBookMoves >= 0) ? Math.floor(k.cleanUserBookMoves) : 0,
       hitTrapNode: !!k.hitTrapNode,
-      anchorLineId: k.anchorLineId,
+      anchorLineId: (typeof k.anchorLineId === 'string' && isSafeMapKey(k.anchorLineId)) ? k.anchorLineId : '',
       opponentName: typeof k.opponentName === 'string' ? k.opponentName.slice(0, 48) : 'Opponent',
       opponentRating: (typeof k.opponentRating === 'number' && Number.isFinite(k.opponentRating) && k.opponentRating > 0) ? Math.floor(k.opponentRating) : 0,
       stampCopy: typeof k.stampCopy === 'string' ? k.stampCopy.slice(0, 180) : ''
@@ -537,6 +540,9 @@ function sanitizeRevlog(arr){
 function sanitizePatchesObj(raw){
   const out = { added: [], updated: {}, removed: [], groups: [] };
   if(!isPlainObj(raw)) return out;
+  const cleanTier = obj => {
+    if(hasOwn(obj, 't') && (typeof obj.t !== 'string' || !VALID_TIERS.has(obj.t))) delete obj.t;
+  };
   if(Array.isArray(raw.groups)){
     raw.groups.forEach(g => {
       if(isPlainObj(g) && isSafeMapKey(g.id) && (g.side === 'w' || g.side === 'b') && Array.isArray(g.lines)){
@@ -547,6 +553,7 @@ function sanitizePatchesObj(raw){
           const cl = clonePlainObj(l);
           delete cl.ok;
           delete cl.peers;
+          cleanTier(cl);
           return cl;
         });
         out.groups.push(cg);
@@ -556,7 +563,9 @@ function sanitizePatchesObj(raw){
   if(Array.isArray(raw.added)){
     raw.added.forEach(a => {
       if(isPlainObj(a) && typeof a.id === 'string' && a.id && !UNSAFE_MAP_KEYS.has(a.id)){
-        out.added.push(clonePlainObj(a));
+        const ca = clonePlainObj(a);
+        cleanTier(ca);
+        out.added.push(ca);
       }
     });
   }
@@ -573,7 +582,11 @@ function sanitizePatchesObj(raw){
     Object.keys(raw.updated).forEach(id => {
       if(!isSafeMapKey(id)) return;
       const u = raw.updated[id];
-      if(isPlainObj(u)) out.updated[id] = clonePlainObj(u);
+      if(isPlainObj(u)){
+        const cu = clonePlainObj(u);
+        cleanTier(cu);
+        out.updated[id] = cu;
+      }
     });
   }
   return out;
@@ -1048,9 +1061,15 @@ function mergeMaps(base, inc){
       const isPartial = !hasState;
       const isPartialOrLegacy = !hasState || !hasModTs;
       if(isPartial){
+        const hasIncIvl = hasOwn(v, 'ivl');
+        const ivlStateMismatch = hasIncIvl && (v.ivl >= 1) !== (cur.state === 'review');
+        const stateCarrySet = new Set(['state','step','m16']);
+        const transientSet = new Set(['partialTs','prePartialD','pendingS','partialConfirmRetry','peekTs','stageIntroTs','stageIntroFromPly','depthPly','warmupPending','partialRun','hardRun','dDay','dDayBump']);
         const carryFields = ['state','step','s','D','ivl','lapses','ease','seen','leech','prevIvl','postRelearnS','partialTs','prePartialD','pendingS','partialRun','hardRun','dDay','dDayBump','warmupPending','learnTs','peekTs','stageIntroTs','m13','m15','m16','m18','m23','m38','partialConfirmRetry','depthPly','stageIntroFromPly'];
         for(let i = 0; i < carryFields.length; i++){
           const f = carryFields[i];
+          if(ivlStateMismatch && stateCarrySet.has(f)) continue;
+          if(hasIncIvl && transientSet.has(f)) continue;
           if(!hasOwn(v, f) && cur[f] !== undefined) merged[f] = cur[f];
         }
         if(!hasOwn(v, 'S') && !hasOwn(v, 'ivl') && cur.S !== undefined){
@@ -1205,7 +1224,8 @@ function sanitizeDailyStat(raw){
     }
   }
   Object.assign(out, c);
-  if(out.avgSec && out.avgSec < 30) out.avgSec = 50;
+  if(out.avgSec < 30) out.avgSec = 50;
+  else if(out.avgSec > 120) out.avgSec = 120;
   return out;
 }
 function parsePrefsObj(pr){
@@ -1610,7 +1630,7 @@ function flushDirtyStorageNow(){
     blitz:     () => [pKey('blitz'), JSON.stringify(BLITZ_REC)],
     workoutRec:() => [pKey('workoutRec'), JSON.stringify(WORKOUT_REC)],
     rivalRec:  () => [pKey('rivalRec'), JSON.stringify(sanitizeRivalRec(RIVAL_REC))],
-    ccSync:    () => [pKey('ccSync'), JSON.stringify(CC_SYNC)],
+    ccSync:    () => { CC_SYNC = sanitizeCcSync(CC_SYNC); return [pKey('ccSync'), JSON.stringify(CC_SYNC)]; },
     rehearsal: () => { if(REHEARSAL_LOG.length > 100) REHEARSAL_LOG = REHEARSAL_LOG.slice(-100); return [pKey('rehearsal'), JSON.stringify(REHEARSAL_LOG)]; },
     time:      () => [pKey('time'), JSON.stringify(STUDY_TIME)],
     posErr:    () => [pKey('posErr'), JSON.stringify(POS_ERR)],
@@ -1762,6 +1782,12 @@ function clearGameCache(){
   GAME_SCAN = null;
   CC_SYNC = defaultCcSync();
   if(typeof GAME_REPLAY_CACHE !== 'undefined' && GAME_REPLAY_CACHE && typeof GAME_REPLAY_CACHE.clear === 'function') GAME_REPLAY_CACHE.clear();
+  DIRTY_STORE.delete('gameCache');
+  DIRTY_STORE.delete('ccSync');
+  clearPendingStore(PROFILE_ID, 'gameCache');
+  clearPendingStore(PROFILE_ID, 'ccSync');
+  try{ localStorage.removeItem(pKey('gameCache')); }catch(e){}
+  try{ localStorage.removeItem(pKey('ccSync')); }catch(e){}
   try{
     const ccKeys = [];
     for(let i = 0; i < localStorage.length; i++){
@@ -1772,8 +1798,7 @@ function clearGameCache(){
       localStorage.removeItem(ccKeys[i]);
     }
   }catch(e){}
-  saveGameCache();
-  saveCcSync();
+  clearDirtyTimerIfIdle();
 }
 function mergeGamesIntoCache(newGames, user, opts){
   const incoming = Array.isArray(newGames) ? newGames : [];
@@ -2128,7 +2153,12 @@ function savePrefs(){
 }
 
 function isActiveLine(l){ return !S.activeGids || !S.activeGids.length || S.activeGids.includes(l.gid); }
-const tierOf=l=>(l && PROFILE_TIERS && isSafeMapKey(l.id) && hasOwn(PROFILE_TIERS, l.id) && PROFILE_TIERS[l.id])||l.t||(l.k==='p'?'trap':'core');
+const tierOf=l=>{
+  if(!l) return 'core';
+  if(PROFILE_TIERS && isSafeMapKey(l.id) && hasOwn(PROFILE_TIERS, l.id) && typeof PROFILE_TIERS[l.id]==='string' && VALID_TIERS.has(PROFILE_TIERS[l.id])) return PROFILE_TIERS[l.id];
+  if(typeof l.t==='string' && VALID_TIERS.has(l.t)) return l.t;
+  return l.k==='p'?'trap':'core';
+};
 function isQueueLine(l){ return isActiveLine(l) && tierOf(l)==='core'; }
 const TIER_LBL={core:'Core',extra:'Sideline',trap:'Trap',alt:'Alt line',off:'Skipped'};
 
@@ -2363,7 +2393,37 @@ async function applySavePayload(raw){
       } else if(incD.bonusDay === curD.bonusDay){
         mergedD.bonusNew = Math.max(curD.bonusNew || 0, incD.bonusNew || 0);
       }
-      if((existingCnt === 0 || !curD.day || incD.day > curD.day || (incD.day === curD.day && curD.avgSec === 50 && incD.avgSec !== 50)) && incD.avgSec >= 30) mergedD.avgSec = incD.avgSec;
+      const curAvg = (curD.avgSec >= 30 && curD.avgSec <= 120) ? curD.avgSec : 50;
+      const incAvg = (incD.avgSec >= 30 && incD.avgSec <= 120) ? incD.avgSec : 50;
+      if(existingCnt === 0 || !curD.day || incD.day > curD.day){
+        if(incAvg !== 50 || curAvg === 50) mergedD.avgSec = incAvg;
+      } else if(incD.day < curD.day){
+        if(curAvg === 50 && incAvg !== 50) mergedD.avgSec = incAvg;
+      } else if(curAvg === 50 && incAvg !== 50){
+        mergedD.avgSec = incAvg;
+      } else if(curAvg !== 50 && incAvg !== 50 && incAvg !== curAvg){
+        const avgActFor = (dayStr, timeObj, rlArr) => {
+          const daySec = (isPlainObj(timeObj) && isPlainObj(timeObj.days) && isSafeMapKey(dayStr) && hasOwn(timeObj.days, dayStr))
+            ? (finiteNonNeg(timeObj.days[dayStr]) || 0)
+            : 0;
+          let latestTs = 0;
+          if(Array.isArray(rlArr)){
+            for(let i = 0; i < rlArr.length; i++){
+              const e = rlArr[i];
+              if(!e || typeof e.ts !== 'number' || !Number.isFinite(e.ts) || e.ts <= 0) continue;
+              if(localDayKey(new Date(e.ts)) === dayStr && e.ts > latestTs) latestTs = e.ts;
+            }
+          }
+          return { daySec, latestTs };
+        };
+        const cAct = avgActFor(curD.day, STUDY_TIME, REVLOG);
+        const iAct = avgActFor(incD.day, obj.time, obj.revlog);
+        if(iAct.daySec > cAct.daySec) mergedD.avgSec = incAvg;
+        else if(iAct.daySec < cAct.daySec) mergedD.avgSec = curAvg;
+        else if(iAct.latestTs > cAct.latestTs) mergedD.avgSec = incAvg;
+        else if(iAct.latestTs < cAct.latestTs) mergedD.avgSec = curAvg;
+        else mergedD.avgSec = Math.max(curAvg, incAvg);
+      }
       if(!mergedD.day || (incD.day && incD.day > mergedD.day)) mergedD.day = incD.day;
       if(curHasTodaySnap || incHasTodaySnap){
         mergedD.day = dkToday;
@@ -2390,45 +2450,47 @@ async function applySavePayload(raw){
   let nextActiveGids = (!isCrossProfile && updatePrefs && hasOwn(nextPrefs, 'activeGids'))
     ? nextPrefs.activeGids.slice()
     : (Array.isArray(S.activeGids) ? S.activeGids.slice() : []);
-  if(replacing){
-    nextPatches = isPlainObj(obj.patches)
-      ? sanitizePatchesObj(obj.patches)
-      : {groups:[], added:[], updated:{}, removed:[]};
-    if(!isCrossProfile && !(updatePrefs && hasOwn(nextPrefs, 'activeGids')) && nextPatches.groups.length){
-      nextPatches.groups.forEach(g => {
-        if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
-      });
-    }
-    updatePatches = true;
-  } else if(isPlainObj(obj.patches)){
-    const baseP = sanitizePatchesObj(PATCHES);
-    const incP = sanitizePatchesObj(obj.patches);
-    incP.groups.forEach(g=>{
-      if(!baseP.groups.some(x=>x.id===g.id)){
-        baseP.groups.push(g);
-        if(!isCrossProfile && !nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
+  if(!isCrossProfile){
+    if(replacing){
+      nextPatches = isPlainObj(obj.patches)
+        ? sanitizePatchesObj(obj.patches)
+        : {groups:[], added:[], updated:{}, removed:[]};
+      if(!(updatePrefs && hasOwn(nextPrefs, 'activeGids')) && nextPatches.groups.length){
+        nextPatches.groups.forEach(g => {
+          if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
+        });
       }
-    });
-    const incAddedIds = new Set(incP.added.map(a=>a.id));
-    incP.added.forEach(a=>{
-      baseP.removed = baseP.removed.filter(id=>id!==a.id);
-      const exIdx = baseP.added.findIndex(x=>x.id===a.id);
-      if(exIdx>=0) baseP.added[exIdx] = a;
-      else baseP.added.push(a);
-    });
-    Object.keys(incP.updated).forEach(id=>{
-      const u = incP.updated[id];
-      const prevU = hasOwn(baseP.updated, id) && isPlainObj(baseP.updated[id]) ? clonePlainObj(baseP.updated[id]) : {};
-      baseP.updated[id] = Object.assign(prevU, u);
-    });
-    incP.removed.forEach(id=>{
-      if(incAddedIds.has(id)) return;
-      baseP.added = baseP.added.filter(x=>x.id!==id);
-      delete baseP.updated[id];
-      if(!baseP.removed.includes(id)) baseP.removed.push(id);
-    });
-    nextPatches = baseP;
-    updatePatches = true;
+      updatePatches = true;
+    } else if(isPlainObj(obj.patches)){
+      const baseP = sanitizePatchesObj(PATCHES);
+      const incP = sanitizePatchesObj(obj.patches);
+      incP.groups.forEach(g=>{
+        if(!baseP.groups.some(x=>x.id===g.id)){
+          baseP.groups.push(g);
+          if(!nextActiveGids.includes(g.id)) nextActiveGids.push(g.id);
+        }
+      });
+      const incAddedIds = new Set(incP.added.map(a=>a.id));
+      incP.added.forEach(a=>{
+        baseP.removed = baseP.removed.filter(id=>id!==a.id);
+        const exIdx = baseP.added.findIndex(x=>x.id===a.id);
+        if(exIdx>=0) baseP.added[exIdx] = a;
+        else baseP.added.push(a);
+      });
+      Object.keys(incP.updated).forEach(id=>{
+        const u = incP.updated[id];
+        const prevU = hasOwn(baseP.updated, id) && isPlainObj(baseP.updated[id]) ? clonePlainObj(baseP.updated[id]) : {};
+        baseP.updated[id] = Object.assign(prevU, u);
+      });
+      incP.removed.forEach(id=>{
+        if(incAddedIds.has(id)) return;
+        baseP.added = baseP.added.filter(x=>x.id!==id);
+        delete baseP.updated[id];
+        if(!baseP.removed.includes(id)) baseP.removed.push(id);
+      });
+      nextPatches = baseP;
+      updatePatches = true;
+    }
   }
 
   // Commit staged state
@@ -2448,22 +2510,22 @@ async function applySavePayload(raw){
     if(typeof obj.newCap === 'number' && Number.isFinite(obj.newCap) && obj.newCap > 0 && (replacing || existingCnt === 0 || getDailyNewCap() === 5)){
       setDailyNewCap(Math.min(50, Math.floor(obj.newCap)));
     }
-    if(isPlainObj(obj.newDay) && isValidDayKey(obj.newDay.date) && obj.newDay.date === localDayKey()){
-      const incN = finiteNonNeg(obj.newDay.count);
-      if(incN !== null){
-        setNewDayCount(obj.newDay.date, replacing ? incN : Math.max(getNewToday(), incN));
-      } else if(replacing || existingCnt === 0){
-        if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
-        if(typeof clearPendingStore === 'function') clearPendingStore(PROFILE_ID, 'newDay');
-        if(typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
-        try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
-      }
+  }
+  if(isPlainObj(obj.newDay) && isValidDayKey(obj.newDay.date) && obj.newDay.date === localDayKey()){
+    const incN = finiteNonNeg(obj.newDay.count);
+    if(incN !== null){
+      setNewDayCount(obj.newDay.date, replacing ? incN : Math.max(getNewToday(), incN));
     } else if(replacing || existingCnt === 0){
       if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
       if(typeof clearPendingStore === 'function') clearPendingStore(PROFILE_ID, 'newDay');
       if(typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
       try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
     }
+  } else if(replacing || existingCnt === 0){
+    if(typeof DIRTY_STORE !== 'undefined' && DIRTY_STORE.delete) DIRTY_STORE.delete('newDay');
+    if(typeof clearPendingStore === 'function') clearPendingStore(PROFILE_ID, 'newDay');
+    if(typeof pendingNewDayByProfile !== 'undefined' && pendingNewDayByProfile.delete) pendingNewDayByProfile.delete(PROFILE_ID);
+    try{ localStorage.removeItem(pKey('newDay')); }catch(e){}
   }
   if(updatePrefs){
     applyParsedPrefs(nextPrefs);
@@ -2543,14 +2605,14 @@ async function applySavePayload(raw){
     seedPosM();
     if(typeof migrateSt38 === 'function') migrateSt38();
     save();
-    flushDirtyStorageNow();
-    await persistRepertoireToDisk();
-    if(PROFILE_ID !== reqPid) return false;
     if(savedTodaySnap1){
       DAILY_STAT.snap = savedTodaySnap1;
       if(typeof refreshDailySnap === 'function') refreshDailySnap();
       saveDailyStat();
     }
+    flushDirtyStorageNow();
+    await persistRepertoireToDisk();
+    if(PROFILE_ID !== reqPid) return false;
   } else {
     if(updatePrefs || replacing || updateTiers){
       if(updatePrefs || replacing){
@@ -2565,7 +2627,7 @@ async function applySavePayload(raw){
         didRebuild = true;
       }
     }
-    const savedTodaySnap2 = (updateDaily && DAILY_STAT && DAILY_STAT.day === localDayKey() && DAILY_STAT.snap && DAILY_STAT.snap.v === 6) ? DAILY_STAT.snap : null;
+    const savedTodaySnap2 = ((updateDaily || !replacing) && DAILY_STAT && DAILY_STAT.day === localDayKey() && DAILY_STAT.snap && DAILY_STAT.snap.v === 6) ? DAILY_STAT.snap : null;
     DAILY_STAT.snap = null;
     saveDailyStat();
     S.todayDay = ''; if(S.todayBeforeS) S.todayBeforeS.clear(); if(S.todayNewAutoPks) S.todayNewAutoPks.clear();

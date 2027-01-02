@@ -335,14 +335,18 @@ function migrateSt38(nowOpt){
     const r = ST[id];
     if(!r || typeof r !== 'object') return;
     if(r.m38){
-      if((r.state === 'review' || r.state === 'relearning') && typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD)){
-        const laps = r.lapses || 0;
-        const stk = r.s || 0;
-        const ceilD = laps === 0 ? 6.2 : fsrsClamp(6.05 + 0.45 * Math.min(5, laps) - 0.15 * Math.min(3, stk), 4.8, 8.2);
-        if(r.prePartialD > ceilD){
-          r.prePartialD = Math.round(ceilD * 100) / 100;
-          ch = true;
+      if((r.m38 || 0) < 2){
+        if((r.state === 'review' || r.state === 'relearning') && typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD)){
+          const laps = r.lapses || 0;
+          const stk = r.s || 0;
+          const ceilD = laps === 0 ? 6.2 : fsrsClamp(6.05 + 0.45 * Math.min(5, laps) - 0.15 * Math.min(3, stk), 4.8, 8.2);
+          const roundedCeil = Math.round(ceilD * 100) / 100;
+          if(r.prePartialD > roundedCeil){
+            r.prePartialD = roundedCeil;
+          }
         }
+        r.m38 = 2;
+        ch = true;
       }
       return;
     }
@@ -355,15 +359,16 @@ function migrateSt38(nowOpt){
       const laps = r.lapses || 0;
       const stk = r.s || 0;
       const ceilD = laps === 0 ? 6.2 : fsrsClamp(6.05 + 0.45 * Math.min(5, laps) - 0.15 * Math.min(3, stk), 4.8, 8.2);
-      if((r.D || 5) > ceilD){
-        r.D = Math.round(ceilD * 100) / 100;
+      const roundedCeil = Math.round(ceilD * 100) / 100;
+      if((r.D || 5) > roundedCeil){
+        r.D = roundedCeil;
         r.ease = mirrorEaseFromD(r.D);
       }
-      if(typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD > ceilD){
-        r.prePartialD = Math.round(ceilD * 100) / 100;
+      if(typeof r.prePartialD === 'number' && Number.isFinite(r.prePartialD) && r.prePartialD > roundedCeil){
+        r.prePartialD = roundedCeil;
       }
     }
-    r.m38 = 1;
+    r.m38 = 2;
     ch = true;
   });
   if(ch){
@@ -563,7 +568,7 @@ function effectiveEndPly(line, rec){
   if(!inGradedDrill) return full;
   if(sameLine && S.intro && S.stageIntroEndPly > 0 && S.stageIntroEndPly < full) return S.stageIntroEndPly;
   if(rec && rec.state === 'review' && rec.stageIntroFromPly > 0 && rec.stageIntroFromPly < full && !(sameLine && S.stageIntro)){
-    const siSeen = !!((rec.stageIntroTs || 0) > (rec.lastRev || 0) || ((rec.learnTs || 0) > (rec.lastRev || 0) && !(rec.peekTs > 0 && rec.peekTs === rec.learnTs)));
+    const siSeen = !!(((rec.stageIntroTs || 0) > 0 && (rec.stageIntroTs || 0) >= (rec.lastRev || 0)) || ((rec.learnTs || 0) > (rec.lastRev || 0) && !(rec.peekTs > 0 && rec.peekTs === rec.learnTs)));
     if(rec.due > Date.now() && !siSeen) return rec.stageIntroFromPly;
   }
   if(rec && rec.depthPly > 0 && rec.depthPly < full) return rec.depthPly;
@@ -626,7 +631,7 @@ function gradeAnki(l, quality, opts){
     partialConfirmRetry: r.partialConfirmRetry?1:0, depthPly: r.depthPly||0, stageIntroFromPly: r.stageIntroFromPly||0
   };
   if(wasNew) bumpNewToday(l.id, now);
-  r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
+  r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 2;
   const dk = localDayKey(new Date(now));
   const acc = typeof opts.acc === 'number' ? opts.acc : (zone === 'tail' ? 1 : 0);
   const isHighAcc = acc >= 0.85;
@@ -657,7 +662,8 @@ function gradeAnki(l, quality, opts){
     const steps = cfg.learnSteps;
     const curStep = Math.min(r.step||0, steps.length - 1);
     const earlyTol = Math.min(5 * MIN, steps[curStep] * MIN * 0.5);
-    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
+    const rawIsWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
+    const isWarm = (opts.inRunSandboxPeek && (q === 'partial' || q === 'again')) ? false : rawIsWarm;
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
     const dCtx = { isWarm, fromRetry: !!opts.fromRetry, isEarly, abandoned: !!opts.abandoned };
@@ -744,7 +750,8 @@ function gradeAnki(l, quality, opts){
     const rSteps = cfg.relearnSteps;
     const curStep = Math.min(r.step||0, rSteps.length - 1);
     const earlyTol = Math.min(5 * MIN, rSteps[curStep] * MIN * 0.5);
-    const isWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
+    const rawIsWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < earlyTol)));
+    const isWarm = (opts.inRunSandboxPeek && (q === 'partial' || q === 'again')) ? false : rawIsWarm;
     delete r.warmupPending;
     const isEarly = r.due > now && (r.due - now) > earlyTol;
     if(q === 'easy' && !isWarm && !opts.fromRetry && !isEarly){
@@ -819,7 +826,7 @@ function gradeAnki(l, quality, opts){
     const extTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
     const isExtWarm = !!(r.warmupPending && (opts.fromRetry || (r.learnTs && now >= r.learnTs && (now - r.learnTs) < extTol)));
     const stageAnchor = Math.max(r.stageIntroTs || 0, (r.learnTs && !(r.peekTs > 0 && r.peekTs === r.learnTs)) ? r.learnTs : 0);
-    const isStageIntroPending = !!(r.stageIntroFromPly > 0 && stageAnchor > revAnchor);
+    const isStageIntroPending = !!(r.stageIntroFromPly > 0 && (((r.stageIntroTs || 0) > 0 && (r.stageIntroTs || 0) >= revAnchor) || stageAnchor > revAnchor));
     const stageTol = Math.min(5 * MIN, cfg.learnSteps[0] * MIN * 0.5);
     const isStageWarm = !!(isStageIntroPending && r.warmupPending && (opts.fromRetry || (stageAnchor && now >= stageAnchor && (now - stageAnchor) < stageTol)));
     const isStageEarly = !!(isStageIntroPending && prevDue > now && (prevDue - now) > Math.min(2 * MIN, stageTol));
@@ -827,7 +834,8 @@ function gradeAnki(l, quality, opts){
     const recentNonStageLearn = isStageIntroPending
       ? !!(r.peekTs && now >= r.peekTs && (now - r.peekTs) < 5 * MIN)
       : !!(r.learnTs && now >= r.learnTs && (now - r.learnTs) < 5 * MIN);
-    const isReviewWarm = !!(recentNonStageLearn || isWarmDef);
+    const rawIsReviewWarm = !!(recentNonStageLearn || isWarmDef);
+    const isReviewWarm = (opts.inRunSandboxPeek && (q === 'partial' || q === 'again')) ? false : rawIsReviewWarm;
     const peekAnchor = getReviewPeekAnchor(r);
     const effPeekAnchor = (r.stageIntroFromPly > 0)
       ? (((r.peekTs || 0) > Math.max(revAnchor, r.stageIntroTs || 0)) ? r.peekTs : 0)
@@ -837,7 +845,10 @@ function gradeAnki(l, quality, opts){
     delete r.warmupPending;
     const awaitingPartialConfirm = !!(r.partialTs && !isSameStudyDay && now >= r.partialTs && wasDue);
 
-    if(r.stageIntroFromPly > 0 && !r.partialTs && opts.stageIntroMissOnly && (q === 'partial' || q === 'again') && (wasDue || isStageIntroPending)){
+    if(r.stageIntroFromPly > 0 && opts.stageIntroMissOnly && (q === 'partial' || q === 'again') && (
+      (!r.partialTs && (wasDue || isStageIntroPending)) ||
+      (isStageIntroPending && awaitingPartialConfirm)
+    )){
       r.due = now + cfg.learnSteps[0] * MIN;
       r.learnTs = now;
       r.stageIntroTs = now;
@@ -905,6 +916,7 @@ function gradeAnki(l, quality, opts){
         const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
         r.due = (!wasDue && okPrevDue && prevDue > minConfirmDue) ? prevDue : minConfirmDue;
         r.lastRev = now;
+        if(isStageIntroPending) r.stageIntroTs = now;
         delete r.peekTs;
         if(!(r.stageIntroFromPly > 0)) delete r.learnTs;
         delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
@@ -1026,6 +1038,7 @@ function gradeAnki(l, quality, opts){
         const okPrevDue = prevDue > 0 && prevDue <= 8.64e15;
         r.due = (!wasDue && okPrevDue && prevDue > minConfirmDue) ? prevDue : minConfirmDue;
         r.lastRev = now;
+        if(isStageIntroPending) r.stageIntroTs = now;
         delete r.peekTs;
         if(!(r.stageIntroFromPly > 0)) delete r.learnTs;
         delete r.partialTs; delete r.prePartialD; delete r.pendingS; delete r.partialConfirmRetry;
@@ -1159,7 +1172,9 @@ function gradeAnki(l, quality, opts){
           lastStageLtFull = nxtR;
           walkR = nxtR;
         }
-        const slipPlyR = (typeof opts.firstSlipPly === 'number' && opts.firstSlipPly >= 0) ? opts.firstSlipPly : 0;
+        const slipPlyR = (typeof opts.earliestSlipPly === 'number' && opts.earliestSlipPly >= 0)
+          ? opts.earliestSlipPly
+          : ((typeof opts.firstSlipPly === 'number' && opts.firstSlipPly >= 0) ? opts.firstSlipPly : 0);
         r.depthPly = (slipPlyR < cur0R) ? cur0R : lastStageLtFull;
         stageRestaged = true;
       }
@@ -1314,7 +1329,7 @@ function overrideLastGrade(mode, opts){
       ovrStageUnlocked = true;
       ovrStageNextPly = nextPly;
     }
-    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 2;
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
     if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
     delete S.retryPly[lf.line.id];
@@ -1371,7 +1386,7 @@ function overrideLastGrade(mode, opts){
     r.step = 0; r.s = 0; r.partialRun = 0; delete r.hardRun; delete r.warmupPending;
     if(!(b.state === 'review' && b.extPending)){
       const bSiAnchor = Math.max(b.stageIntroTs || 0, (b.learnTs && !(b.peekTs > 0 && b.peekTs === b.learnTs)) ? b.learnTs : 0);
-      const bSiPending = !!(b.stageIntroFromPly > 0 && bSiAnchor > (b.lastRev || 0));
+      const bSiPending = !!(b.stageIntroFromPly > 0 && (((b.stageIntroTs || 0) > 0 && (b.stageIntroTs || 0) >= (b.lastRev || 0)) || bSiAnchor > (b.lastRev || 0)));
       if(!bSiPending && b.stageIntroFromPly > 0 && Array.isArray(lf.line.moves) && b.stageIntroFromPly < lf.line.moves.length){
         r.depthPly = b.stageIntroFromPly;
       }
@@ -1380,7 +1395,7 @@ function overrideLastGrade(mode, opts){
       r.dDay = localDayKey(new Date(now)); r.dDayBump = 0;
     }
     r.modTs = now;
-    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 1;
+    r.seen = 1; r.m13 = 1; r.m15 = 1; r.m16 = 1; r.m17 = 1; r.m18 = 1; r.m23 = 1; r.m38 = 2;
     r.ease = mirrorEaseFromD(r.D);
     S.retryQ = S.retryQ.filter(id => id !== lf.line.id);
     if(S.retryQueuedAt && typeof S.retryQueuedAt === 'object') delete S.retryQueuedAt[lf.line.id];
@@ -1574,6 +1589,61 @@ function seedPosM(){
   }
   if(ch) savePosM();
 }
+function mergePosMEntryPair(p, q){
+  const pLast = p.last || 0, pBad = p.bad || 0, pOk = p.ok || 0, pS = p.S || 0;
+  const qLast = q.last || 0, qBad = q.bad || 0, qOk = q.ok || 0, qS = q.S || 0;
+  const pFailed = !!(pBad && pBad >= pLast);
+  const qFailed = !!(qBad && qBad >= qLast);
+  const maxBad = Math.max(pBad, qBad);
+  let ok = 0, S = 0, last = Math.max(pLast, qLast), mv = '';
+  if(pLast !== qLast){
+    const older = pLast < qLast ? p : q;
+    const newer = pLast < qLast ? q : p;
+    const oLast = older.last || 0, oBad = older.bad || 0, oOk = older.ok || 0, oS = older.S || 0;
+    const nLast = newer.last || 0, nBad = newer.bad || 0, nOk = newer.ok || 0, nS = newer.S || 0;
+    const oFailed = !!(oBad && oBad >= oLast);
+    const nFailed = !!(nBad && nBad >= nLast);
+    if(oBad > nLast || (oBad === nLast && oBad > 0 && oFailed && !nFailed)){
+      ok = 0; S = 0; mv = '';
+      last = Math.max(oLast, nLast, oBad);
+    } else if(nFailed){
+      ok = 0;
+      S = (nBad > nLast || nOk > 0) ? 0 : nS;
+      mv = '';
+      last = Math.max(nLast, nBad);
+    } else {
+      const moveChanged = !!(newer.mv && older.mv && newer.mv !== older.mv);
+      const nSeff = nS > 0 ? nS : posStability(newer);
+      const oSeff = oS > 0 ? oS : posStability(older);
+      ok = nOk;
+      S = (!moveChanged && nOk >= oOk && !oFailed) ? Math.max(nSeff, oSeff) : nSeff;
+      last = nLast;
+      mv = newer.mv || '';
+    }
+  } else {
+    if((pFailed && !qFailed) || (!pFailed && qFailed)){
+      ok = 0; S = 0; mv = '';
+    } else if(pFailed && qFailed){
+      ok = 0;
+      const identicalPure = (pOk === 0 && qOk === 0 && pBad === qBad && pS === qS && !p.mv && !q.mv);
+      const bothPureFail = (pOk === 0 && qOk === 0 && pBad === pLast && qBad === qLast);
+      S = (identicalPure || bothPureFail) ? Math.max(pS, qS) : Math.min(0.5, Math.max(pS, qS));
+      mv = '';
+    } else {
+      const pSeff = pS > 0 ? pS : posStability(p);
+      const qSeff = qS > 0 ? qS : posStability(q);
+      ok = Math.max(pOk, qOk);
+      S = Math.max(pSeff, qSeff);
+      if(pOk !== qOk) mv = (pOk > qOk ? p.mv : q.mv) || p.mv || q.mv || '';
+      else if(pSeff !== qSeff) mv = (pSeff > qSeff ? p.mv : q.mv) || p.mv || q.mv || '';
+      else if(p.mv && q.mv) mv = p.mv < q.mv ? p.mv : q.mv;
+      else mv = p.mv || q.mv || '';
+    }
+  }
+  const out = { ok, last, bad: maxBad, S };
+  if(mv) out.mv = mv;
+  return out;
+}
 function mergePosMInto(base, inc){
   const out = sanitizePosMMap(base);
   if(!isPlainObj(inc)) return out;
@@ -1582,70 +1652,16 @@ function mergePosMInto(base, inc){
     if(pk === '_m33ScReconciled'){ if(inc[pk]) out._m33ScReconciled = 1; return; }
     if(pk === '_m33DrReconciled'){ if(inc[pk]) out._m33DrReconciled = 1; return; }
     if(pk === '_m38CoreReconciled'){ if(inc[pk]) out._m38CoreReconciled = 1; return; }
-    const rawA = inc[pk];
-    const a = sanitizePosMEntry(rawA);
+    const a = sanitizePosMEntry(inc[pk]);
     if(!a) return;
-    const aLast = a.last || 0, aBad = a.bad || 0;
-    const aFailedLatest = !!(aBad && aBad >= aLast);
+    const aFailedLatest = !!(a.bad && a.bad >= (a.last || 0));
     const c = hasOwn(out, pk) && isPlainObj(out[pk]) ? out[pk] : null;
     if(!c){
       if(aFailedLatest) delete a.mv;
       out[pk] = a;
       return;
     }
-    const prevOk = c.ok || 0;
-    const prevS = c.S || 0;
-    const prevCLast = c.last || 0;
-    const cBad = c.bad || 0;
-    const cFailedLatest = !!(cBad && cBad >= prevCLast);
-    const rawAS = (typeof rawA.S === 'number' && Number.isFinite(rawA.S) && rawA.S > 0) ? rawA.S : 0;
-    const aOk = a.ok || 0;
-    if(aLast > prevCLast){
-      if(cBad > aLast || (cBad === aLast && cBad > 0 && cFailedLatest && !aFailedLatest)){
-        c.ok = 0;
-        c.S = 0;
-        delete c.mv;
-        c.last = Math.max(prevCLast, aLast, cBad);
-      } else {
-        const moveChanged = !!(a.mv && c.mv && a.mv !== c.mv);
-        c.ok = aFailedLatest ? 0 : aOk;
-        c.last = aLast;
-        const aS = rawAS > 0 ? rawAS : posStability(a);
-        c.S = aFailedLatest
-          ? ((aBad > aLast || aOk > 0) ? 0 : rawAS)
-          : ((!moveChanged && c.ok >= prevOk && !cFailedLatest) ? Math.max(aS, prevS) : aS);
-        if(aFailedLatest || !a.mv) delete c.mv;
-        else c.mv = a.mv;
-      }
-    } else if(aLast === prevCLast){
-      if((aFailedLatest && !cFailedLatest) || (!aFailedLatest && cFailedLatest)){
-        c.ok = 0;
-        c.S = 0;
-        delete c.mv;
-      } else if(aFailedLatest && cFailedLatest){
-        c.ok = 0;
-        const bothPureFail = (prevOk === 0 && aOk === 0 && cBad === prevCLast && aBad === aLast);
-        c.S = bothPureFail ? Math.max(prevS, rawAS) : Math.min(0.5, Math.max(prevS, rawAS));
-        delete c.mv;
-      } else {
-        const aS = rawAS > 0 ? rawAS : posStability(a);
-        c.ok = Math.max(prevOk, aOk);
-        c.S = Math.max(prevS, aS);
-        if(a.mv && (!c.mv || aOk > prevOk || (aOk === prevOk && aS > prevS))) c.mv = a.mv;
-      }
-    } else if(cFailedLatest && cBad > prevCLast){
-      c.ok = 0;
-      c.S = 0;
-      delete c.mv;
-      c.last = Math.max(prevCLast, cBad);
-    }
-    if(aBad > Math.max(prevCLast, aLast, cBad)){
-      delete c.mv;
-      c.ok = 0;
-      c.S = 0;
-      c.last = Math.max(c.last || 0, aBad);
-    }
-    c.bad = Math.max(cBad, aBad);
+    out[pk] = mergePosMEntryPair(c, a);
   });
   return out;
 }
@@ -2997,4 +3013,193 @@ function computeOpeningHorizon(group, now){
   return { segments, safeTo, avgExitMove };
 }
 
+function computeColorReadiness(nowOpt){
+  const t = (typeof nowOpt === 'number' && Number.isFinite(nowOpt)) ? nowOpt : Date.now();
+  const stMap = (typeof ST !== 'undefined' && ST && typeof ST === 'object' && !Array.isArray(ST)) ? ST : null;
+  const pmMap = (typeof POS_M !== 'undefined' && POS_M && typeof POS_M === 'object' && !Array.isArray(POS_M)) ? POS_M : null;
+  const peMap = (typeof POS_ERR !== 'undefined' && POS_ERR && typeof POS_ERR === 'object' && !Array.isArray(POS_ERR)) ? POS_ERR : null;
+  const gs = (typeof GAME_SCAN !== 'undefined' && GAME_SCAN && typeof GAME_SCAN === 'object' && !Array.isArray(GAME_SCAN)) ? GAME_SCAN : null;
+  const cc = (typeof CC_SYNC !== 'undefined' && CC_SYNC && typeof CC_SYNC === 'object' && !Array.isArray(CC_SYNC)) ? CC_SYNC : null;
+  const allLines = (typeof ALL !== 'undefined' && Array.isArray(ALL)) ? ALL : [];
+  const actGids = (typeof S !== 'undefined' && S && Array.isArray(S.activeGids)) ? S.activeGids : [];
+  const grpList = (typeof allGroups === 'function') ? allGroups() : [];
+  const hasBountyFn = (typeof isBountyResolved === 'function');
+  const hasSpotResFn = (typeof isLiveSpotResolvedAfter === 'function');
 
+  const countSideBounties = side => {
+    const seenIds = new Set();
+    let cnt = 0;
+    const scanArr = arr => {
+      if(!Array.isArray(arr)) return;
+      for(let i = 0; i < arr.length; i++){
+        const b = arr[i];
+        if(!b || b.side !== side) continue;
+        const rk = b.id || ((b.gameUuid && b.pk) ? (b.gameUuid + '|' + b.pk) : ('__' + i));
+        if(seenIds.has(rk)) continue;
+        seenIds.add(rk);
+        const resolved = hasBountyFn ? isBountyResolved(b) : (b.resolvedAt > 0);
+        if(!resolved) cnt++;
+      }
+    };
+    if(gs) scanArr(gs.bounties);
+    if(cc) scanArr(cc.bounties);
+    return cnt;
+  };
+
+  const countSideLapses = side => {
+    if(!gs || !gs.lapses || typeof gs.lapses.forEach !== 'function') return 0;
+    let cnt = 0;
+    gs.lapses.forEach(e => {
+      if(!e || e.side !== side) return;
+      const resolved = hasSpotResFn
+        ? isLiveSpotResolvedAfter(e.pk, e.lastTs, e.lines, { allowStFallback: false })
+        : !!e.resolved;
+      if(!resolved) cnt++;
+    });
+    return cnt;
+  };
+
+  const buildSide = side => {
+    const coreLines = allLines.filter(l => l && l.side === side && typeof isQueueLine === 'function' && isQueueLine(l));
+    const totalCore = coreLines.length;
+    const lad = computeStabilityLadder(coreLines, t);
+    const bNew = (lad.buckets && lad.buckets.new) || 0;
+    const bLearn = (lad.buckets && lad.buckets.learn) || 0;
+    const bYoung = (lad.buckets && lad.buckets.young) || 0;
+    const bFirm = (lad.buckets && lad.buckets.firm) || 0;
+    const bDeep = (lad.buckets && lad.buckets.deep) || 0;
+    const seen = Math.max(0, (lad.total || 0) - bNew);
+    const reviewCnt = lad.reviewCnt || 0;
+    const avgR = (lad.avgR !== null && typeof lad.avgR === 'number' && Number.isFinite(lad.avgR)) ? lad.avgR : null;
+
+    let relearnCnt = 0;
+    let dueCnt = 0;
+    const pkMoves = Object.create(null);
+    const wantParity = side === 'b' ? 1 : 0;
+    for(let i = 0; i < coreLines.length; i++){
+      const l = coreLines[i];
+      const r = (stMap && typeof l.id === 'string' && hasOwn(stMap, l.id)) ? stMap[l.id] : null;
+      if(r && r.state === 'relearning') relearnCnt++;
+      if(!isNew(l) && isDue(l, t)) dueCnt++;
+      if(!Array.isArray(l.keys) || !Array.isArray(l.moves)) continue;
+      for(let p = wantParity; p < l.keys.length && p < l.moves.length; p += 2){
+        const pk = l.keys[p];
+        const mv = l.moves[p];
+        if(typeof pk !== 'string' || !pk) continue;
+        const mk = moveKeyOf(mv);
+        if(!mk) continue;
+        if(!pkMoves[pk]) pkMoves[pk] = [];
+        if(!pkMoves[pk].some(x => moveKeyOf(x) === mk)) pkMoves[pk].push(mv);
+      }
+    }
+
+    const pks = Object.keys(pkMoves);
+    let practicedPks = 0;
+    let autoPks = 0;
+    let freshErrPks = 0;
+    for(let i = 0; i < pks.length; i++){
+      const pk = pks[i];
+      const expMoves = pkMoves[pk];
+      const pm = (pmMap && hasOwn(pmMap, pk)) ? pmMap[pk] : null;
+      if(pm && typeof pm === 'object' && !Array.isArray(pm) &&
+         (!pm.mv || expMoves.some(mv => pm.mv === moveKeyOf(mv))) &&
+         ((typeof pm.ok === 'number' && Number.isFinite(pm.ok) && pm.ok > 0) ||
+          (typeof pm.bad === 'number' && Number.isFinite(pm.bad) && pm.bad > 0))){
+        practicedPks++;
+      }
+      if(pm && expMoves.some(mv => isAutoPos(pk, t, mv))){
+        autoPks++;
+      }
+      const pe = (peMap && pk !== '_migrated' && hasOwn(peMap, pk)) ? peMap[pk] : null;
+      if(pe){
+        const st = posErrStatus(pe, t);
+        if(st && st.tier === 'fresh') freshErrPks++;
+      }
+    }
+
+    let worstGid = '';
+    let worstName = '';
+    let minSafeTo = null;
+    let worstCoreCnt = -1;
+    const activeSideGroups = grpList.filter(g => g && g.side === side && actGids.includes(g.id));
+    for(let i = 0; i < activeSideGroups.length; i++){
+      const g = activeSideGroups[i];
+      const gCoreCnt = coreLines.filter(l => l.gid === g.id).length;
+      if(gCoreCnt <= 0) continue;
+      const hz = computeOpeningHorizon(g, t);
+      const sTo = (hz && typeof hz.safeTo === 'number' && Number.isFinite(hz.safeTo)) ? hz.safeTo : 0;
+      if(minSafeTo === null || sTo < minSafeTo || (sTo === minSafeTo && gCoreCnt > worstCoreCnt)){
+        minSafeTo = sTo;
+        worstGid = g.id || '';
+        worstName = g.name || g.id || '';
+        worstCoreCnt = gCoreCnt;
+      }
+    }
+    const safeMin = minSafeTo === null ? 0 : minSafeTo;
+
+    const unresBounties = countSideBounties(side);
+    const unresLapses = countSideLapses(side);
+    const autoPct = practicedPks > 0 ? Math.round((autoPks / practicedPks) * 100) : 0;
+
+    const retentionPts = avgR !== null
+      ? (avgR / 100) * (reviewCnt / Math.max(1, seen)) * 35
+      : (practicedPks > 0 ? 10 : 0);
+    const autoPts = (autoPks / Math.max(1, practicedPks)) * 30;
+    const maturityPts = Math.min(15, ((bFirm + bDeep * 1.5 + bYoung * 0.5) / Math.max(1, seen)) * 15);
+    const cleanPts = Math.max(
+      0,
+      20 - Math.min(10, relearnCnt * 2) - Math.min(6, unresBounties * 3 + unresLapses * 1.5) - Math.min(4, Math.floor(freshErrPks / 5))
+    );
+    const rawScore = retentionPts + autoPts + maturityPts + cleanPts;
+    const score = totalCore === 0 ? 0 : (Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0);
+    const tier = (totalCore === 0 || seen === 0) ? 'unstarted' : (score >= 75 ? 'ready' : (score >= 45 ? 'rusty' : 'leaking'));
+
+    let topLeak = '';
+    if(totalCore === 0){
+      topLeak = 'No active Core';
+    } else if(seen === 0 && unresBounties === 0 && unresLapses === 0){
+      topLeak = 'Unstarted';
+    } else {
+      const parts = [];
+      if(relearnCnt > 0) parts.push(relearnCnt + '/' + Math.max(1, seen) + ' relearning');
+      if(unresBounties > 0) parts.push(unresBounties + ' bount' + (unresBounties === 1 ? 'y' : 'ies'));
+      if(unresLapses > 0) parts.push(unresLapses + ' OTB lapse' + (unresLapses === 1 ? '' : 's'));
+      if(worstName && safeMin < 4) parts.push(worstName + ' safe m' + safeMin);
+      if(freshErrPks > 0) parts.push(freshErrPks + ' fresh spot' + (freshErrPks === 1 ? '' : 's'));
+      topLeak = parts.length ? parts.slice(0, 2).join(' · ') : (dueCnt > 0 ? (dueCnt + ' due') : 'Solid');
+    }
+
+    return {
+      side,
+      totalCore,
+      seen,
+      reviewCnt,
+      relearnCnt,
+      dueCnt,
+      avgR,
+      practicedPks,
+      autoPks,
+      autoPct,
+      freshErrPks,
+      unresBounties,
+      unresLapses,
+      buckets: { new: bNew, learn: bLearn, young: bYoung, firm: bFirm, deep: bDeep },
+      worstGid,
+      worstName,
+      minSafeTo: safeMin,
+      score,
+      tier,
+      topLeak
+    };
+  };
+
+  const w = buildSide('w');
+  const b = buildSide('b');
+  let recommendedSide = '';
+  if(w.totalCore > 0 && b.totalCore > 0) recommendedSide = b.score < w.score ? 'b' : 'w';
+  else if(w.totalCore > 0) recommendedSide = 'w';
+  else if(b.totalCore > 0) recommendedSide = 'b';
+  const topLeak = recommendedSide === 'w' ? w.topLeak : (recommendedSide === 'b' ? b.topLeak : '');
+
+  return { w, b, recommendedSide, topLeak };
+}
